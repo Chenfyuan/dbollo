@@ -1,6 +1,9 @@
 package secure
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
 	"strings"
 	"testing"
 	"time"
@@ -35,15 +38,30 @@ func TestCipherSessionTokens(t *testing.T) {
 	if _, err := other.Decrypt(e1); err == nil {
 		t.Fatal("wrong key accepted")
 	}
-	tok := c.SignSession("alice", time.Hour)
-	if u, ok := c.VerifySession(tok); !ok || u != "alice" {
+	stamp := c.SessionStamp("$2a$10$hash")
+	tok := c.SignSession("alice", stamp, time.Hour)
+	if u, st, ok := c.VerifySession(tok); !ok || u != "alice" || st != stamp {
 		t.Fatal("session")
 	}
-	if _, ok := c.VerifySession(tok + "x"); ok {
+	if _, _, ok := c.VerifySession(tok + "x"); ok {
 		t.Fatal("tampered session")
 	}
-	if _, ok := c.VerifySession(c.SignSession("bob", -time.Second)); ok {
+	if _, _, ok := c.VerifySession(strings.Replace(tok, stamp, c.SessionStamp("other"), 1)); ok {
+		t.Fatal("session with a swapped stamp accepted")
+	}
+	if _, _, ok := c.VerifySession(c.SignSession("bob", stamp, -time.Second)); ok {
 		t.Fatal("expired session")
+	}
+	if c.SessionStamp("a") == c.SessionStamp("b") || other.SessionStamp("a") == c.SessionStamp("a") {
+		t.Fatal("stamps must depend on the hash and the key")
+	}
+	// tokens signed before stamps existed ("user.exp.mac") no longer verify
+	parts := strings.Split(tok, ".")
+	legacy := parts[0] + "." + parts[1]
+	m := hmac.New(sha256.New, c.signKey)
+	m.Write([]byte(legacy))
+	if _, _, ok := c.VerifySession(legacy + "." + base64.RawURLEncoding.EncodeToString(m.Sum(nil))); ok {
+		t.Fatal("legacy session accepted")
 	}
 	h, _ := HashPassword("pw")
 	if !CheckPassword(h, "pw") || CheckPassword(h, "nope") {

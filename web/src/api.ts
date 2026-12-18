@@ -19,6 +19,8 @@ export interface Member { username: string; display: string; role: string }
 export interface User { username: string; display: string; admin: boolean; createdAt: string }
 export interface Token { id: number; app: string; name: string; prefix: string; scope: string; env: string; createdBy: string; createdAt: string; lastUsedAt: string; token?: string }
 export interface Webhook { id: number; app: string; url: string; secret?: string; enabled: boolean; createdAt: string; lastStatus: string }
+export type DeliveryStatus = 'pending' | 'sent' | 'failed' | 'cancelled'
+export interface WebhookDelivery { id: number; hookId: number; hookUrl: string; event: string; status: DeliveryStatus; attempts: number; maxAttempts: number; nextAt?: string; lastStatus: string; responseCode: number; error?: string; payload?: any; createdAt: string; updatedAt: string }
 export interface AuditEntry { id: number; ts: string; actor: string; action: string; app: string; env: string; cluster: string; namespace: string; detail: any }
 export interface Overview { apps: number; namespaces: number; releasesToday: number; openRequests: number; activeGrays: number; onlineInstances: number; watchers: number }
 export interface SearchHit { scope: Scope; key: string; value: string; secret: boolean }

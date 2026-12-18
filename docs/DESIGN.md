@@ -356,8 +356,8 @@ order-service / PRO / default / common.redis  ← 关联层（只存 order-servi
 | 敏感配置 | AES-256-GCM 加密后入库，前缀 `enc:v1:`；界面显示为 `••••••`；“查看”需要编辑权限且写入审计 |
 | 客户端读取敏感值 | 只有持有 `client` 令牌的客户端才拿到明文，匿名客户端拿不到 |
 | 主密钥 | 优先读环境变量 `DBOLLO_MASTER_KEY`（64 位十六进制），否则在数据目录生成 `master.key`（权限 0600） |
-| 登录会话 | HMAC 签名 Cookie `dbollo_session`，`HttpOnly`、`SameSite=Strict`，有效期 12 小时 |
-| 密码 | 加盐哈希存储，最少 8 位 |
+| 登录会话 | HMAC 签名 Cookie `dbollo_session`，`HttpOnly`、`SameSite=Strict`，有效期 12 小时；Cookie 里带有由当前密码哈希派生的印记（HMAC，不可反推），每次请求比对，所以改密码后该用户在所有副本上的旧会话立即失效，不需要会话表 |
+| 密码 | bcrypt 存储；8 个字符到 72 字节，首尾不能有空格，不能和用户名相同；用户在控制台「账号设置」验证旧密码后修改（Open API 令牌不能改密码） |
 | 访问令牌 | 格式 `dbk_...`，库中只存哈希，明文只在创建时显示一次；权限分 `client`、`openapi:read`、`openapi:write`，可限定单个环境 |
 | 权限 | 系统管理员 + 应用内负责人 / 编辑者 / 只读者三种角色 |
 | 受保护环境 | 默认 PRO 为受保护环境，发布时额外提醒 |
@@ -437,7 +437,7 @@ order-service / PRO / default / common.redis  ← 关联层（只存 order-servi
 - **公共命名空间发布不触发关联应用的 Webhook**：只触发公共命名空间所属应用的 Webhook；关联应用的客户端会正常收到推送。
 - **JSON 合并后 key 会排序，YAML 被覆盖节点上的注释会丢失**：只影响关联命名空间的合并结果，公共层原文不变。
 - **定时发布精度约 1 秒**：服务停机期间错过的任务在重启后执行。
-- **控制台暂无“修改自己密码”的页面**：接口 `POST /api/me/password` 已提供。
+- **改密码不影响访问令牌**：改密码只让该用户的控制台会话失效，用户创建的令牌需要单独吊销。
 
 规划方向：
 
@@ -514,7 +514,7 @@ Webhook 用事务发件箱（outbox）实现，单机和多副本走同一套逻
 3. **投递与结果**：POST 超时 5 秒。成功（2xx）记为 `sent`；失败时 `attempts+1`，按 1 秒、5 秒、30 秒、2 分钟、10 分钟、30 分钟推迟 `next_at` 并清空租约，第 7 次仍失败记为 `failed`；Webhook 被停用或删除则记为 `cancelled`。写结果时带上 `lease_by=本副本` 条件，租约已被别人接管时本副本的结果作废，不会覆盖。
 4. **接管**：副本在抢到之后崩溃，租约 60 秒后过期，其他副本按第 2 步重新抢到并投递。
 5. **去重**：`X-Dbollo-Delivery` 是这一行的编号，重试和换副本都不变。副本恰好在对方收下后、写结果前崩溃时会重发一次，所以语义是至少一次。
-6. **清理**：主节点每小时删除 7 天前已完成（`sent` / `failed` / `cancelled`）的记录。`GET /api/apps/{app}/webhook-deliveries` 查看投递记录，`dbollo_webhooks_pending` 指标给出待投递数量。
+6. **清理**：主节点每小时删除 7 天前已完成（`sent` / `failed` / `cancelled`）的记录。`GET /api/apps/{app}/webhook-deliveries` 查看投递记录（控制台「应用设置 → Webhook」下方，可按状态、地址、事件筛选），`POST .../webhook-deliveries/{id}/retry` 把失败或已取消的投递重新排队（只限应用负责人，沿用同一个投递 ID；自动重试已用完时只再试一次，并写入审计），`dbollo_webhooks_pending` 指标给出待投递数量。
 
 不同通知可能由不同副本并行投递，重试也会让后发生的通知先到，所以不保证顺序；接收方应以请求体里的 `releaseId` 和时间为准。
 

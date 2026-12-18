@@ -5,6 +5,7 @@ package core
 
 import (
 	"context"
+	"crypto/hmac"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Chenfyuan/dbollo/server/internal/formats"
 	"github.com/Chenfyuan/dbollo/server/internal/push"
@@ -265,7 +267,7 @@ func (s *Service) Login(username, password string) (*Principal, error) {
 	return &Principal{User: username, Display: display, Admin: admin}, nil
 }
 
-// LoadUser builds a principal from a session.
+// LoadUser builds a principal for a user name.
 func (s *Service) LoadUser(username string) (*Principal, error) {
 	var display string
 	var admin bool
@@ -274,6 +276,32 @@ func (s *Service) LoadUser(username string) (*Principal, error) {
 		return nil, ErrForbidden
 	}
 	return &Principal{User: username, Display: display, Admin: admin}, nil
+}
+
+// IssueSession signs a console session for a user, bound to the user's
+// current password: ChangePassword ends every session issued before it.
+func (s *Service) IssueSession(username string, ttl time.Duration) (string, error) {
+	var hash string
+	if err := s.DB.QueryRow(`SELECT password_hash FROM users WHERE username = ?`, username).Scan(&hash); err != nil {
+		return "", ErrForbidden
+	}
+	return s.Cipher.SignSession(username, s.Cipher.SessionStamp(hash), ttl), nil
+}
+
+// SessionUser resolves a session token. Sessions issued before the user's
+// last password change no longer resolve, on every replica.
+func (s *Service) SessionUser(tok string) (*Principal, error) {
+	user, stamp, ok := s.Cipher.VerifySession(tok)
+	if !ok {
+		return nil, ErrForbidden
+	}
+	var display, hash string
+	var admin bool
+	err := s.DB.QueryRow(`SELECT display, is_admin, password_hash FROM users WHERE username = ?`, user).Scan(&display, &admin, &hash)
+	if err != nil || !hmac.Equal([]byte(stamp), []byte(s.Cipher.SessionStamp(hash))) {
+		return nil, ErrForbidden
+	}
+	return &Principal{User: user, Display: display, Admin: admin}, nil
 }
 
 // Users lists all users (any logged in user may list, to add members).
@@ -302,8 +330,8 @@ func (s *Service) CreateUser(p *Principal, username, display, password string, a
 	if !nameRe.MatchString(username) {
 		return bad("用户名只能包含字母、数字和 _ . -")
 	}
-	if len(password) < 8 {
-		return bad("密码至少 8 位")
+	if err := checkPassword(username, password); err != nil {
+		return err
 	}
 	h, err := secure.HashPassword(password)
 	if err != nil {
@@ -320,13 +348,45 @@ func (s *Service) CreateUser(p *Principal, username, display, password string, a
 	return nil
 }
 
-// ChangePassword lets a user change their own password.
-func (s *Service) ChangePassword(p *Principal, oldPw, newPw string) error {
-	if _, err := s.Login(p.User, oldPw); err != nil {
-		return bad("原密码不正确")
+// Password rules shared by user creation and password changes.
+const (
+	minPasswordLen = 8
+	maxPasswordLen = 72 // bcrypt uses at most 72 bytes
+)
+
+func checkPassword(username, pw string) error {
+	switch {
+	case utf8.RuneCountInString(pw) < minPasswordLen:
+		return bad("密码至少 %d 位", minPasswordLen)
+	case len(pw) > maxPasswordLen:
+		return bad("密码最多 %d 个字节（约 24 个汉字）", maxPasswordLen)
+	case strings.TrimSpace(pw) != pw:
+		return bad("密码首尾不能有空格")
+	case strings.EqualFold(pw, username):
+		return bad("密码不能和用户名相同")
 	}
-	if len(newPw) < 8 {
-		return bad("密码至少 8 位")
+	return nil
+}
+
+// ChangePassword lets a signed-in user change their own password. The old
+// password must be given. Every console session of the user, on every
+// replica, ends; the caller re-issues one for the browser that asked.
+// Open API tokens are not tied to users and keep working.
+func (s *Service) ChangePassword(p *Principal, oldPw, newPw string) error {
+	if p.TokenApp != "" {
+		return ErrForbidden // a token has no password
+	}
+	if oldPw == "" {
+		return bad("请输入当前密码")
+	}
+	if _, err := s.Login(p.User, oldPw); err != nil {
+		return bad("当前密码不正确")
+	}
+	if newPw == oldPw {
+		return bad("新密码不能和当前密码相同")
+	}
+	if err := checkPassword(p.User, newPw); err != nil {
+		return err
 	}
 	h, err := secure.HashPassword(newPw)
 	if err != nil {

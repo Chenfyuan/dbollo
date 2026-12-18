@@ -82,7 +82,7 @@ func hookApp(t *testing.T, s *Service, url string) (*Principal, Scope) {
 
 func deliveries(t *testing.T, s *Service, admin *Principal) []WebhookDelivery {
 	t.Helper()
-	ds, err := s.WebhookDeliveries(admin, "shop", 200)
+	ds, err := s.WebhookDeliveries(admin, "shop", DeliveryFilter{Limit: 200})
 	must(t, err)
 	return ds
 }

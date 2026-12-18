@@ -11,6 +11,7 @@ import Compare from './pages/Compare'
 import Search from './pages/Search'
 import Audit from './pages/Audit'
 import Users from './pages/Users'
+import Account from './pages/Account'
 import ReleaseControls from './pages/ReleaseControls'
 
 interface Session { me: Me; setMe: (m: Me | null) => void; openRequests: number; refreshCounts: () => void }
@@ -60,6 +61,7 @@ export default function App() {
           <div className="foot">
             <div className="avatar">{(me.display || me.user).slice(0, 1).toUpperCase()}</div>
             <div className="grow"><div style={{ color: '#fff' }}>{me.display || me.user}</div><div style={{ color: '#64748b', fontSize: 11.5 }}>{me.admin ? '管理员' : me.user}</div></div>
+            <NavLink to="/account" className="btn ghost icon" style={{ color: '#94a3b8' }} title="账号设置 · 修改密码"><Icon name="key" /></NavLink>
             <button className="btn ghost icon" style={{ color: '#94a3b8' }} title="退出登录" onClick={async () => { await post('/api/logout'); setMe(null) }}><Icon name="logout" /></button>
           </div>
         </aside>
@@ -74,6 +76,7 @@ export default function App() {
             <Route path="/compare" element={<Compare />} />
             <Route path="/search" element={<Search />} />
             <Route path="/audit" element={<Audit />} />
+            <Route path="/account" element={<Account />} />
             <Route path="/users" element={me.admin ? <Users /> : <Navigate to="/" />} />
             <Route path="/login" element={<Navigate to="/" />} />
             <Route path="*" element={<div className="content"><h1>页面不存在</h1><p><Link to="/">返回概览</Link></p></div>} />

@@ -12,7 +12,7 @@ const names: Record<string, string> = {
   'release.rollback': '回滚了', 'release.promote': '全量了灰度', 'gray.rules': '调整了灰度规则', 'gray.promote': '全量了灰度', 'gray.abort': '撤销了灰度',
   'request.open': '提交了发布申请', 'request.approve': '批准了发布申请', 'request.rejected': '驳回了发布申请', 'request.closed': '撤回了发布申请', 'request.stale': '发布申请已失效',
   'member.set': '设置了成员权限', 'member.remove': '移除了成员', 'token.create': '创建了访问令牌', 'token.delete': '删除了访问令牌',
-  'webhook.create': '添加了 Webhook', 'webhook.delete': '删除了 Webhook', 'user.create': '创建了用户', 'user.password': '修改了密码', 'env.create': '创建了环境',
+  'webhook.create': '添加了 Webhook', 'webhook.delete': '删除了 Webhook', 'webhook.retry': '手动重试了 Webhook 投递', 'user.create': '创建了用户', 'user.password': '修改了密码', 'env.create': '创建了环境',
 }
 export const actionText = (a: string) => names[a] || a
 

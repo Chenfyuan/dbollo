@@ -12,6 +12,7 @@ import (
 	"log"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -299,9 +300,53 @@ func (s *Service) post(id int64, hookURL, secret string, body []byte) (bool, str
 	if err != nil {
 		return false, "error: " + err.Error()
 	}
+	head, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 	resp.Body.Close()
-	return resp.StatusCode < 300, fmt.Sprintf("%d @ %s", resp.StatusCode, time.Now().UTC().Format(time.RFC3339))
+	st := fmt.Sprintf("%d @ %s", resp.StatusCode, time.Now().UTC().Format(time.RFC3339))
+	if resp.StatusCode >= 300 {
+		if b := bodySnippet(head); b != "" {
+			st += " | " + b // what the receiver said, to explain the failure
+		}
+	}
+	return resp.StatusCode < 300, st
+}
+
+// bodySnippet turns the start of a response body into one short line.
+func bodySnippet(b []byte) string {
+	t := strings.Join(strings.Fields(strings.ToValidUTF8(string(b), "")), " ")
+	if r := []rune(t); len(r) > 200 {
+		t = string(r[:200]) + "…"
+	}
+	return t
+}
+
+// describeStatus splits a recorded attempt result ("503 @ time | body",
+// "error: …" or "hook disabled") into the HTTP code (0 when there was no
+// response) and a readable reason; the reason is empty for a success.
+func describeStatus(last string) (code int, reason string) {
+	switch {
+	case last == "":
+		return 0, ""
+	case last == "hook disabled":
+		return 0, "Webhook 已停用"
+	case strings.HasPrefix(last, "error: "):
+		return 0, "请求失败：" + strings.TrimPrefix(last, "error: ")
+	}
+	head, body, _ := strings.Cut(last, " | ")
+	num, _, _ := strings.Cut(head, " @ ")
+	code, err := strconv.Atoi(num)
+	if err != nil {
+		return 0, last
+	}
+	if code < 300 {
+		return code, ""
+	}
+	reason = fmt.Sprintf("HTTP %d %s", code, http.StatusText(code))
+	if body != "" {
+		reason += "：" + body
+	}
+	return code, strings.TrimSpace(reason)
 }
 
 // finishDelivery records an attempt. It only touches the row while we
@@ -325,42 +370,125 @@ func (s *Service) finishDelivery(id, hookID int64, status string, attempts int, 
 
 // WebhookDelivery is one queued or finished notification.
 type WebhookDelivery struct {
-	ID         int64  `json:"id"`
-	HookID     int64  `json:"hookId"`
-	Event      string `json:"event"`
-	Status     string `json:"status"` // pending | sent | failed | cancelled
-	Attempts   int    `json:"attempts"`
-	LastStatus string `json:"lastStatus"`
-	CreatedAt  string `json:"createdAt"`
-	UpdatedAt  string `json:"updatedAt"`
+	ID           int64           `json:"id"`
+	HookID       int64           `json:"hookId"`
+	HookURL      string          `json:"hookUrl"`
+	Event        string          `json:"event"`
+	Status       string          `json:"status"` // pending | sent | failed | cancelled
+	Attempts     int             `json:"attempts"`
+	MaxAttempts  int             `json:"maxAttempts"`       // automatic attempts before giving up
+	NextAt       string          `json:"nextAt,omitempty"`  // when a pending delivery is tried next
+	LastStatus   string          `json:"lastStatus"`        // raw result of the last attempt
+	ResponseCode int             `json:"responseCode"`      // HTTP status of the last attempt, 0 if none
+	Error        string          `json:"error,omitempty"`   // why the last attempt failed
+	Payload      json.RawMessage `json:"payload,omitempty"` // the JSON body that is posted
+	CreatedAt    string          `json:"createdAt"`
+	UpdatedAt    string          `json:"updatedAt"`
 }
 
-// WebhookDeliveries lists the newest deliveries of an app's hooks.
-func (s *Service) WebhookDeliveries(p *Principal, app string, limit int) ([]WebhookDelivery, error) {
+// DeliveryFilter narrows WebhookDeliveries. Zero values match everything.
+type DeliveryFilter struct {
+	Status string // pending | sent | failed | cancelled
+	HookID int64
+	Event  string // e.g. release.publish
+	Before int64  // only ids below this, for paging
+	Limit  int    // 1..200, default 50
+}
+
+var deliveryStatuses = map[string]bool{"pending": true, "sent": true, "failed": true, "cancelled": true}
+
+// WebhookDeliveries lists an app's deliveries, newest first.
+func (s *Service) WebhookDeliveries(p *Principal, app string, f DeliveryFilter) ([]WebhookDelivery, error) {
 	if err := s.need(p, app, RoleOwner); err != nil {
 		return nil, err
 	}
-	if limit <= 0 || limit > 200 {
-		limit = 50
+	if f.Limit <= 0 || f.Limit > 200 {
+		f.Limit = 50
 	}
-	rows, err := s.DB.Query(`SELECT id, hook_id, event, status, attempts, last_status, created_at, updated_at FROM webhook_deliveries
-		WHERE app_id = ? ORDER BY id DESC LIMIT `+strconv.Itoa(limit), app)
+	q := `SELECT d.id, d.hook_id, w.url, d.event, d.status, d.attempts, d.next_at, d.last_status, d.payload, d.created_at, d.updated_at
+		FROM webhook_deliveries d JOIN webhooks w ON w.id = d.hook_id WHERE d.app_id = ?`
+	args := []any{app}
+	if f.Status != "" {
+		if !deliveryStatuses[f.Status] {
+			return nil, bad("未知的投递状态 %q", f.Status)
+		}
+		q += ` AND d.status = ?`
+		args = append(args, f.Status)
+	}
+	if f.HookID > 0 {
+		q += ` AND d.hook_id = ?`
+		args = append(args, f.HookID)
+	}
+	if f.Event != "" {
+		q += ` AND d.event = ?`
+		args = append(args, f.Event)
+	}
+	if f.Before > 0 {
+		q += ` AND d.id < ?`
+		args = append(args, f.Before)
+	}
+	rows, err := s.DB.Query(q+` ORDER BY d.id DESC LIMIT `+strconv.Itoa(f.Limit), args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
+	maxAttempts := len(defaultHookRetry) + 1
+	if s.hw != nil {
+		maxAttempts = len(s.hw.opt.retry) + 1
+	}
 	out := []WebhookDelivery{}
 	for rows.Next() {
 		var d WebhookDelivery
-		var c, u int64
-		if err := rows.Scan(&d.ID, &d.HookID, &d.Event, &d.Status, &d.Attempts, &d.LastStatus, &c, &u); err != nil {
+		var next, c, u int64
+		var payload string
+		if err := rows.Scan(&d.ID, &d.HookID, &d.HookURL, &d.Event, &d.Status, &d.Attempts, &next, &d.LastStatus, &payload, &c, &u); err != nil {
 			return nil, err
+		}
+		d.MaxAttempts = maxAttempts
+		if d.Status == "pending" {
+			d.NextAt = time.UnixMilli(next).UTC().Format(time.RFC3339)
+		}
+		d.ResponseCode, d.Error = describeStatus(d.LastStatus)
+		if json.Valid([]byte(payload)) {
+			d.Payload = json.RawMessage(payload)
 		}
 		d.CreatedAt = time.UnixMilli(c).UTC().Format(time.RFC3339)
 		d.UpdatedAt = time.UnixMilli(u).UTC().Format(time.RFC3339)
 		out = append(out, d)
 	}
 	return out, rows.Err()
+}
+
+// RetryWebhookDelivery sends a failed or cancelled delivery again, at
+// once, under the same X-Dbollo-Delivery id. It gets one more attempt; a
+// delivery that never used up its automatic retries gets those back.
+func (s *Service) RetryWebhookDelivery(p *Principal, app string, id int64) error {
+	if err := s.need(p, app, RoleOwner); err != nil {
+		return err
+	}
+	now := ms(time.Now())
+	res, err := s.DB.Exec(`UPDATE webhook_deliveries SET status = 'pending', next_at = ?, lease_by = '', lease_until = 0, updated_at = ?
+		WHERE id = ? AND app_id = ? AND status IN ('failed', 'cancelled')`, now, now, id, app)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		var status string
+		err := s.DB.QueryRow(`SELECT status FROM webhook_deliveries WHERE id = ? AND app_id = ?`, id, app).Scan(&status)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if status == "pending" {
+			return conflict("这条投递还在排队或重试中，不用手动重试")
+		}
+		return conflict("这条投递已经成功，不能重试")
+	}
+	s.audit(p, "webhook.retry", Scope{App: app}, map[string]int64{"delivery": id})
+	s.pokeWebhooks()
+	return nil
 }
 
 // PendingWebhooks counts deliveries not yet sent (including ones waiting

@@ -31,6 +31,10 @@
 - Webhook 可靠投递：通知与变更在同一事务写入 `webhook_deliveries` 表，任一副本取出投递，副本崩溃后其他副本在 60 秒租约过期后接管；失败按 1 秒到 30 分钟逐级重试共 7 次；请求头新增 `X-Dbollo-Delivery`（重试不变，用于去重）和 `X-Dbollo-Event`
 - 新接口 `GET /api/apps/{app}/webhook-deliveries` 查看投递记录；新指标 `dbollo_webhooks_pending`；新环境变量 `DBOLLO_WEBHOOK_POLL`
 - Go SDK 新增 `Options.MaxBackoff`（默认 30 秒）
+- 控制台「账号设置」页（侧边栏底部钥匙图标）：查看自己的账号信息，验证当前密码后修改密码，表单即时提示密码规则
+- 控制台 Webhook 投递记录：状态、尝试次数、失败原因（HTTP 状态码 + 对方返回内容摘要）、下次重试时间、发出的完整内容，按状态 / 地址 / 事件筛选，分页加载
+- 手动重试 Webhook 投递：新接口 `POST /api/apps/{app}/webhook-deliveries/{id}/retry`，仅应用负责人，沿用同一个 `X-Dbollo-Delivery`，写入审计 `webhook.retry`
+- `GET /api/apps/{app}/webhook-deliveries` 新增 `status`、`hook`、`event`、`before` 参数，返回 `hookUrl`、`maxAttempts`、`nextAt`、`responseCode`、`error` 和 `payload`
 
 ### 变更
 
@@ -39,6 +43,9 @@
 - 灰度期间允许全量发布、回滚和批准申请，需指定 `grayStrategy`（`end` 结束灰度 / `keep` 保留灰度）
 - 被冻结或发布窗口拦下的写操作返回 HTTP 409，正文带 `gate` 说明原因
 - 客户端配置响应新增 `layers` 字段；关联命名空间的 `releaseId` 为两层组合值（小于 2^53），旧 SDK 无需升级
+- 修改密码后，该用户在所有副本上的其他控制台登录立即失效，当前浏览器自动换新会话；会话 Cookie 格式随之变化，**升级后所有人需要重新登录一次**
+- 密码规则统一为：8 个字符到 72 字节、首尾不能有空格、不能与用户名相同（创建用户和修改密码都适用；长度按字符计，超长时给出明确提示）
+- Webhook 失败时记录对方返回内容的前 200 个字，应用设置里的“最近一次投递”只显示状态码
 - Webhook 由“发起变更的副本在内存中投递、失败重试 3 次”改为上面的落库投递，语义为至少一次；灰度规则修改和中止灰度的通知现在与变更在同一事务中写入
 
 ### 修复

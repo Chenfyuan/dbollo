@@ -70,9 +70,7 @@ func (h *Server) auth(next func(http.ResponseWriter, *http.Request)) http.Handle
 			}
 			p = tp
 		} else if c, err := r.Cookie(sessionCookie); err == nil {
-			if u, ok := h.S.Cipher.VerifySession(c.Value); ok {
-				p, _ = h.S.LoadUser(u)
-			}
+			p, _ = h.S.SessionUser(c.Value)
 		}
 		if p == nil {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "请先登录"})
@@ -106,7 +104,18 @@ func (h *Server) routes() {
 		if !decode(w, r, &in) {
 			return
 		}
-		respond(w, map[string]bool{"ok": true}, h.S.ChangePassword(principal(r), in.Old, in.New))
+		p := principal(r)
+		if err := h.S.ChangePassword(p, in.Old, in.New); err != nil {
+			writeErr(w, err)
+			return
+		}
+		// every session of this user just ended; keep this browser signed in
+		if r.Header.Get("Authorization") == "" {
+			if !h.setSession(w, r, p.User) {
+				return
+			}
+		}
+		writeJSON(w, 200, map[string]bool{"ok": true})
 	}))
 	m.HandleFunc("GET /api/cluster", a(func(w http.ResponseWriter, r *http.Request) {
 		ci, err := h.S.Cluster(principal(r))
@@ -486,9 +495,17 @@ func (h *Server) routes() {
 		respond(w, map[string]bool{"ok": true}, h.S.DeleteWebhook(principal(r), r.PathValue("app"), id))
 	}))
 	m.HandleFunc("GET /api/apps/{app}/webhook-deliveries", a(func(w http.ResponseWriter, r *http.Request) {
-		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-		x, err := h.S.WebhookDeliveries(principal(r), r.PathValue("app"), limit)
+		q := r.URL.Query()
+		f := core.DeliveryFilter{Status: q.Get("status"), Event: q.Get("event")}
+		f.Limit, _ = strconv.Atoi(q.Get("limit"))
+		f.HookID, _ = strconv.ParseInt(q.Get("hook"), 10, 64)
+		f.Before, _ = strconv.ParseInt(q.Get("before"), 10, 64)
+		x, err := h.S.WebhookDeliveries(principal(r), r.PathValue("app"), f)
 		respond(w, x, err)
+	}))
+	m.HandleFunc("POST /api/apps/{app}/webhook-deliveries/{id}/retry", a(func(w http.ResponseWriter, r *http.Request) {
+		id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		respond(w, map[string]bool{"ok": true}, h.S.RetryWebhookDelivery(principal(r), r.PathValue("app"), id))
 	}))
 
 	m.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
@@ -538,9 +555,23 @@ func (h *Server) login(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 401, map[string]string{"error": "用户名或密码不正确"})
 		return
 	}
-	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: h.S.Cipher.SignSession(p.User, 12*time.Hour), Path: "/",
-		HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: r.TLS != nil, MaxAge: 12 * 3600})
-	writeJSON(w, 200, p)
+	if h.setSession(w, r, p.User) {
+		writeJSON(w, 200, p)
+	}
+}
+
+const sessionTTL = 12 * time.Hour
+
+// setSession sets a fresh session cookie; on failure it writes the error.
+func (h *Server) setSession(w http.ResponseWriter, r *http.Request, user string) bool {
+	tok, err := h.S.IssueSession(user, sessionTTL)
+	if err != nil {
+		writeErr(w, err)
+		return false
+	}
+	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: tok, Path: "/",
+		HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: r.TLS != nil, MaxAge: int(sessionTTL / time.Second)})
+	return true
 }
 
 func (h *Server) metrics(w http.ResponseWriter, r *http.Request) {

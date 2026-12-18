@@ -146,37 +146,49 @@ func CheckPassword(hash, p string) bool {
 	return bcrypt.CompareHashAndPassword([]byte(hash), []byte(p)) == nil
 }
 
-// SignSession returns "user|expiry|mac".
-func (c *Cipher) SignSession(user string, ttl time.Duration) string {
+// SignSession returns "user.expiry.stamp.mac". The stamp ties the session
+// to the user's current password (see SessionStamp): changing the password
+// changes the stamp, which ends every session signed with the old one.
+func (c *Cipher) SignSession(user, stamp string, ttl time.Duration) string {
 	exp := strconv.FormatInt(time.Now().Add(ttl).Unix(), 10)
-	payload := base64.RawURLEncoding.EncodeToString([]byte(user)) + "." + exp
+	payload := base64.RawURLEncoding.EncodeToString([]byte(user)) + "." + exp + "." + stamp
 	m := hmac.New(sha256.New, c.signKey)
 	m.Write([]byte(payload))
 	return payload + "." + base64.RawURLEncoding.EncodeToString(m.Sum(nil))
 }
 
-// VerifySession validates a session token and returns the user name.
-func (c *Cipher) VerifySession(tok string) (string, bool) {
+// VerifySession validates a session token and returns its user name and
+// stamp. Tokens from versions without a stamp are rejected.
+func (c *Cipher) VerifySession(tok string) (user, stamp string, ok bool) {
 	parts := strings.Split(tok, ".")
-	if len(parts) != 3 {
-		return "", false
+	if len(parts) != 4 {
+		return "", "", false
 	}
-	payload := parts[0] + "." + parts[1]
+	payload := parts[0] + "." + parts[1] + "." + parts[2]
 	m := hmac.New(sha256.New, c.signKey)
 	m.Write([]byte(payload))
 	want := base64.RawURLEncoding.EncodeToString(m.Sum(nil))
-	if !hmac.Equal([]byte(want), []byte(parts[2])) {
-		return "", false
+	if !hmac.Equal([]byte(want), []byte(parts[3])) {
+		return "", "", false
 	}
 	exp, err := strconv.ParseInt(parts[1], 10, 64)
 	if err != nil || time.Now().Unix() > exp {
-		return "", false
+		return "", "", false
 	}
 	u, err := base64.RawURLEncoding.DecodeString(parts[0])
 	if err != nil {
-		return "", false
+		return "", "", false
 	}
-	return string(u), true
+	return string(u), parts[2], true
+}
+
+// SessionStamp derives a short session stamp from a password hash. It is
+// keyed, so a stamp says nothing about the hash, and it changes whenever
+// the hash does (bcrypt salts every hash, even of the same password).
+func (c *Cipher) SessionStamp(passwordHash string) string {
+	m := hmac.New(sha256.New, c.signKey)
+	m.Write([]byte("session-stamp\x00" + passwordHash))
+	return base64.RawURLEncoding.EncodeToString(m.Sum(nil)[:12])
 }
 
 // NewAPIToken returns a fresh token, its display prefix and its SHA-256 hash.

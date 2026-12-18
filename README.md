@@ -365,7 +365,9 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -d '{"title":"CI 自动发布"}' 
 
 通知和发布在同一个数据库事务里写入 `webhook_deliveries` 表，提交后由任一副本取出投递，所以发起变更的副本在投递前崩溃也不会丢：其他副本在 60 秒租约过期后接管。接收方返回非 2xx 或超时会按 1 秒、5 秒、30 秒、2 分钟、10 分钟、30 分钟重试，共 7 次（约 43 分钟）后标记为失败。投递语义是**至少一次**：副本恰好在对方收下后、记录结果前崩溃时，同一条通知会再发一次，请按 `X-Dbollo-Delivery` 去重。不同通知之间不保证到达顺序，请以请求体中的 `releaseId` 为准。
 
-`GET /api/apps/{app}/webhook-deliveries?limit=50`（应用负责人）查看最近的投递记录，包括状态（`pending` / `sent` / `failed` / `cancelled`）、尝试次数和最后一次响应。已完成的记录保留 7 天。
+控制台「应用设置 → Webhook」下方的投递记录（应用负责人可见）列出每次投递的状态、尝试次数、失败原因（HTTP 状态码和对方返回内容的前 200 个字）和下次重试时间，可按状态、地址、事件筛选，点开一行能看到发出的完整内容。失败或已取消的投递可以手动重试：沿用同一个 `X-Dbollo-Delivery`，原本还没用完的自动重试会继续，已经用完的只再试一次。已完成的记录保留 7 天。
+
+对应接口：`GET /api/apps/{app}/webhook-deliveries?status=failed&hook=1&event=release.publish&limit=50&before=<id>`（参数都可省略），`POST /api/apps/{app}/webhook-deliveries/{id}/retry`（正在排队的返回 409，已成功的返回 409）。
 
 ## 配置参数
 
@@ -481,7 +483,7 @@ dbollo/
 - JSON 合并后的输出按 key 排序；YAML 被覆盖的节点上的注释不会保留；
 - 定时发布由服务端（多副本时为主节点）每秒检查一次，执行时间精度约 1 秒；服务端停机期间到点的定时发布会在启动后补发（仍会检查发布窗口和冻结）；主节点在执行中途崩溃时，新主节点约 2 分钟后重新执行；
 - 官方 SDK 目前有 Go、Java（含 Spring Boot）、Python 和 Node.js，Java、Python、Node.js SDK 还没有发布到 Maven Central / PyPI / npm；
-- 控制台暂无“修改自己密码”页面（接口 `POST /api/me/password` 已提供）。
+- 修改密码后，该账号在所有副本上的控制台登录立即失效（当前浏览器保持登录）；访问令牌不受影响，需要时请单独吊销。
 
 路线图：
 

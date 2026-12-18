@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom'
 import { App, del, enc, Env, get, Member, post, put, Token, User, Webhook } from '../api'
 import { Topbar, useSession } from '../App'
 import { AppControls } from './ReleaseControls'
+import { lastStatusBadge, WebhookDeliveries } from './WebhookDeliveries'
 import { AppIcon, Confirm, copy, Empty, fmtTime, Icon, Modal, roleName, timeAgo, useAction, useLoad, useToast } from '../ui'
 
 type Tab = 'general' | 'members' | 'controls' | 'tokens' | 'webhooks' | 'access'
@@ -128,7 +129,7 @@ function Webhooks({ app, isOwner }: { app: string; isOwner: boolean }) {
   const toast = useToast()
   return (
     <div>
-      <div className="card-b faint" style={{ fontSize: 13 }}>每次发布、灰度、回滚后，Dbollo 会向这些地址 POST 一条 JSON，并用 HMAC-SHA256 签名放在 <code>X-Dbollo-Signature</code> 头里，失败会重试 3 次。可以对接钉钉、飞书机器人的中转服务或 CI。</div>
+      <div className="card-b faint" style={{ fontSize: 13 }}>每次发布、灰度、回滚后，Dbollo 会向这些地址 POST 一条 JSON，并用 HMAC-SHA256 签名放在 <code>X-Dbollo-Signature</code> 头里，收不到 2xx 会在 1 秒到 30 分钟之间逐级重试，最多投递 7 次，每次带同一个 <code>X-Dbollo-Delivery</code>。可以对接钉钉、飞书机器人的中转服务或 CI。</div>
       {isOwner && <div className="row card-b" style={{ paddingTop: 0 }}>
         <input className="input mono" placeholder="https://hooks.example.com/dbollo" value={url} onChange={e => setUrl(e.target.value)} />
         <button className="btn primary" disabled={!url || busy} onClick={() => run(() => post<Webhook>(`/api/apps/${enc(app)}/webhooks`, { url }), 'Webhook 已添加').then(w => { setUrl(''); setSecret(w?.secret || ''); list.reload() }).catch(() => {})}>添加</button>
@@ -137,9 +138,10 @@ function Webhooks({ app, isOwner }: { app: string; isOwner: boolean }) {
       {list.data && !list.data.length ? <Empty icon="🪝" title="还没有 Webhook" /> : (
         <table className="tbl"><thead><tr><th>地址</th><th>最近一次投递</th><th>创建</th>{isOwner && <th />}</tr></thead>
           <tbody>{list.data?.map(w => (
-            <tr key={w.id}><td className="mono">{w.url}</td><td>{w.lastStatus ? <span className={'badge ' + (w.lastStatus.startsWith('2') ? 'green' : 'red')}>{w.lastStatus}</span> : <span className="faint">尚未触发</span>}</td><td className="faint">{fmtTime(w.createdAt)}</td>
+            <tr key={w.id}><td className="mono">{w.url}</td><td>{(b => b ? <span className={'badge ' + b.tone} title={w.lastStatus}>{b.text}</span> : <span className="faint">尚未触发</span>)(lastStatusBadge(w.lastStatus))}</td><td className="faint">{fmtTime(w.createdAt)}</td>
               {isOwner && <td className="acts"><button className="btn ghost sm danger" onClick={() => run(() => del(`/api/apps/${enc(app)}/webhooks/${w.id}`), '已删除').then(list.reload)}>删除</button></td>}</tr>))}</tbody></table>
       )}
+      {list.data && list.data.length > 0 && <WebhookDeliveries app={app} hooks={list.data} isOwner={isOwner} />}
     </div>
   )
 }
