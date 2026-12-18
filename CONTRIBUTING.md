@@ -74,6 +74,10 @@ Short and descriptive, with a type prefix: `feat:`, `fix:`, `docs:`, `test:`, `r
 fix: keep gray release when rolling back with "keep gray" selected
 ```
 
+## Releasing
+
+Push a tag such as `v1.1.0`, or create a release with a new tag on GitHub. The Release workflow runs the tests, builds the archives for linux/amd64, linux/arm64, darwin/amd64, darwin/arm64 and windows/amd64 with `SHA256SUMS`, and attaches them to the release (creating it if needed). Tags with a hyphen, such as `v1.1.0-rc.1`, are marked as pre-releases. To rebuild an existing release, run the Release workflow by hand and enter its tag. Every push to `main` also builds the archives as workflow artifacts.
+
 ## License
 
 By contributing, you agree that your contributions are licensed under the [Apache License 2.0](LICENSE), the same license as the project.

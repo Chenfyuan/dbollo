@@ -28,6 +28,7 @@
 - 定时发布：发布或审批时指定时间，到点自动发布；线上被他人改过时作废，被冻结或窗口拦下时标记失败并触发 Webhook，执行前可取消
 - 控制台：关联公共命名空间、继承项与覆盖、发布管控页面（全局冻结、定时发布列表）、应用设置里的发布窗口与冻结
 - 演示数据增加公共命名空间 `common.redis`、发布窗口、冻结和一个定时发布
+- Release 工作流（`.github/workflows/release.yml`）：推送到 `main` 时自动打包各平台发行文件并放到运行的 Artifacts；推送 `v*` 标签或在网页上新建 Release 时，先跑测试，再把发行包和 `SHA256SUMS` 挂到对应的 GitHub Release
 - Webhook 可靠投递：通知与变更在同一事务写入 `webhook_deliveries` 表，任一副本取出投递，副本崩溃后其他副本在 60 秒租约过期后接管；失败按 1 秒到 30 分钟逐级重试共 7 次；请求头新增 `X-Dbollo-Delivery`（重试不变，用于去重）和 `X-Dbollo-Event`
 - 新接口 `GET /api/apps/{app}/webhook-deliveries` 查看投递记录；新指标 `dbollo_webhooks_pending`；新环境变量 `DBOLLO_WEBHOOK_POLL`
 - Go SDK 新增 `Options.MaxBackoff`（默认 30 秒）

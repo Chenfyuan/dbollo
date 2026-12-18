@@ -196,7 +196,7 @@ curl -N "http://localhost:8080/v1/watch?app=order-service&env=PRO&ns=application
 make dist        # cross-compiles linux/amd64, linux/arm64, darwin/amd64, darwin/arm64 and windows/amd64 into dist/
 ```
 
-Unpack and run `./dbollo`. No GitHub Releases have been published yet, so build the archives yourself with `make dist`.
+Unpack and run `./dbollo`. Ready-made archives are attached to each [GitHub Release](https://github.com/Chenfyuan/dbollo/releases). Every push to `main` also builds them, and you can download them from the Artifacts of that Release workflow run.
 
 ### Docker
 
@@ -334,7 +334,6 @@ Every SDK supports SSE push, change callbacks, gray labels, access tokens and th
 
 ```bash
 go get github.com/Chenfyuan/dbollo/server/sdk/dbollo
-# the repository is private: set GOPRIVATE=github.com/Chenfyuan/* and configure git credentials first
 ```
 
 ```go

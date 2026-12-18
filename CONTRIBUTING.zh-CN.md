@@ -74,6 +74,10 @@ cd web && npm ci && npm run dev
 fix: 回滚时选择「保留灰度」不再结束灰度
 ```
 
+## 发版
+
+推送一个形如 `v1.1.0` 的标签，或在 GitHub 网页上新建 Release 并新建标签即可。Release 工作流会先跑测试，再打出 linux/amd64、linux/arm64、darwin/amd64、darwin/arm64、windows/amd64 五个平台的包和 `SHA256SUMS`，挂到对应的 Release 上（不存在就自动创建）。带连字符的标签（如 `v1.1.0-rc.1`）标记为预发布。要重新打某个版本，手动运行 Release 工作流并填入标签。每次推送到 `main` 也会打一份包，放在那次运行的 Artifacts 里。
+
 ## 许可证
 
 提交贡献即表示你同意贡献内容以 [Apache License 2.0](LICENSE) 授权，与本项目一致。

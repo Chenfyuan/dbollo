@@ -1,0 +1,122 @@
+name: Release
+
+# 打包发行文件（linux/darwin/windows，含 SHA256SUMS）：
+# - 推送到 main：打一份 main-<提交号> 的包，放在本次运行的 Artifacts 里（保留 30 天）
+# - 推送 v* 标签（或在 GitHub 网页上新建 Release 时新建标签）：先跑测试，再把包挂到同名 Release 上，Release 不存在就自动创建
+# - 手动运行（Actions → Release → Run workflow）：填一个已有标签就重新打包并覆盖该 Release 的附件，不填只打包到 Artifacts
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "已有的版本标签，如 v1.1.0；留空则只打包到 Artifacts"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
+
+      - name: Decide version
+        id: v
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+        run: |
+          if [ -n "$INPUT_TAG" ]; then
+            version="$INPUT_TAG"; publish=true
+          elif [ "$REF_TYPE" = tag ]; then
+            version="$REF_NAME"; publish=true
+          else
+            version="main-${SHA::7}"; publish=false
+          fi
+          if ! [[ "$version" =~ ^[A-Za-z0-9._-]+$ ]]; then
+            echo "版本号只能包含字母、数字、点、下划线和连字符：$version" >&2
+            exit 1
+          fi
+          prerelease=false
+          if [ "$publish" = true ] && [[ "$version" == *-* ]]; then prerelease=true; fi
+          {
+            echo "version=$version"
+            echo "publish=$publish"
+            echo "prerelease=$prerelease"
+          } >> "$GITHUB_OUTPUT"
+          echo "version=$version publish=$publish prerelease=$prerelease"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+
+      - name: Build console
+        run: cd web && npm ci && npm run build
+
+      # main 上的测试由 CI 工作流负责；发版前在这里再跑一遍，测试不过不发版
+      - name: Test before publishing
+        if: steps.v.outputs.publish == 'true'
+        run: |
+          cd web && npx vitest run && cd ..
+          cd server && go vet ./... && go test -race -count=1 ./...
+
+      - name: Package
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
+        run: ./scripts/dist.sh "$VERSION"
+
+      - name: Check the linux/amd64 package
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          cd dist
+          sha256sum -c SHA256SUMS
+          tmp="$(mktemp -d)"
+          tar -C "$tmp" -xzf "dbollo-${VERSION}-linux-amd64.tar.gz"
+          got="$("$tmp/dbollo-${VERSION}-linux-amd64/dbollo" -version)"
+          echo "$got"
+          [ "$got" = "dbollo ${VERSION}" ]
+          ls -l
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dbollo-${{ steps.v.outputs.version }}
+          path: dist/*
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: steps.v.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.v.outputs.version }}
+          PRERELEASE: ${{ steps.v.outputs.prerelease }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG 已存在，上传并覆盖附件"
+            gh release upload "$TAG" dist/* --clobber
+          else
+            flags=()
+            if [ "$PRERELEASE" = true ]; then flags+=(--prerelease); fi
+            gh release create "$TAG" dist/* --verify-tag --title "Dbollo $TAG" --generate-notes "${flags[@]}"
+          fi

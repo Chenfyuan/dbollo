@@ -194,7 +194,7 @@ curl -N "http://localhost:8080/v1/watch?app=order-service&env=PRO&ns=application
 make dist        # 交叉编译 linux/amd64、linux/arm64、darwin/amd64、darwin/arm64、windows/amd64 到 dist/
 ```
 
-解压后直接运行 `./dbollo`。仓库目前还没有发布 Releases，需要自己用 `make dist` 构建。
+解压后直接运行 `./dbollo`。现成的压缩包附在每个 [GitHub Release](https://github.com/Chenfyuan/dbollo/releases) 上。每次推送到 `main`，Release 工作流也会打一份包，可以在那次运行的 Artifacts 里下载。
 
 ### Docker
 
@@ -332,7 +332,6 @@ cd web && npm ci && npm run dev    # Vite 开发服务器，自动代理 /api、
 
 ```bash
 go get github.com/Chenfyuan/dbollo/server/sdk/dbollo
-# 仓库是私有的，需要先设置 GOPRIVATE=github.com/Chenfyuan/* 并配置 git 凭据
 ```
 
 ```go

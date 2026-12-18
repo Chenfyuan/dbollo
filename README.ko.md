@@ -196,7 +196,7 @@ curl -N "http://localhost:8080/v1/watch?app=order-service&env=PRO&ns=application
 make dist        # linux/amd64, linux/arm64, darwin/amd64, darwin/arm64, windows/amd64를 dist/에 크로스 컴파일
 ```
 
-압축을 풀고 `./dbollo`를 실행합니다. 아직 GitHub Releases를 공개하지 않았으므로 `make dist`로 직접 빌드하세요.
+압축을 풀고 `./dbollo`를 실행합니다. 빌드된 압축 파일은 각 [GitHub Release](https://github.com/Chenfyuan/dbollo/releases)에 첨부됩니다. `main`에 push할 때마다 Release 워크플로도 빌드하며, 해당 실행의 Artifacts에서 받을 수 있습니다.
 
 ### Docker
 
@@ -334,7 +334,6 @@ cd web && npm ci && npm run dev    # Vite 개발 서버. /api와 /v1을 프록�
 
 ```bash
 go get github.com/Chenfyuan/dbollo/server/sdk/dbollo
-# 저장소가 비공개이므로 먼저 GOPRIVATE=github.com/Chenfyuan/*를 설정하고 git 인증 정보를 준비하세요
 ```
 
 ```go

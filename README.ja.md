@@ -196,7 +196,7 @@ curl -N "http://localhost:8080/v1/watch?app=order-service&env=PRO&ns=application
 make dist        # linux/amd64、linux/arm64、darwin/amd64、darwin/arm64、windows/amd64 を dist/ にクロスコンパイル
 ```
 
-展開して `./dbollo` を実行します。GitHub Releases はまだ公開していないため、`make dist` で自分でビルドしてください。
+展開して `./dbollo` を実行します。ビルド済みのアーカイブは各 [GitHub Release](https://github.com/Chenfyuan/dbollo/releases) に添付されます。`main` へ push するたびに Release ワークフローでもビルドされ、その実行の Artifacts からダウンロードできます。
 
 ### Docker
 
@@ -334,7 +334,6 @@ cd web && npm ci && npm run dev    # Vite 開発サーバー。/api と /v1 を�
 
 ```bash
 go get github.com/Chenfyuan/dbollo/server/sdk/dbollo
-# リポジトリは非公開のため、先に GOPRIVATE=github.com/Chenfyuan/* を設定し、git の認証情報を用意すること
 ```
 
 ```go
