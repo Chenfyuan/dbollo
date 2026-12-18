@@ -139,7 +139,7 @@ func (s *Service) upsertGray(tx *sql.Tx, sc Scope, rules *GrayRules, releaseID i
 
 // UpdateGrayRules changes who receives the active gray release, e.g. to
 // go from 5% to 50% without publishing again.
-func (s *Service) UpdateGrayRules(p *Principal, sc Scope, rules GrayRules) error {
+func (s *Service) UpdateGrayRules(p *Principal, sc Scope, rules GrayRules, ov Override) error {
 	if _, err := s.checkScope(p, sc, RoleEditor); err != nil {
 		return err
 	}
@@ -153,6 +153,9 @@ func (s *Service) UpdateGrayRules(p *Principal, sc Scope, rules GrayRules) error
 	if g == nil {
 		return conflict("没有进行中的灰度")
 	}
+	if _, err := s.checkGate(p, sc, ov, "gray.rules"); err != nil {
+		return err
+	}
 	rb, _ := json.Marshal(rules)
 	if _, err := s.DB.Exec(`UPDATE grays SET rules = ?, updated_at = ? WHERE id = ?`, string(rb), s.ts(), g.ID); err != nil {
 		return err
@@ -163,7 +166,7 @@ func (s *Service) UpdateGrayRules(p *Principal, sc Scope, rules GrayRules) error
 }
 
 // PromoteGray makes the gray release the release for everyone.
-func (s *Service) PromoteGray(p *Principal, sc Scope) (*Release, error) {
+func (s *Service) PromoteGray(p *Principal, sc Scope, ov Override) (*Release, error) {
 	ns, err := s.checkScope(p, sc, RoleEditor)
 	if err != nil {
 		return nil, err
@@ -182,13 +185,19 @@ func (s *Service) PromoteGray(p *Principal, sc Scope) (*Release, error) {
 	if err != nil {
 		return nil, err
 	}
+	comment := gr.Comment
+	if over, err := s.checkGate(p, sc, ov, "gray.promote"); err != nil {
+		return nil, err
+	} else if over {
+		comment = emergencyComment(comment, ov)
+	}
 	tx, err := s.DB.Begin()
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
 	src := gr.ID
-	r, err := s.insertRelease(tx, sc, "灰度全量 (来自 v"+itoa(gr.Version)+")", gr.Comment, "promote", gr.Content, gr.Secrets, &src, p.Name(), true)
+	r, err := s.insertRelease(tx, sc, "灰度全量 (来自 v"+itoa(gr.Version)+")", comment, "promote", gr.Content, gr.Secrets, &src, p.Name(), true)
 	if err != nil {
 		return nil, err
 	}

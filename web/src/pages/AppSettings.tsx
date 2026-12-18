@@ -2,9 +2,10 @@ import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { App, del, enc, Env, get, Member, post, put, Token, User, Webhook } from '../api'
 import { Topbar, useSession } from '../App'
+import { AppControls } from './ReleaseControls'
 import { AppIcon, Confirm, copy, Empty, fmtTime, Icon, Modal, roleName, timeAgo, useAction, useLoad, useToast } from '../ui'
 
-type Tab = 'general' | 'members' | 'tokens' | 'webhooks' | 'access'
+type Tab = 'general' | 'members' | 'controls' | 'tokens' | 'webhooks' | 'access'
 
 export default function AppSettings() {
   const { app = '' } = useParams()
@@ -18,10 +19,11 @@ export default function AppSettings() {
         <div className="page-head" style={{ alignItems: 'center' }}><AppIcon id={app} size={44} /><div><h1>应用设置</h1><p className="mono">{app}</p></div></div>
         <div className="card">
           <div className="tabs" style={{ padding: '0 10px' }}>
-            {([['general', '基本信息'], ['members', '成员与权限'], ['tokens', '访问令牌'], ['webhooks', 'Webhook'], ['access', '接入指南']] as const).map(([k, l]) => <button key={k} className={tab === k ? 'on' : ''} onClick={() => setTab(k)}>{l}</button>)}
+            {([['general', '基本信息'], ['members', '成员与权限'], ['controls', '发布管控'], ['tokens', '访问令牌'], ['webhooks', 'Webhook'], ['access', '接入指南']] as const).map(([k, l]) => <button key={k} className={tab === k ? 'on' : ''} onClick={() => setTab(k)}>{l}</button>)}
           </div>
           {a.data && tab === 'general' && <General a={a.data} isOwner={isOwner} onSaved={a.reload} />}
           {tab === 'members' && <Members app={app} isOwner={isOwner} />}
+          {tab === 'controls' && <AppControls app={app} isOwner={isOwner} />}
           {tab === 'tokens' && <Tokens app={app} isOwner={isOwner} />}
           {tab === 'webhooks' && <Webhooks app={app} isOwner={isOwner} />}
           {tab === 'access' && <Access app={app} />}

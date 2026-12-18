@@ -290,33 +290,100 @@ func (h *Server) routes() {
 		respond(w, x, err)
 	}))
 	m.HandleFunc("POST "+base+"/rollback", a(func(w http.ResponseWriter, r *http.Request) {
-		var in struct {
-			ReleaseID    int64  `json:"releaseId"`
-			RestoreDraft bool   `json:"restoreDraft"`
-			Comment      string `json:"comment"`
-		}
+		var in core.RollbackInput
 		if !decode(w, r, &in) {
 			return
 		}
-		x, err := h.S.Rollback(principal(r), scope(r), in.ReleaseID, in.RestoreDraft, in.Comment)
+		x, err := h.S.Rollback(principal(r), scope(r), in)
 		respond(w, x, err)
 	}))
 	m.HandleFunc("PUT "+base+"/gray", a(func(w http.ResponseWriter, r *http.Request) {
-		var in core.GrayRules
+		var in struct {
+			core.GrayRules
+			core.Override
+		}
 		if !decode(w, r, &in) {
 			return
 		}
-		respond(w, map[string]bool{"ok": true}, h.S.UpdateGrayRules(principal(r), scope(r), in))
+		respond(w, map[string]bool{"ok": true}, h.S.UpdateGrayRules(principal(r), scope(r), in.GrayRules, in.Override))
 	}))
 	m.HandleFunc("POST "+base+"/gray/promote", a(func(w http.ResponseWriter, r *http.Request) {
-		x, err := h.S.PromoteGray(principal(r), scope(r))
+		var in core.Override
+		if !decode(w, r, &in) {
+			return
+		}
+		x, err := h.S.PromoteGray(principal(r), scope(r), in)
 		respond(w, x, err)
 	}))
 	m.HandleFunc("POST "+base+"/gray/abort", a(func(w http.ResponseWriter, r *http.Request) {
 		respond(w, map[string]bool{"ok": true}, h.S.AbortGray(principal(r), scope(r)))
 	}))
+	m.HandleFunc("GET "+base+"/gate", a(func(w http.ResponseWriter, r *http.Request) {
+		x, err := h.S.ReleaseGate(principal(r), scope(r))
+		respond(w, x, err)
+	}))
 	m.HandleFunc("GET "+base+"/instances", a(func(w http.ResponseWriter, r *http.Request) {
 		x, err := h.S.Instances(principal(r), scope(r))
+		respond(w, x, err)
+	}))
+
+	// public namespaces
+	m.HandleFunc("GET /api/public-namespaces", a(func(w http.ResponseWriter, r *http.Request) {
+		x, err := h.S.PublicNamespaces(principal(r))
+		respond(w, x, err)
+	}))
+	m.HandleFunc("POST /api/apps/{app}/links", a(func(w http.ResponseWriter, r *http.Request) {
+		var in core.LinkInput
+		if !decode(w, r, &in) {
+			return
+		}
+		x, err := h.S.LinkNamespace(principal(r), r.PathValue("app"), in)
+		respond(w, x, err)
+	}))
+
+	// release controls
+	m.HandleFunc("GET /api/apps/{app}/envs/{env}/release-policy", a(func(w http.ResponseWriter, r *http.Request) {
+		x, err := h.S.ReleasePolicy(principal(r), r.PathValue("app"), r.PathValue("env"))
+		respond(w, x, err)
+	}))
+	m.HandleFunc("PUT /api/apps/{app}/envs/{env}/release-policy", a(func(w http.ResponseWriter, r *http.Request) {
+		var in core.ReleasePolicy
+		if !decode(w, r, &in) {
+			return
+		}
+		x, err := h.S.SetReleasePolicy(principal(r), r.PathValue("app"), r.PathValue("env"), in)
+		respond(w, x, err)
+	}))
+	m.HandleFunc("GET /api/freezes", a(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		x, err := h.S.Freezes(principal(r), q.Get("app"), q.Get("current") == "1" || q.Get("current") == "true")
+		respond(w, x, err)
+	}))
+	m.HandleFunc("POST /api/freezes", a(func(w http.ResponseWriter, r *http.Request) {
+		var in core.Freeze
+		if !decode(w, r, &in) {
+			return
+		}
+		x, err := h.S.CreateFreeze(principal(r), in)
+		respond(w, x, err)
+	}))
+	m.HandleFunc("DELETE /api/freezes/{id}", a(func(w http.ResponseWriter, r *http.Request) {
+		id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		respond(w, map[string]bool{"ok": true}, h.S.CancelFreeze(principal(r), id))
+	}))
+	m.HandleFunc("GET /api/schedules", a(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		x, err := h.S.Schedules(principal(r), q.Get("app"), q.Get("status"))
+		respond(w, x, err)
+	}))
+	m.HandleFunc("GET /api/schedules/{id}", a(func(w http.ResponseWriter, r *http.Request) {
+		id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		x, err := h.S.GetSchedule(principal(r), id)
+		respond(w, x, err)
+	}))
+	m.HandleFunc("POST /api/schedules/{id}/cancel", a(func(w http.ResponseWriter, r *http.Request) {
+		id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		x, err := h.S.CancelSchedule(principal(r), id)
 		respond(w, x, err)
 	}))
 
@@ -332,7 +399,7 @@ func (h *Server) routes() {
 	}))
 	m.HandleFunc("POST /api/requests/{id}/{action}", a(func(w http.ResponseWriter, r *http.Request) {
 		id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
-		var in struct{ Comment string }
+		var in core.ApproveInput
 		if !decode(w, r, &in) {
 			return
 		}
@@ -340,7 +407,7 @@ func (h *Server) routes() {
 		var err error
 		switch r.PathValue("action") {
 		case "approve":
-			x, err = h.S.Approve(principal(r), id, in.Comment)
+			x, err = h.S.Approve(principal(r), id, in)
 		case "reject":
 			x, err = h.S.Reject(principal(r), id, in.Comment)
 		default:
@@ -529,7 +596,10 @@ func respond(w http.ResponseWriter, v any, err error) {
 func writeErr(w http.ResponseWriter, err error) {
 	var br *core.BadRequest
 	var ce *core.ConflictError
+	var ge *core.GateError
 	switch {
+	case errors.As(err, &ge):
+		writeJSON(w, 409, map[string]any{"error": ge.Gate.Message, "gate": ge.Gate})
 	case errors.As(err, &br):
 		writeJSON(w, 400, map[string]any{"error": br.Msg, "issues": nonNil(br.Issues)})
 	case errors.As(err, &ce):

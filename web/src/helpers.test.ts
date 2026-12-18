@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { ApiError, nsPath } from './api'
 import { fmtTime, timeAgo } from './ui'
-import { grayText } from './pages/NamespacePanel'
+import { gateText, grayText } from './pages/NamespacePanel'
+import { windowText } from './pages/ReleaseControls'
 
 describe('console helpers', () => {
   it('builds escaped namespace paths', () => {
@@ -22,5 +23,13 @@ describe('console helpers', () => {
     const e = new ApiError(400, 'bad', [{ path: 'server.port', message: '必须是整数' }])
     expect(e.status).toBe(400)
     expect(e.issues[0].path).toBe('server.port')
+  })
+  it('describes release windows and gates', () => {
+    expect(windowText({ days: [1, 2, 3, 4, 5], start: '10:00', end: '18:00' })).toBe('工作日 10:00–18:00')
+    expect(windowText({ days: [5], start: '22:00', end: '02:00' })).toBe('周五 22:00–次日 02:00')
+    expect(windowText({ days: [1, 2, 3, 4, 5, 6, 7], start: '00:00', end: '24:00' })).toBe('每天 00:00–24:00')
+    expect(gateText({ open: false, kind: 'freeze', message: '大促封版', canOverride: false })).toBe('大促封版。')
+    const e = new ApiError(409, 'x', [], { open: false, canOverride: true })
+    expect(e.gate?.canOverride).toBe(true)
   })
 })

@@ -60,6 +60,7 @@ func main() {
 		}
 		log.Printf("demo data loaded (users lihua / wangfang, password demo1234)")
 	}
+	svc.StartScheduler(time.Second)
 	baseCtx, cancelBase := context.WithCancel(context.Background())
 	srv := &http.Server{
 		Addr:              *addr,
@@ -80,6 +81,7 @@ func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = srv.Shutdown(ctx)
+	svc.StopScheduler()
 	db.Close()
 	log.Printf("bye")
 }

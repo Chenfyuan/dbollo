@@ -127,7 +127,7 @@ func (h *Server) longPoll(w http.ResponseWriter, r *http.Request) {
 	for k := range known {
 		names = append(names, k)
 	}
-	sub := h.S.Hub.Subscribe(core.WatchKeys(app, env, cluster, names))
+	sub := h.S.Hub.Subscribe(h.S.WatchKeys(app, env, cluster, names))
 	defer sub.Close()
 	changed, err := h.S.Changed(app, env, cluster, ci, known)
 	if err != nil {
@@ -183,7 +183,7 @@ func (h *Server) watch(w http.ResponseWriter, r *http.Request) {
 	for k := range known {
 		names = append(names, k)
 	}
-	sub := h.S.Hub.Subscribe(core.WatchKeys(app, env, cluster, names))
+	sub := h.S.Hub.Subscribe(h.S.WatchKeys(app, env, cluster, names))
 	defer sub.Close()
 	defer h.S.Disconnect(app, env, ci)
 

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
-import { App, enc, Env, get, Namespace, post } from '../api'
+import { App, enc, Env, get, Namespace, post, PublicNamespace } from '../api'
 import { Topbar } from '../App'
 import { AppIcon, Empty, Icon, Modal, roleName, useAction, useLoad } from '../ui'
 import NamespacePanel from './NamespacePanel'
@@ -17,6 +17,7 @@ export default function AppPage() {
   const clusters = useLoad(() => (env ? get<string[]>(`/api/apps/${enc(app)}/envs/${enc(env)}/clusters`) : Promise.resolve([])), [app, env])
   const [newNs, setNewNs] = useState(false)
   const [newCluster, setNewCluster] = useState(false)
+  const [link, setLink] = useState(false)
   const set = (k: string, v: string) => { const n = new URLSearchParams(sp); n.set(k, v); if (k === 'env') n.delete('cluster'); setSp(n, { replace: true }) }
   const a = appQ.data
   const isOwner = a?.role === 'owner'
@@ -35,6 +36,7 @@ export default function AppPage() {
             <p className="row" style={{ gap: 8 }}><span className="mono">{app}</span>{a?.role && <span className="badge">{roleName[a.role]}</span>}{a?.description && <span>· {a.description}</span>}</p>
           </div>
           <div className="actions">
+            {isOwner && <button className="btn" onClick={() => setLink(true)}><Icon name="copy" />关联公共命名空间</button>}
             {isOwner && <button className="btn" onClick={() => setNewNs(true)}><Icon name="plus" />命名空间</button>}
             <Link className="btn" to={`/apps/${app}/settings`}><Icon name="settings" />应用设置</Link>
           </div>
@@ -65,6 +67,8 @@ export default function AppPage() {
                 <Icon name={n.format === 'properties' ? 'list' : 'code'} size={15} />
                 <span style={{ fontWeight: 500 }}>{n.name}</span>
                 {n.requireApproval && <span title="发布需要审批"><Icon name="check" size={12} /></span>}
+                {n.public && <span className="badge blue" title="其他应用可以关联并覆盖">公共</span>}
+                {n.linkApp && <span className="badge indigo" title={`继承 ${n.linkApp} 的公共配置，这里只写要覆盖的部分`}>关联</span>}
                 <span className="fmt">{n.format}</span>
               </div>
             ))}
@@ -75,13 +79,14 @@ export default function AppPage() {
         </div>
       </div>
       {newNs && <CreateNamespace app={app} onClose={() => setNewNs(false)} onDone={n => { nss.reload(); set('ns', n) }} />}
+      {link && <LinkNamespace app={app} onClose={() => setLink(false)} onDone={n => { nss.reload(); set('ns', n) }} />}
       {newCluster && <CreateCluster app={app} env={env} onClose={() => setNewCluster(false)} onDone={c => { clusters.reload(); set('cluster', c) }} />}
     </>
   )
 }
 
 function CreateNamespace({ app, onClose, onDone }: { app: string; onClose: () => void; onDone: (n: string) => void }) {
-  const [f, setF] = useState({ name: '', format: 'properties', description: '' })
+  const [f, setF] = useState({ name: '', format: 'properties', description: '', public: false })
   const { busy, run } = useAction()
   return (
     <Modal title="新建命名空间" onClose={onClose} footer={<><button className="btn" onClick={onClose}>取消</button>
@@ -92,6 +97,37 @@ function CreateNamespace({ app, onClose, onDone }: { app: string; onClose: () =>
         <span className="hint">properties 按 key 逐条管理；json / yaml / text 作为整篇文档编辑，json 和 yaml 发布前会检查语法。</span>
       </div>
       <label className="field"><span>描述</span><input className="input" value={f.description} onChange={e => setF({ ...f, description: e.target.value })} /></label>
+      <div className="field"><label className="check"><input type="checkbox" checked={f.public} onChange={e => setF({ ...f, public: e.target.checked })} />设为公共命名空间</label>
+        <span className="hint">其他应用可以关联它，并按应用覆盖部分配置。公共命名空间的名称在整个实例里唯一，建议加前缀，比如 common.redis。</span></div>
+    </Modal>
+  )
+}
+
+function LinkNamespace({ app, onClose, onDone }: { app: string; onClose: () => void; onDone: (n: string) => void }) {
+  const list = useLoad(() => get<PublicNamespace[]>('/api/public-namespaces'), [])
+  const [pick, setPick] = useState<PublicNamespace | null>(null)
+  const { busy, run } = useAction()
+  const items = (list.data || []).filter(p => p.app !== app)
+  return (
+    <Modal title="关联公共命名空间" onClose={onClose} footer={<><button className="btn" onClick={onClose}>取消</button>
+      <button className="btn primary" disabled={busy || !pick} onClick={() => pick && run(() => post(`/api/apps/${enc(app)}/links`, { app: pick.app, namespace: pick.name }), '已关联').then(() => { onDone(pick.name); onClose() }).catch(() => {})}>关联</button></>}>
+      <p className="faint" style={{ marginTop: 0 }}>关联后，这个应用会读到公共命名空间的已发布配置。需要不同的值时，在本应用里写同名配置并发布即可覆盖；没写的配置一直跟随公共配置。</p>
+      {!list.data ? null : items.length === 0 ? <Empty title="还没有可以关联的公共命名空间" /> : (
+        <div className="pick-list">
+          {items.map(p => {
+            const done = p.links.includes(app)
+            return (
+              <label key={p.app + '/' + p.name} className={'pick' + (pick === p ? ' on' : '')} style={{ opacity: done ? 0.55 : 1 }}>
+                <input type="radio" name="pub" disabled={done} checked={pick === p} onChange={() => setPick(p)} />
+                <div className="grow">
+                  <div><b className="mono">{p.name}</b> <span className="fmt">{p.format}</span> {done && <span className="badge">已关联</span>}</div>
+                  <div className="faint" style={{ fontSize: 12.5 }}>{p.appName || p.app}{p.description && ' · ' + p.description} · {p.links.length} 个应用在用</div>
+                </div>
+              </label>
+            )
+          })}
+        </div>
+      )}
     </Modal>
   )
 }

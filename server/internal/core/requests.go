@@ -3,6 +3,7 @@ package core
 import (
 	"database/sql"
 	"encoding/json"
+	"time"
 
 	"github.com/Chenfyuan/dbollo/server/internal/formats"
 )
@@ -20,18 +21,21 @@ type ChangeRequest struct {
 	BaseReleaseID *int64           `json:"baseReleaseId"`
 	ReleaseID     *int64           `json:"releaseId"`
 	Gray          *GrayRules       `json:"gray"`
+	ScheduledAt   string           `json:"scheduledAt,omitempty"`
+	GrayStrategy  string           `json:"grayStrategy,omitempty"`
+	ScheduleID    *int64           `json:"scheduleId,omitempty"`
 	CreatedAt     string           `json:"createdAt"`
 	UpdatedAt     string           `json:"updatedAt"`
 	Changes       []formats.Change `json:"changes,omitempty"`
 	CanReview     bool             `json:"canReview"`
 }
 
-const reqCols = `id, app_id, env, cluster, ns, title, description, status, author, reviewer, review_comment, base_release_id, release_id, gray_rules, created_at, updated_at`
+const reqCols = `id, app_id, env, cluster, ns, title, description, status, author, reviewer, review_comment, base_release_id, release_id, gray_rules, created_at, updated_at, scheduled_at, gray_strategy`
 
 func scanRequest(row interface{ Scan(...any) error }) (*ChangeRequest, error) {
 	var r ChangeRequest
 	var gray sql.NullString
-	if err := row.Scan(&r.ID, &r.Scope.App, &r.Scope.Env, &r.Scope.Cluster, &r.Scope.NS, &r.Title, &r.Description, &r.Status, &r.Author, &r.Reviewer, &r.ReviewComment, &r.BaseReleaseID, &r.ReleaseID, &gray, &r.CreatedAt, &r.UpdatedAt); err != nil {
+	if err := row.Scan(&r.ID, &r.Scope.App, &r.Scope.Env, &r.Scope.Cluster, &r.Scope.NS, &r.Title, &r.Description, &r.Status, &r.Author, &r.Reviewer, &r.ReviewComment, &r.BaseReleaseID, &r.ReleaseID, &gray, &r.CreatedAt, &r.UpdatedAt, &r.ScheduledAt, &r.GrayStrategy); err != nil {
 		return nil, err
 	}
 	if gray.Valid && gray.String != "" {
@@ -71,8 +75,14 @@ func (s *Service) openChangeRequest(p *Principal, sc Scope, in PublishInput, hea
 		title = "发布 " + sc.NS
 	}
 	now := s.ts()
-	res, err := s.DB.Exec(`INSERT INTO change_requests(app_id, env, cluster, ns, title, description, status, author, base_release_id, snapshot, secrets, draft_hash, gray_rules, created_at, updated_at) VALUES(?,?,?,?,?,?, 'open', ?,?,?,?,?,?,?,?)`,
-		sc.App, sc.Env, sc.Cluster, sc.NS, title, in.Comment, p.Name(), base, string(snap), string(sec), draftHash, gray, now, now)
+	schedAt := ""
+	if in.ScheduleAt != "" {
+		if t, err := time.Parse(time.RFC3339, in.ScheduleAt); err == nil {
+			schedAt = t.UTC().Format(time.RFC3339)
+		}
+	}
+	res, err := s.DB.Exec(`INSERT INTO change_requests(app_id, env, cluster, ns, title, description, status, author, base_release_id, snapshot, secrets, draft_hash, gray_rules, created_at, updated_at, scheduled_at, gray_strategy) VALUES(?,?,?,?,?,?, 'open', ?,?,?,?,?,?,?,?,?,?)`,
+		sc.App, sc.Env, sc.Cluster, sc.NS, title, in.Comment, p.Name(), base, string(snap), string(sec), draftHash, gray, now, now, schedAt, in.GrayStrategy)
 	if err != nil {
 		return nil, err
 	}
@@ -171,6 +181,10 @@ func (s *Service) GetRequest(p *Principal, id int64) (*ChangeRequest, error) {
 	}
 	r.Changes = ch
 	r.CanReview = s.canReview(p, r)
+	var sid int64
+	if s.DB.QueryRow(`SELECT id FROM schedules WHERE request_id = ? ORDER BY id DESC LIMIT 1`, id).Scan(&sid) == nil {
+		r.ScheduleID = &sid
+	}
 	return r, nil
 }
 
@@ -188,9 +202,20 @@ func (s *Service) requestSnapshot(id int64) (map[string]string, []string, error)
 	return m, secrets, nil
 }
 
-// Approve publishes exactly the reviewed snapshot. It refuses if the draft
-// changed after the request was opened, so what was reviewed is what ships.
-func (s *Service) Approve(p *Principal, id int64, comment string) (*ChangeRequest, error) {
+// ApproveInput is the reviewer's decision. GrayStrategy fills in for a
+// request opened before a gray release started; Override lets an owner
+// approve outside a window or during a freeze.
+type ApproveInput struct {
+	Comment      string `json:"comment"`
+	GrayStrategy string `json:"grayStrategy,omitempty"`
+	Override
+}
+
+// Approve publishes exactly the reviewed snapshot (now, or at the time the
+// author scheduled). It refuses if the draft changed after the request was
+// opened, so what was reviewed is what ships.
+func (s *Service) Approve(p *Principal, id int64, in ApproveInput) (*ChangeRequest, error) {
+	comment := in.Comment
 	r, err := s.GetRequest(p, id)
 	if err != nil {
 		return nil, err
@@ -224,11 +249,40 @@ func (s *Service) Approve(p *Principal, id int64, comment string) (*ChangeReques
 		s.audit(p, "request.stale", r.Scope, map[string]any{"requestId": id})
 		return nil, conflict("提交审批后草稿又被修改过，申请已失效，请重新提交")
 	}
-	if g, _ := s.activeGray(s.DB, r.Scope); g != nil && r.Gray == nil {
-		return nil, conflict("当前有进行中的灰度，请先全量发布或放弃灰度")
+	strategy := r.GrayStrategy
+	if strategy == "" {
+		strategy = in.GrayStrategy
 	}
+	pub := PublishInput{Title: r.Title, Comment: r.Description, Gray: r.Gray, GrayStrategy: strategy}
 	author := &Principal{User: r.Author}
-	rel, err := s.doPublish(author, r.Scope, PublishInput{Title: r.Title, Comment: r.Description, Gray: r.Gray}, snap, secrets)
+	if r.ScheduledAt != "" {
+		if at, err := time.Parse(time.RFC3339, r.ScheduledAt); err == nil && at.After(s.now()) {
+			if err := s.checkGateAt(r.Scope, at); err != nil {
+				return nil, err
+			}
+			head, err := s.headRelease(s.DB, r.Scope)
+			if err != nil {
+				return nil, err
+			}
+			if _, err := s.createSchedule(author, r.Scope, pub, at, head, snap, secrets, &id); err != nil {
+				return nil, err
+			}
+			if _, err := s.DB.Exec(`UPDATE change_requests SET status = 'approved', reviewer = ?, review_comment = ?, updated_at = ? WHERE id = ?`, p.Name(), comment, s.ts(), id); err != nil {
+				return nil, err
+			}
+			s.audit(p, "request.approve", r.Scope, map[string]any{"requestId": id, "scheduledAt": r.ScheduledAt})
+			return s.GetRequest(p, id)
+		}
+	}
+	if err := s.grayGuard(s.DB, r.Scope, r.Gray, strategy); err != nil {
+		return nil, err
+	}
+	if over, err := s.checkGate(p, r.Scope, in.Override, "request.approve"); err != nil {
+		return nil, err
+	} else if over {
+		pub.Comment = emergencyComment(pub.Comment, in.Override)
+	}
+	rel, err := s.doPublish(author, r.Scope, pub, snap, secrets)
 	if err != nil {
 		return nil, err
 	}

@@ -20,6 +20,7 @@ type ClientInfo struct {
 
 type nsCache struct {
 	format  string
+	link    string
 	head    *Release
 	gray    *Gray
 	grayRel *Release
@@ -33,7 +34,7 @@ func (s *Service) loadCache(sc Scope) (*nsCache, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &nsCache{format: ns.Format}
+	c := &nsCache{format: ns.Format, link: ns.LinkApp}
 	if c.head, err = s.headRelease(s.DB, sc); err != nil {
 		return nil, err
 	}
@@ -89,6 +90,9 @@ type ClientConfig struct {
 	Gray           bool              `json:"gray"`
 	Configurations map[string]string `json:"configurations"`
 	Redacted       []string          `json:"redacted,omitempty"`
+	// Layers is set for an associated public namespace: the public layer
+	// first, then this app's override. ReleaseID is then a composite id.
+	Layers []Layer `json:"layers,omitempty"`
 }
 
 // ClientAuth checks a client token against the app's policy. It returns
@@ -120,33 +124,39 @@ func (s *Service) ClientAuth(app, env, token string) (bool, error) {
 // FetchConfig resolves a namespace for one client and records the instance.
 func (s *Service) FetchConfig(sc Scope, ci ClientInfo, authorized bool) (*ClientConfig, error) {
 	s.Metrics.Fetches.Add(1)
-	r, gray, served, format, err := s.effective(sc, ci)
+	r, err := s.resolve(sc, ci)
 	if err != nil {
 		return nil, err
 	}
-	if r == nil {
+	if r.ID == 0 {
 		return nil, ErrNotFound
 	}
-	out := &ClientConfig{App: sc.App, Env: sc.Env, Cluster: served, Namespace: sc.NS, Format: format,
-		ReleaseID: r.ID, Version: r.Version, Checksum: r.Checksum, Gray: gray, Configurations: map[string]string{}}
-	sec := toSet(r.Secrets)
-	for k, v := range r.Content {
-		if sec[k] {
-			if !authorized {
-				out.Redacted = append(out.Redacted, k)
-				continue
-			}
-			pv, err := s.Cipher.Decrypt(v)
-			if err != nil {
-				return nil, err
-			}
-			v = pv
-		}
-		out.Configurations[k] = v
+	cfg, redacted, checksum, err := s.content(r, authorized)
+	if err != nil {
+		return nil, err
 	}
-	sort.Strings(out.Redacted)
-	s.instances.touch(Scope{sc.App, sc.Env, served, sc.NS}, ci, r, gray, s.now(), false)
+	out := &ClientConfig{App: sc.App, Env: sc.Env, Cluster: r.Served, Namespace: sc.NS, Format: r.Format,
+		ReleaseID: r.ID, Version: r.Version, Checksum: checksum, Gray: r.Gray, Configurations: cfg, Redacted: redacted}
+	if r.Link != "" {
+		out.Layers = r.Layers
+	}
+	s.touchLayers(sc, ci, r, false)
 	return out, nil
+}
+
+// touchLayers records the instance under its own namespace and, for an
+// association, under the public namespace too, so the owner sees who uses
+// it and gray hit counts include associated apps.
+func (s *Service) touchLayers(sc Scope, ci ClientInfo, r *resolved, watching bool) {
+	if r.ID == 0 {
+		return
+	}
+	now := s.now()
+	s.instances.touch(Scope{sc.App, sc.Env, r.Served, sc.NS}, ci, &Release{ID: r.ID, Version: r.Version}, r.Gray, now, watching)
+	if r.Link != "" && r.pub != nil {
+		pc := r.Layers[0]
+		s.instances.touch(Scope{r.Link, sc.Env, pc.Cluster, sc.NS}, ci, r.pub, pc.Gray, now, watching)
+	}
 }
 
 // Notification tells a client a namespace changed for it.
@@ -168,28 +178,29 @@ func (s *Service) Changed(app, env, cluster string, ci ClientInfo, known map[str
 	sort.Strings(names)
 	for _, ns := range names {
 		sc := Scope{app, env, cluster, ns}
-		r, gray, served, _, err := s.effective(sc, ci)
+		r, err := s.resolve(sc, ci)
 		if err == ErrNotFound {
 			continue
 		}
 		if err != nil {
 			return nil, err
 		}
-		var id, ver int64
-		if r != nil {
-			id, ver = r.ID, r.Version
-			s.instances.touch(Scope{app, env, served, ns}, ci, r, gray, s.now(), true)
-		}
-		if id != known[ns] {
-			out = append(out, Notification{Namespace: ns, ReleaseID: id, Version: ver, Gray: gray})
+		s.touchLayers(sc, ci, r, true)
+		if r.ID != known[ns] {
+			out = append(out, Notification{Namespace: ns, ReleaseID: r.ID, Version: r.Version, Gray: r.Gray})
 		}
 	}
 	return out, nil
 }
 
-// WatchKeys are the hub keys a client of these namespaces must listen to
-// (its own cluster plus "default" for fallback).
-func WatchKeys(app, env, cluster string, nss []string) []string {
+// WatchKeys are the hub keys a client of these namespaces must listen to:
+// its own cluster plus "default" for fallback, and for associations the
+// public namespace's keys as well.
+func (s *Service) WatchKeys(app, env, cluster string, nss []string) []string {
+	return append(watchKeys(app, env, cluster, nss), s.linkKeys(app, env, cluster, nss)...)
+}
+
+func watchKeys(app, env, cluster string, nss []string) []string {
 	var keys []string
 	for _, ns := range nss {
 		keys = append(keys, push.Key(app, env, cluster, ns))

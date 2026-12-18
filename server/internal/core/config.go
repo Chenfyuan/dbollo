@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/Chenfyuan/dbollo/server/internal/formats"
 	"github.com/Chenfyuan/dbollo/server/internal/push"
@@ -375,6 +376,10 @@ type State struct {
 	Fallback       bool              `json:"fallback"` // cluster has no release, clients read "default"
 	Releases       int               `json:"releases"`
 	EnvProtected   bool              `json:"envProtected"`
+	Link           *LinkLayer        `json:"link,omitempty"`      // associations: the public layer underneath
+	Consumers      []string          `json:"consumers,omitempty"` // public namespaces: apps that associated it
+	Schedule       *Schedule         `json:"schedule"`            // pending scheduled release
+	Gate           *Gate             `json:"gate"`                // whether a release may go out now
 	Extra          map[string]string `json:"-"`
 }
 
@@ -437,7 +442,15 @@ func (s *Service) NamespaceState(p *Principal, sc Scope) (*State, error) {
 			}
 		}
 	}
-	st.Issues = formats.Validate(ns.Format, draftPlain, ns.Schema)
+	st.Issues = s.validateDraft(ns, sc, draftPlain)
+	if ns.LinkApp != "" {
+		if st.Link, err = s.linkLayer(ns, sc, items); err != nil {
+			return nil, err
+		}
+	}
+	if ns.Public {
+		st.Consumers, _ = s.linkedApps(sc.App, sc.NS)
+	}
 	if st.Issues == nil {
 		st.Issues = []formats.Issue{}
 	}
@@ -452,6 +465,10 @@ func (s *Service) NamespaceState(p *Principal, sc Scope) (*State, error) {
 	}
 	st.Gray, _ = s.activeGray(s.DB, sc)
 	st.PendingRequest, _ = s.openRequest(sc)
+	st.Schedule, _ = s.pendingSchedule(sc)
+	if st.Gate, err = s.gateAt(p, sc, s.now()); err != nil {
+		return nil, err
+	}
 	st.Instances = s.instances.count(sc, s.now())
 	st.Fallback = head == nil && sc.Cluster != "default"
 	_ = s.DB.QueryRow(`SELECT COUNT(*) FROM releases WHERE app_id = ? AND env = ? AND cluster = ? AND ns = ?`, sc.App, sc.Env, sc.Cluster, sc.NS).Scan(&st.Releases)
@@ -675,17 +692,76 @@ type PublishInput struct {
 	Title   string     `json:"title"`
 	Comment string     `json:"comment"`
 	Gray    *GrayRules `json:"gray,omitempty"`
+	// GrayStrategy is required for a full release while a gray release is
+	// active: "end" ends the gray (everyone gets the new release) and
+	// "keep" lets gray instances stay on the gray release.
+	GrayStrategy string `json:"grayStrategy,omitempty"`
+	// ScheduleAt (RFC 3339) publishes the current draft later instead of
+	// now. With approval, the schedule starts once the request is approved.
+	ScheduleAt string `json:"scheduleAt,omitempty"`
+	Override
 }
 
-// PublishResult is either a release or a change request waiting for review.
+// PublishResult is a release, a change request waiting for review, or a
+// scheduled release.
 type PublishResult struct {
-	Release *Release       `json:"release,omitempty"`
-	Request *ChangeRequest `json:"request,omitempty"`
+	Release  *Release       `json:"release,omitempty"`
+	Request  *ChangeRequest `json:"request,omitempty"`
+	Schedule *Schedule      `json:"schedule,omitempty"`
+}
+
+const (
+	GrayEnd  = "end"
+	GrayKeep = "keep"
+)
+
+// grayGuard decides how a full release treats an active gray release.
+func (s *Service) grayGuard(q queryer, sc Scope, gray *GrayRules, strategy string) error {
+	if gray != nil {
+		return nil
+	}
+	g, err := s.activeGray(q, sc)
+	if err != nil || g == nil {
+		return err
+	}
+	switch strategy {
+	case GrayEnd, GrayKeep:
+		return nil
+	case "":
+		return conflict("当前有进行中的灰度 v%d。全量发布前请选择灰度怎么处理：结束灰度（所有实例都用新版本）或保留灰度（灰度实例继续用 v%d）", g.Version, g.Version)
+	}
+	return bad("grayStrategy 只能是 end 或 keep")
+}
+
+func (s *Service) parseScheduleAt(v string) (time.Time, error) {
+	t, err := time.Parse(time.RFC3339, v)
+	if err != nil {
+		return t, bad("定时发布时间格式不正确，要用 RFC 3339，例如 2026-12-24T22:00:00+08:00")
+	}
+	now := s.now()
+	if !t.After(now.Add(10 * time.Second)) {
+		return t, bad("定时发布时间要晚于现在")
+	}
+	if t.After(now.Add(90 * 24 * time.Hour)) {
+		return t, bad("定时发布最多只能安排在 90 天以内")
+	}
+	return t, nil
+}
+
+// checkGateAt refuses to schedule a release for a time the gate is closed.
+func (s *Service) checkGateAt(sc Scope, at time.Time) error {
+	g, err := s.gateAt(nil, sc, at)
+	if err != nil || g.Open {
+		return err
+	}
+	g.Message = "定时发布时间不能发布：" + g.Message
+	return &GateError{Gate: g}
 }
 
 // Publish releases the current draft. If the namespace requires approval
 // it opens a change request instead. With Gray set, the release only goes
-// to clients matching the rules.
+// to clients matching the rules. With ScheduleAt it goes out later. An
+// immediate release must pass the release gate (windows and freezes).
 func (s *Service) Publish(p *Principal, sc Scope, in PublishInput) (*PublishResult, error) {
 	ns, err := s.checkScope(p, sc, RoleEditor)
 	if err != nil {
@@ -693,6 +769,16 @@ func (s *Service) Publish(p *Principal, sc Scope, in PublishInput) (*PublishResu
 	}
 	if in.Gray != nil {
 		if err := in.Gray.normalize(); err != nil {
+			return nil, err
+		}
+		in.GrayStrategy = ""
+	}
+	var runAt time.Time
+	if in.ScheduleAt != "" {
+		if in.Emergency {
+			return nil, bad("紧急发布只能立即发布，不能定时")
+		}
+		if runAt, err = s.parseScheduleAt(in.ScheduleAt); err != nil {
 			return nil, err
 		}
 	}
@@ -705,7 +791,7 @@ func (s *Service) Publish(p *Principal, sc Scope, in PublishInput) (*PublishResu
 	if err != nil {
 		return nil, err
 	}
-	if issues := formats.Validate(ns.Format, plain, ns.Schema); len(issues) > 0 {
+	if issues := s.validateDraft(ns, sc, plain); len(issues) > 0 {
 		return nil, &BadRequest{Msg: "配置校验未通过，不能发布", Issues: issues}
 	}
 	head, err := s.headRelease(s.DB, sc)
@@ -721,12 +807,13 @@ func (s *Service) Publish(p *Principal, sc Scope, in PublishInput) (*PublishResu
 			return nil, conflict("草稿和当前版本一致，没有需要发布的变更")
 		}
 	}
-	gray, err := s.activeGray(s.DB, sc)
-	if err != nil {
+	if err := s.grayGuard(s.DB, sc, in.Gray, in.GrayStrategy); err != nil {
 		return nil, err
 	}
-	if gray != nil && in.Gray == nil {
-		return nil, conflict("当前有进行中的灰度，请先全量发布或放弃灰度")
+	if !runAt.IsZero() {
+		if err := s.checkGateAt(sc, runAt); err != nil {
+			return nil, err
+		}
 	}
 	if ns.RequireApproval {
 		req, err := s.openChangeRequest(p, sc, in, head, stored, secrets, hashPlain(plain, secrets))
@@ -734,6 +821,18 @@ func (s *Service) Publish(p *Principal, sc Scope, in PublishInput) (*PublishResu
 			return nil, err
 		}
 		return &PublishResult{Request: req}, nil
+	}
+	if !runAt.IsZero() {
+		sch, err := s.createSchedule(p, sc, in, runAt, head, stored, secrets, nil)
+		if err != nil {
+			return nil, err
+		}
+		return &PublishResult{Schedule: sch}, nil
+	}
+	if over, err := s.checkGate(p, sc, in.Override, "publish"); err != nil {
+		return nil, err
+	} else if over {
+		in.Comment = emergencyComment(in.Comment, in.Override)
 	}
 	r, err := s.doPublish(p, sc, in, stored, secrets)
 	if err != nil {
@@ -749,6 +848,7 @@ func (s *Service) doPublish(p *Principal, sc Scope, in PublishInput, stored map[
 	}
 	defer tx.Rollback()
 	var r *Release
+	ended := false
 	if in.Gray != nil {
 		r, err = s.insertRelease(tx, sc, in.Title, in.Comment, "gray", stored, secrets, nil, p.Name(), false)
 		if err != nil {
@@ -758,8 +858,14 @@ func (s *Service) doPublish(p *Principal, sc Scope, in PublishInput, stored map[
 			return nil, err
 		}
 	} else {
+		if err := s.grayGuard(tx, sc, nil, in.GrayStrategy); err != nil {
+			return nil, err
+		}
 		r, err = s.insertRelease(tx, sc, in.Title, in.Comment, "publish", stored, secrets, nil, p.Name(), true)
 		if err != nil {
+			return nil, err
+		}
+		if ended, err = s.endGrayFor(tx, sc, in.GrayStrategy); err != nil {
 			return nil, err
 		}
 	}
@@ -770,19 +876,47 @@ func (s *Service) doPublish(p *Principal, sc Scope, in PublishInput, stored map[
 	if in.Gray != nil {
 		action = "release.gray"
 	}
-	s.audit(p, action, sc, map[string]any{"releaseId": r.ID, "version": r.Version, "title": r.Title, "gray": in.Gray})
+	detail := map[string]any{"releaseId": r.ID, "version": r.Version, "title": r.Title, "gray": in.Gray}
+	if in.GrayStrategy != "" {
+		detail["grayStrategy"] = in.GrayStrategy
+		detail["grayEnded"] = ended
+	}
+	s.audit(p, action, sc, detail)
 	s.released(sc, r.Kind, r)
 	return r, nil
+}
+
+// endGrayFor ends the active gray when a full release chose "end".
+func (s *Service) endGrayFor(tx *sql.Tx, sc Scope, strategy string) (bool, error) {
+	if strategy != GrayEnd {
+		return false, nil
+	}
+	res, err := tx.Exec(`UPDATE grays SET status = 'aborted', updated_at = ? WHERE app_id = ? AND env = ? AND cluster = ? AND ns = ? AND status = 'active'`,
+		s.ts(), sc.App, sc.Env, sc.Cluster, sc.NS)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+// RollbackInput is the body of a rollback.
+type RollbackInput struct {
+	ReleaseID    int64  `json:"releaseId"`
+	RestoreDraft bool   `json:"restoreDraft"`
+	Comment      string `json:"comment"`
+	GrayStrategy string `json:"grayStrategy,omitempty"`
+	Override
 }
 
 // Rollback makes an earlier release current again by creating a new
 // release with its content, so version numbers only go up and clients see
 // a change. With restoreDraft the draft is reset to that content too.
-func (s *Service) Rollback(p *Principal, sc Scope, targetID int64, restoreDraft bool, comment string) (*Release, error) {
+func (s *Service) Rollback(p *Principal, sc Scope, in RollbackInput) (*Release, error) {
 	if _, err := s.checkScope(p, sc, RoleEditor); err != nil {
 		return nil, err
 	}
-	target, err := s.releaseByID(s.DB, targetID)
+	target, err := s.releaseByID(s.DB, in.ReleaseID)
 	if err != nil {
 		return nil, err
 	}
@@ -799,8 +933,17 @@ func (s *Service) Rollback(p *Principal, sc Scope, targetID int64, restoreDraft 
 	if head != nil && head.ID == target.ID {
 		return nil, conflict("v%d 已经是当前版本", target.Version)
 	}
-	if g, _ := s.activeGray(s.DB, sc); g != nil {
-		return nil, conflict("当前有进行中的灰度，请先全量发布或放弃灰度")
+	if err := s.grayGuard(s.DB, sc, nil, in.GrayStrategy); err != nil {
+		return nil, err
+	}
+	comment := in.Comment
+	if comment == "" {
+		comment = "回滚到 v" + itoa(target.Version)
+	}
+	if over, err := s.checkGate(p, sc, in.Override, "rollback"); err != nil {
+		return nil, err
+	} else if over {
+		comment = emergencyComment(comment, in.Override)
 	}
 	tx, err := s.DB.Begin()
 	if err != nil {
@@ -808,14 +951,15 @@ func (s *Service) Rollback(p *Principal, sc Scope, targetID int64, restoreDraft 
 	}
 	defer tx.Rollback()
 	src := target.ID
-	if comment == "" {
-		comment = "回滚到 v" + itoa(target.Version)
-	}
 	r, err := s.insertRelease(tx, sc, "回滚到 v"+itoa(target.Version), comment, "rollback", target.Content, target.Secrets, &src, p.Name(), true)
 	if err != nil {
 		return nil, err
 	}
-	if restoreDraft {
+	ended, err := s.endGrayFor(tx, sc, in.GrayStrategy)
+	if err != nil {
+		return nil, err
+	}
+	if in.RestoreDraft {
 		if err := s.writeDraft(tx, sc, target, p.Name()); err != nil {
 			return nil, err
 		}
@@ -823,7 +967,7 @@ func (s *Service) Rollback(p *Principal, sc Scope, targetID int64, restoreDraft 
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
-	s.audit(p, "release.rollback", sc, map[string]any{"to": target.Version, "releaseId": r.ID, "restoreDraft": restoreDraft})
+	s.audit(p, "release.rollback", sc, map[string]any{"to": target.Version, "releaseId": r.ID, "restoreDraft": in.RestoreDraft, "grayStrategy": in.GrayStrategy, "grayEnded": ended})
 	s.released(sc, "rollback", r)
 	return r, nil
 }

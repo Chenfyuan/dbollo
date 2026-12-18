@@ -209,7 +209,7 @@ func TestRollbackToAnyVersion(t *testing.T) {
 		must(t, err)
 		ids = append(ids, r.Release.ID)
 	}
-	r, err := s.Rollback(admin, sc, ids[0], false, "")
+	r, err := s.Rollback(admin, sc, RollbackInput{ReleaseID: ids[0]})
 	must(t, err)
 	if r.Version != 4 || r.Kind != "rollback" {
 		t.Fatalf("bad rollback release %+v", r)
@@ -222,7 +222,7 @@ func TestRollbackToAnyVersion(t *testing.T) {
 	if len(st.Changes) != 1 {
 		t.Fatalf("draft should still hold 3 and show 1 change, got %+v", st.Changes)
 	}
-	_, err = s.Rollback(admin, sc, ids[1], true, "")
+	_, err = s.Rollback(admin, sc, RollbackInput{ReleaseID: ids[1], RestoreDraft: true})
 	must(t, err)
 	st, _ = s.NamespaceState(admin, sc)
 	if len(st.Changes) != 0 || st.Items[0].Value != "2" {
@@ -270,7 +270,7 @@ func TestGrayRelease(t *testing.T) {
 		t.Fatal("publish during gray should be refused")
 	}
 	// widen to 50%: roughly half of 1000 instances
-	must(t, s.UpdateGrayRules(admin, sc, GrayRules{Percent: 50}))
+	must(t, s.UpdateGrayRules(admin, sc, GrayRules{Percent: 50}, Override{}))
 	n := 0
 	for i := 0; i < 1000; i++ {
 		if get(ClientInfo{ID: "pod-" + itoa(int64(i))}) == "vector" {
@@ -287,7 +287,7 @@ func TestGrayRelease(t *testing.T) {
 			t.Fatal("bucket not stable")
 		}
 	}
-	r, err := s.PromoteGray(admin, sc)
+	r, err := s.PromoteGray(admin, sc, Override{})
 	must(t, err)
 	if r.Kind != "promote" || get(ClientInfo{ID: "anyone"}) != "vector" {
 		t.Fatal("promote should give gray content to everyone")
@@ -326,13 +326,13 @@ func TestApprovalWorkflow(t *testing.T) {
 	if _, err := s.Publish(dev, sc, PublishInput{}); err == nil {
 		t.Fatal("second open request should conflict")
 	}
-	if _, err := s.Approve(dev, res.Request.ID, ""); err == nil {
+	if _, err := s.Approve(dev, res.Request.ID, ApproveInput{Comment: ""}); err == nil {
 		t.Fatal("author must not approve own request")
 	}
 	if _, err := s.FetchConfig(sc, ClientInfo{}, false); !errors.Is(err, ErrNotFound) {
 		t.Fatal("nothing should be live before approval")
 	}
-	req, err := s.Approve(lead, res.Request.ID, "lgtm")
+	req, err := s.Approve(lead, res.Request.ID, ApproveInput{Comment: "lgtm"})
 	must(t, err)
 	if req.Status != "approved" || req.ReleaseID == nil {
 		t.Fatalf("bad request after approve %+v", req)
@@ -346,7 +346,7 @@ func TestApprovalWorkflow(t *testing.T) {
 	res, err = s.Publish(dev, sc, PublishInput{})
 	must(t, err)
 	must(t, s.SetItem(dev, sc, ItemInput{Key: "limit", Value: str("999")}))
-	if _, err := s.Approve(lead, res.Request.ID, ""); err == nil {
+	if _, err := s.Approve(lead, res.Request.ID, ApproveInput{Comment: ""}); err == nil {
 		t.Fatal("stale request approved")
 	}
 	r, _ := s.GetRequest(lead, res.Request.ID)
@@ -488,8 +488,16 @@ func TestSeedDemo(t *testing.T) {
 		t.Fatal(err)
 	}
 	apps, _ := s.Apps(admin)
-	if len(apps) != 3 {
-		t.Fatalf("want 3 demo apps, got %d", len(apps))
+	if len(apps) != 4 {
+		t.Fatalf("want 4 demo apps, got %d", len(apps))
+	}
+	cfg, err := s.FetchConfig(Scope{"order-service", "PRO", "default", "common.redis"}, ClientInfo{}, false)
+	must(t, err)
+	if cfg.Configurations["redis.timeout.ms"] != "500" || cfg.Configurations["redis.host"] != "redis-pro.internal" {
+		t.Fatalf("demo association %v", cfg.Configurations)
+	}
+	if sch, _ := s.Schedules(admin, "order-service", "pending"); len(sch) != 1 {
+		t.Fatalf("demo schedule %v", sch)
 	}
 	g, err := s.NamespaceState(admin, Scope{"search-service", "PRO", "default", "application"})
 	must(t, err)

@@ -19,7 +19,79 @@ func OpenDB(path string) (*sql.DB, error) {
 		db.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
+	if err := migrate(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate: %w", err)
+	}
 	return db, nil
+}
+
+// migrations upgrade databases created by older versions. The schema above
+// always describes the newest tables, so a fresh database runs each step as
+// a no-op; PRAGMA user_version records how far an existing one has come.
+var migrations = []func(tx *sql.Tx) error{
+	// 1: public namespaces and release controls (v1.1)
+	func(tx *sql.Tx) error {
+		if err := addColumn(tx, "namespaces", "public", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+			return err
+		}
+		if err := addColumn(tx, "namespaces", "link_app", "TEXT NOT NULL DEFAULT ''"); err != nil {
+			return err
+		}
+		if err := addColumn(tx, "change_requests", "scheduled_at", "TEXT NOT NULL DEFAULT ''"); err != nil {
+			return err
+		}
+		return addColumn(tx, "change_requests", "gray_strategy", "TEXT NOT NULL DEFAULT ''")
+	},
+}
+
+func migrate(db *sql.DB) error {
+	var v int
+	if err := db.QueryRow(`PRAGMA user_version`).Scan(&v); err != nil {
+		return err
+	}
+	for i := v; i < len(migrations); i++ {
+		tx, err := db.Begin()
+		if err != nil {
+			return err
+		}
+		if err := migrations[i](tx); err != nil {
+			tx.Rollback()
+			return fmt.Errorf("step %d: %w", i+1, err)
+		}
+		if _, err := tx.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, i+1)); err != nil {
+			tx.Rollback()
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// addColumn adds a column unless the table already has it.
+func addColumn(tx *sql.Tx, table, col, def string) error {
+	rows, err := tx.Query(`SELECT name FROM pragma_table_info(?)`, table)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			return err
+		}
+		if n == col {
+			return nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	rows.Close()
+	_, err = tx.Exec(fmt.Sprintf(`ALTER TABLE %s ADD COLUMN %s %s`, table, col, def))
+	return err
 }
 
 const schema = `
@@ -40,7 +112,8 @@ CREATE TABLE IF NOT EXISTS clusters(
 CREATE TABLE IF NOT EXISTS namespaces(
   app_id TEXT NOT NULL REFERENCES apps(id) ON DELETE CASCADE, name TEXT NOT NULL, format TEXT NOT NULL,
   description TEXT NOT NULL DEFAULT '', schema TEXT NOT NULL DEFAULT '', require_approval INTEGER NOT NULL DEFAULT 0,
-  created_at TEXT NOT NULL, PRIMARY KEY(app_id, name));
+  created_at TEXT NOT NULL, public INTEGER NOT NULL DEFAULT 0, link_app TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY(app_id, name));
 CREATE TABLE IF NOT EXISTS items(
   app_id TEXT NOT NULL, env TEXT NOT NULL, cluster TEXT NOT NULL, ns TEXT NOT NULL, key TEXT NOT NULL,
   value TEXT NOT NULL, comment TEXT NOT NULL DEFAULT '', secret INTEGER NOT NULL DEFAULT 0,
@@ -69,7 +142,24 @@ CREATE TABLE IF NOT EXISTS change_requests(
   reviewer TEXT NOT NULL DEFAULT '', review_comment TEXT NOT NULL DEFAULT '', base_release_id INTEGER,
   snapshot TEXT NOT NULL, secrets TEXT NOT NULL DEFAULT '[]', draft_hash TEXT NOT NULL, gray_rules TEXT,
   release_id INTEGER, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+  scheduled_at TEXT NOT NULL DEFAULT '', gray_strategy TEXT NOT NULL DEFAULT '',
   FOREIGN KEY(app_id) REFERENCES apps(id) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS release_windows(
+  app_id TEXT NOT NULL REFERENCES apps(id) ON DELETE CASCADE, env TEXT NOT NULL, tz TEXT NOT NULL,
+  windows TEXT NOT NULL, updated_by TEXT NOT NULL, updated_at TEXT NOT NULL,
+  PRIMARY KEY(app_id, env));
+CREATE TABLE IF NOT EXISTS freezes(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, app_id TEXT NOT NULL DEFAULT '', env TEXT NOT NULL DEFAULT '',
+  start_at TEXT NOT NULL, end_at TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '',
+  created_by TEXT NOT NULL, created_at TEXT NOT NULL, cancelled_by TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS schedules(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, app_id TEXT NOT NULL, env TEXT NOT NULL, cluster TEXT NOT NULL, ns TEXT NOT NULL,
+  status TEXT NOT NULL, run_at TEXT NOT NULL, title TEXT NOT NULL DEFAULT '', comment TEXT NOT NULL DEFAULT '',
+  snapshot TEXT NOT NULL, secrets TEXT NOT NULL DEFAULT '[]', gray_rules TEXT, gray_strategy TEXT NOT NULL DEFAULT '',
+  base_release_id INTEGER, request_id INTEGER, release_id INTEGER, message TEXT NOT NULL DEFAULT '',
+  created_by TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+  FOREIGN KEY(app_id) REFERENCES apps(id) ON DELETE CASCADE);
+CREATE INDEX IF NOT EXISTS idx_schedules_due ON schedules(status, run_at);
 CREATE TABLE IF NOT EXISTS tokens(
   id INTEGER PRIMARY KEY AUTOINCREMENT, app_id TEXT NOT NULL REFERENCES apps(id) ON DELETE CASCADE,
   name TEXT NOT NULL, prefix TEXT NOT NULL, hash TEXT NOT NULL UNIQUE, scope TEXT NOT NULL, env TEXT NOT NULL DEFAULT '',

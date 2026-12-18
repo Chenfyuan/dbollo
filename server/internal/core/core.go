@@ -86,6 +86,8 @@ type Service struct {
 	Metrics    Metrics
 	now        func() time.Time
 	HookClient httpDoer
+	schedStop  chan struct{}
+	schedOnce  sync.Once
 }
 
 // Metrics are simple counters exported on /metrics.
@@ -610,6 +612,20 @@ func (s *Service) DeleteApp(p *Principal, id string) error {
 	if p.TokenApp != "" {
 		return ErrForbidden
 	}
+	var users []string
+	rows, err := s.DB.Query(`SELECT DISTINCT app_id FROM namespaces WHERE link_app = ? AND app_id <> ? ORDER BY app_id`, id, id)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var a string
+		rows.Scan(&a)
+		users = append(users, a)
+	}
+	rows.Close()
+	if len(users) > 0 {
+		return conflict("应用 %s 的公共命名空间还被 %s 关联着，请先取消关联", id, strings.Join(users, "、"))
+	}
 	if _, err := s.DB.Exec(`DELETE FROM apps WHERE id = ?`, id); err != nil {
 		return err
 	}
@@ -740,6 +756,20 @@ type Namespace struct {
 	Schema          string `json:"schema"`
 	RequireApproval bool   `json:"requireApproval"`
 	CreatedAt       string `json:"createdAt"`
+	// Public namespaces can be associated by other apps.
+	Public bool `json:"public"`
+	// LinkApp is set on an association: the app that owns the public
+	// namespace this one inherits from. The association's own drafts and
+	// releases are the per-app override layer.
+	LinkApp string `json:"linkApp,omitempty"`
+}
+
+const nsCols = `app_id, name, format, description, schema, require_approval, created_at, public, link_app`
+
+func scanNamespace(sc interface{ Scan(...any) error }) (*Namespace, error) {
+	var n Namespace
+	err := sc.Scan(&n.App, &n.Name, &n.Format, &n.Description, &n.Schema, &n.RequireApproval, &n.CreatedAt, &n.Public, &n.LinkApp)
+	return &n, err
 }
 
 // Namespaces lists namespaces of an app.
@@ -747,30 +777,31 @@ func (s *Service) Namespaces(p *Principal, app string) ([]Namespace, error) {
 	if err := s.need(p, app, RoleViewer); err != nil {
 		return nil, err
 	}
-	rows, err := s.DB.Query(`SELECT app_id, name, format, description, schema, require_approval, created_at FROM namespaces WHERE app_id = ? ORDER BY CASE WHEN name = 'application' THEN 0 ELSE 1 END, name`, app)
+	rows, err := s.DB.Query(`SELECT `+nsCols+` FROM namespaces WHERE app_id = ? ORDER BY CASE WHEN name = 'application' THEN 0 ELSE 1 END, name`, app)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := []Namespace{}
 	for rows.Next() {
-		var n Namespace
-		if err := rows.Scan(&n.App, &n.Name, &n.Format, &n.Description, &n.Schema, &n.RequireApproval, &n.CreatedAt); err != nil {
+		n, err := scanNamespace(rows)
+		if err != nil {
 			return nil, err
 		}
-		out = append(out, n)
+		out = append(out, *n)
 	}
 	return out, rows.Err()
 }
 
 func (s *Service) namespace(app, name string) (*Namespace, error) {
-	var n Namespace
-	err := s.DB.QueryRow(`SELECT app_id, name, format, description, schema, require_approval, created_at FROM namespaces WHERE app_id = ? AND name = ?`, app, name).
-		Scan(&n.App, &n.Name, &n.Format, &n.Description, &n.Schema, &n.RequireApproval, &n.CreatedAt)
+	n, err := scanNamespace(s.DB.QueryRow(`SELECT `+nsCols+` FROM namespaces WHERE app_id = ? AND name = ?`, app, name))
 	if err == sql.ErrNoRows {
 		return nil, ErrNotFound
 	}
-	return &n, err
+	if err != nil {
+		return nil, err
+	}
+	return n, nil
 }
 
 var nsRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.\-]{0,127}$`)
@@ -792,8 +823,14 @@ func (s *Service) CreateNamespace(p *Principal, n Namespace) error {
 	if _, err := formats.CompileSchema(n.Schema); err != nil {
 		return bad("%v", err)
 	}
-	_, err := s.DB.Exec(`INSERT INTO namespaces(app_id, name, format, description, schema, require_approval, created_at) VALUES(?,?,?,?,?,?,?)`,
-		n.App, n.Name, n.Format, n.Description, n.Schema, n.RequireApproval, s.ts())
+	n.LinkApp = ""
+	if n.Public {
+		if err := s.checkPublicName(s.DB, n.App, n.Name); err != nil {
+			return err
+		}
+	}
+	_, err := s.DB.Exec(`INSERT INTO namespaces(app_id, name, format, description, schema, require_approval, created_at, public) VALUES(?,?,?,?,?,?,?,?)`,
+		n.App, n.Name, n.Format, n.Description, n.Schema, n.RequireApproval, s.ts(), n.Public)
 	if isUnique(err) {
 		return conflict("命名空间 %s 已存在", n.Name)
 	}
@@ -803,8 +840,8 @@ func (s *Service) CreateNamespace(p *Principal, n Namespace) error {
 	return err
 }
 
-// UpdateNamespace changes description, schema and the approval switch.
-// The format cannot change once created.
+// UpdateNamespace changes description, schema, the approval switch and
+// whether the namespace is public. The format cannot change once created.
 func (s *Service) UpdateNamespace(p *Principal, n Namespace) error {
 	if err := s.need(p, n.App, RoleOwner); err != nil {
 		return err
@@ -812,15 +849,30 @@ func (s *Service) UpdateNamespace(p *Principal, n Namespace) error {
 	if _, err := formats.CompileSchema(n.Schema); err != nil {
 		return bad("%v", err)
 	}
-	res, err := s.DB.Exec(`UPDATE namespaces SET description = ?, schema = ?, require_approval = ? WHERE app_id = ? AND name = ?`,
-		n.Description, n.Schema, n.RequireApproval, n.App, n.Name)
+	cur, err := s.namespace(n.App, n.Name)
 	if err != nil {
 		return err
 	}
-	if c, _ := res.RowsAffected(); c == 0 {
-		return ErrNotFound
+	if n.Public != cur.Public {
+		if cur.LinkApp != "" {
+			return bad("关联的公共命名空间不能再设为公共")
+		}
+		if n.Public {
+			if err := s.checkPublicName(s.DB, n.App, n.Name); err != nil {
+				return err
+			}
+		} else if users, err := s.linkedApps(n.App, n.Name); err != nil {
+			return err
+		} else if len(users) > 0 {
+			return conflict("还有 %d 个应用关联了这个公共命名空间（%s），请先让它们取消关联", len(users), strings.Join(users, "、"))
+		}
 	}
-	s.audit(p, "namespace.update", Scope{App: n.App, NS: n.Name}, map[string]any{"description": n.Description, "schema": n.Schema, "requireApproval": n.RequireApproval})
+	_, err = s.DB.Exec(`UPDATE namespaces SET description = ?, schema = ?, require_approval = ?, public = ? WHERE app_id = ? AND name = ?`,
+		n.Description, n.Schema, n.RequireApproval, n.Public, n.App, n.Name)
+	if err != nil {
+		return err
+	}
+	s.audit(p, "namespace.update", Scope{App: n.App, NS: n.Name}, map[string]any{"description": n.Description, "schema": n.Schema, "requireApproval": n.RequireApproval, "public": n.Public})
 	return nil
 }
 
@@ -829,12 +881,23 @@ func (s *Service) DeleteNamespace(p *Principal, app, name string) error {
 	if err := s.need(p, app, RoleOwner); err != nil {
 		return err
 	}
+	cur, err := s.namespace(app, name)
+	if err != nil {
+		return err
+	}
+	if cur.Public {
+		if users, err := s.linkedApps(app, name); err != nil {
+			return err
+		} else if len(users) > 0 {
+			return conflict("还有 %d 个应用关联了这个公共命名空间（%s），请先让它们取消关联", len(users), strings.Join(users, "、"))
+		}
+	}
 	tx, err := s.DB.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	for _, t := range []string{"items", "heads", "grays", "change_requests", "releases"} {
+	for _, t := range []string{"items", "heads", "grays", "change_requests", "releases", "schedules"} {
 		if _, err := tx.Exec(`DELETE FROM `+t+` WHERE app_id = ? AND ns = ?`, app, name); err != nil {
 			return err
 		}
@@ -849,8 +912,13 @@ func (s *Service) DeleteNamespace(p *Principal, app, name string) error {
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	s.audit(p, "namespace.delete", Scope{App: app, NS: name}, nil)
+	action := "namespace.delete"
+	if cur.LinkApp != "" {
+		action = "namespace.unlink"
+	}
+	s.audit(p, action, Scope{App: app, NS: name}, nil)
 	s.invalidateApp(app)
+	s.notifyNamespace(app, name)
 	return nil
 }
 
@@ -895,5 +963,6 @@ func (s *Service) Overview(p *Principal) (*Overview, error) {
 
 // Close stops background workers.
 func (s *Service) Close(ctx context.Context) {
+	s.StopScheduler()
 	close(s.hooks)
 }

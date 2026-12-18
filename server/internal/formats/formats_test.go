@@ -57,3 +57,31 @@ func TestDiffAndKeys(t *testing.T) {
 		}
 	}
 }
+
+func TestMerge(t *testing.T) {
+	j, err := Merge(JSON, `{"db":{"host":"a","port":1},"list":[1,2],"x":1}`, `{"db":{"host":"b"},"list":[3],"y":true}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "{\n  \"db\": {\n    \"host\": \"b\",\n    \"port\": 1\n  },\n  \"list\": [\n    3\n  ],\n  \"x\": 1,\n  \"y\": true\n}\n"
+	if j != want {
+		t.Fatalf("json merge:\n%s", j)
+	}
+	y, err := Merge(YAML, "db:\n  host: a # main\n  port: 1\nz: 1\n", "db:\n  host: b\nnew: 2\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if y != "db:\n  host: b\n  port: 1\nz: 1\nnew: 2\n" {
+		t.Fatalf("yaml merge:\n%q", y)
+	}
+	if m, _ := Merge(Text, "base", "  "); m != "base" {
+		t.Fatal("blank text override should keep base")
+	}
+	if m, _ := Merge(JSON, `{"a":1}`, ""); m != `{"a":1}` {
+		t.Fatal("empty override must keep base verbatim")
+	}
+	p, _ := MergeItems(Properties, map[string]string{"a": "1", "b": "2"}, map[string]string{"b": "3"})
+	if p["a"] != "1" || p["b"] != "3" {
+		t.Fatalf("props merge %v", p)
+	}
+}

@@ -3,7 +3,7 @@
 export interface Me { user: string; display: string; admin: boolean }
 export interface Env { name: string; description: string; protected: boolean }
 export interface App { id: string; name: string; description: string; owner: string; clientAuth: boolean; createdAt: string; role?: string; namespaces: number }
-export interface Namespace { app: string; name: string; format: Format; description: string; schema: string; requireApproval: boolean; createdAt: string }
+export interface Namespace { app: string; name: string; format: Format; description: string; schema: string; requireApproval: boolean; createdAt: string; public?: boolean; linkApp?: string }
 export type Format = 'properties' | 'json' | 'yaml' | 'text'
 export interface Scope { app: string; env: string; cluster: string; namespace: string }
 export interface Item { key: string; value: string; comment: string; secret: boolean; updatedBy: string; updatedAt: string }
@@ -12,8 +12,8 @@ export interface Issue { path: string; message: string }
 export interface Release { id: number; scope: Scope; version: number; title: string; comment: string; kind: 'publish' | 'gray' | 'rollback' | 'promote'; checksum: string; sourceId?: number; createdBy: string; createdAt: string; keys: number; head?: boolean; text?: string; secrets?: string[] }
 export interface GrayRules { ips: string[]; labels: string[]; percent: number }
 export interface Gray { id: number; status: string; rules: GrayRules; releaseId: number; version: number; createdBy: string; createdAt: string; updatedAt: string; instances: number }
-export interface ChangeRequest { id: number; scope: Scope; title: string; description: string; status: 'open' | 'approved' | 'rejected' | 'closed' | 'stale'; author: string; reviewer: string; reviewComment: string; baseReleaseId?: number; releaseId?: number; gray?: GrayRules; createdAt: string; updatedAt: string; changes?: Change[]; canReview: boolean }
-export interface State { namespace: Namespace; scope: Scope; role: string; items: Item[]; head: Release | null; changes: Change[]; issues: Issue[]; gray: Gray | null; pendingRequest: ChangeRequest | null; instances: number; fallback: boolean; releases: number; envProtected: boolean }
+export interface ChangeRequest { id: number; scope: Scope; title: string; description: string; status: 'open' | 'approved' | 'rejected' | 'closed' | 'stale'; author: string; reviewer: string; reviewComment: string; baseReleaseId?: number; releaseId?: number; gray?: GrayRules; createdAt: string; updatedAt: string; changes?: Change[]; canReview: boolean; scheduledAt?: string; grayStrategy?: string; scheduleId?: number }
+export interface State { namespace: Namespace; scope: Scope; role: string; items: Item[]; head: Release | null; changes: Change[]; issues: Issue[]; gray: Gray | null; pendingRequest: ChangeRequest | null; instances: number; fallback: boolean; releases: number; envProtected: boolean; link?: LinkLayer; consumers?: string[]; schedule?: Schedule; gate?: Gate }
 export interface Instance { id: string; ip: string; labels: string[]; releaseId: number; version: number; gray: boolean; watching: boolean; lastSeen: string }
 export interface Member { username: string; display: string; role: string }
 export interface User { username: string; display: string; admin: boolean; createdAt: string }
@@ -23,10 +23,21 @@ export interface AuditEntry { id: number; ts: string; actor: string; action: str
 export interface Overview { apps: number; namespaces: number; releasesToday: number; openRequests: number; activeGrays: number; onlineInstances: number; watchers: number }
 export interface SearchHit { scope: Scope; key: string; value: string; secret: boolean }
 export interface CompareRow { key: string; left: string; right: string; inLeft: boolean; inRight: boolean; same: boolean; secret: boolean }
-export interface PublishResult { release?: Release; request?: ChangeRequest }
+export interface PublishResult { release?: Release; request?: ChangeRequest; schedule?: Schedule }
+export interface LinkLayer { app: string; cluster: string; head: Release | null; items: Item[]; overridden: string[]; schema: string }
+export interface PublicNamespace extends Namespace { appName: string; links: string[] }
+export interface Window { days: number[]; start: string; end: string }
+export interface ReleasePolicy { app: string; env: string; tz: string; windows: Window[]; updatedBy: string; updatedAt: string }
+export interface Freeze { id: number; app: string; env: string; startAt: string; endAt: string; reason: string; createdBy: string; createdAt: string; cancelledBy?: string; active: boolean }
+export interface Gate { open: boolean; kind?: 'window' | 'freeze'; message?: string; freeze?: Freeze; nextOpen?: string; canOverride: boolean }
+export type ScheduleStatus = 'pending' | 'running' | 'done' | 'failed' | 'stale' | 'cancelled'
+export interface Schedule { id: number; scope: Scope; status: ScheduleStatus; runAt: string; title: string; comment: string; gray?: GrayRules; grayStrategy: string; baseReleaseId?: number; requestId?: number; releaseId?: number; message: string; createdBy: string; createdAt: string; updatedAt: string; changes?: Change[]; canCancel: boolean }
+// Override lets an owner (or an admin, for a global freeze) publish outside a
+// release window or during a freeze; the reason goes into the audit log.
+export interface Override { emergency?: boolean; emergencyReason?: string }
 
 export class ApiError extends Error {
-  constructor(public status: number, message: string, public issues: Issue[] = []) { super(message) }
+  constructor(public status: number, message: string, public issues: Issue[] = [], public gate?: Gate) { super(message) }
 }
 
 let onUnauthorized: () => void = () => {}
@@ -44,7 +55,7 @@ export async function api<T = any>(method: string, path: string, body?: unknown)
   try { data = text ? JSON.parse(text) : null } catch { data = text }
   if (!res.ok) {
     if (res.status === 401 && path !== '/api/login') onUnauthorized()
-    throw new ApiError(res.status, data?.error || `请求失败 (${res.status})`, data?.issues || [])
+    throw new ApiError(res.status, data?.error || `请求失败 (${res.status})`, data?.issues || [], data?.gate)
   }
   return data as T
 }

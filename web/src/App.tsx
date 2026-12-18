@@ -11,6 +11,7 @@ import Compare from './pages/Compare'
 import Search from './pages/Search'
 import Audit from './pages/Audit'
 import Users from './pages/Users'
+import ReleaseControls from './pages/ReleaseControls'
 
 interface Session { me: Me; setMe: (m: Me | null) => void; openRequests: number; refreshCounts: () => void }
 const SessionCtx = createContext<Session>(null as any)
@@ -50,6 +51,7 @@ export default function App() {
             <NavLink to="/" end><Icon name="home" />概览</NavLink>
             <NavLink to="/apps"><Icon name="apps" />应用</NavLink>
             <NavLink to="/requests"><Icon name="check" />发布审批{openRequests > 0 && <span className="count">{openRequests}</span>}</NavLink>
+            <NavLink to="/controls"><Icon name="lock" />发布管控</NavLink>
             <NavLink to="/compare"><Icon name="compare" />环境对比</NavLink>
             <NavLink to="/search"><Icon name="search" />全局搜索</NavLink>
             <NavLink to="/audit"><Icon name="log" />审计日志</NavLink>
@@ -68,6 +70,7 @@ export default function App() {
             <Route path="/apps/:app" element={<AppPage />} />
             <Route path="/apps/:app/settings" element={<AppSettings />} />
             <Route path="/requests" element={<Requests />} />
+            <Route path="/controls" element={<ReleaseControls />} />
             <Route path="/compare" element={<Compare />} />
             <Route path="/search" element={<Search />} />
             <Route path="/audit" element={<Audit />} />
