@@ -157,7 +157,18 @@ func (s *Service) UpdateGrayRules(p *Principal, sc Scope, rules GrayRules, ov Ov
 		return err
 	}
 	rb, _ := json.Marshal(rules)
-	if _, err := s.DB.Exec(`UPDATE grays SET rules = ?, updated_at = ? WHERE id = ?`, string(rb), s.ts(), g.ID); err != nil {
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`UPDATE grays SET rules = ?, updated_at = ? WHERE id = ?`, string(rb), s.ts(), g.ID); err != nil {
+		return err
+	}
+	if err := s.enqueueWebhooks(tx, sc, "gray", nil); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
 		return err
 	}
 	s.audit(p, "gray.rules", sc, map[string]any{"from": g.Rules, "to": rules})
@@ -204,6 +215,9 @@ func (s *Service) PromoteGray(p *Principal, sc Scope, ov Override) (*Release, er
 	if _, err := tx.Exec(`UPDATE grays SET status = 'promoted', updated_at = ? WHERE id = ?`, s.ts(), g.ID); err != nil {
 		return nil, err
 	}
+	if err := s.enqueueWebhooks(tx, sc, "promote", r); err != nil {
+		return nil, err
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
@@ -224,7 +238,18 @@ func (s *Service) AbortGray(p *Principal, sc Scope) error {
 	if g == nil {
 		return conflict("没有进行中的灰度")
 	}
-	if _, err := s.DB.Exec(`UPDATE grays SET status = 'aborted', updated_at = ? WHERE id = ?`, s.ts(), g.ID); err != nil {
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`UPDATE grays SET status = 'aborted', updated_at = ? WHERE id = ?`, s.ts(), g.ID); err != nil {
+		return err
+	}
+	if err := s.enqueueWebhooks(tx, sc, "abort", nil); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
 		return err
 	}
 	s.audit(p, "gray.abort", sc, map[string]any{"grayVersion": g.Version})

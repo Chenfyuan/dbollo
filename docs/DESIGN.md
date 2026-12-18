@@ -171,7 +171,7 @@ erDiagram
 - **公共命名空间**：`namespaces.public = 1` 的命名空间可被其他应用关联；关联命名空间在本应用里只存覆盖项（`link_app` 指向公共命名空间所属应用）。
 - **发布管控**：`release_policies` 存每个应用、每个环境的发布窗口，`freezes` 存冻结时段（`app_id` 为空表示全局），`schedules` 存定时发布。
 
-数据表：`users, envs, apps, app_members, clusters, namespaces, items, releases, heads, grays, change_requests, tokens, webhooks, audit, release_policies, freezes, schedules`。
+数据表：`users, envs, apps, app_members, clusters, namespaces, items, releases, heads, grays, change_requests, tokens, webhooks, webhook_deliveries, audit, release_policies, freezes, schedules`。
 
 表结构升级用 SQLite 的 `PRAGMA user_version` 记录版本：启动时按顺序执行未执行过的迁移（加列、建表），旧数据目录直接升级，无需手工处理。
 
@@ -361,7 +361,7 @@ order-service / PRO / default / common.redis  ← 关联层（只存 order-servi
 | 访问令牌 | 格式 `dbk_...`，库中只存哈希，明文只在创建时显示一次；权限分 `client`、`openapi:read`、`openapi:write`，可限定单个环境 |
 | 权限 | 系统管理员 + 应用内负责人 / 编辑者 / 只读者三种角色 |
 | 受保护环境 | 默认 PRO 为受保护环境，发布时额外提醒 |
-| Webhook | 请求体用 HMAC-SHA256 签名，放在 `X-Dbollo-Signature: sha256=...`，失败重试 3 次 |
+| Webhook | 请求体用 HMAC-SHA256 签名，放在 `X-Dbollo-Signature: sha256=...`；`X-Dbollo-Delivery` 为通知编号，重试不变，供接收方去重；投递方式见 11.7 |
 
 ---
 
@@ -401,7 +401,7 @@ order-service / PRO / default / common.redis  ← 关联层（只存 order-servi
 | GET | `/instances` | 最近访问过的客户端实例 |
 | GET | `/gate` | 当前能否发布（冻结、窗口），以及能否紧急发布 |
 
-其他接口：`/api/login`、`/api/me`、`/api/overview`、`/api/apps`、`/api/envs`、`/api/users`、`/api/requests`、`/api/compare`、`/api/sync`、`/api/search`、`/api/audit`、`/api/apps/{app}/members|tokens|webhooks`、`/api/schema/check`。
+其他接口：`/api/login`、`/api/me`、`/api/overview`、`/api/apps`、`/api/envs`、`/api/users`、`/api/requests`、`/api/compare`、`/api/sync`、`/api/search`、`/api/audit`、`/api/apps/{app}/members|tokens|webhooks|webhook-deliveries`、`/api/schema/check`。
 
 公共命名空间与发布管控：
 
@@ -423,7 +423,7 @@ order-service / PRO / default / common.redis  ← 关联层（只存 order-servi
 | --- | --- |
 | `/healthz` | 健康检查，返回本副本名称 |
 | `/api/cluster` | 管理员：存储类型、各副本存活状态、主节点、订阅连接数 |
-| `/metrics` | Prometheus 指标：`dbollo_http_requests_total`、`dbollo_config_fetches_total`、`dbollo_config_not_modified_total`、`dbollo_releases_total`、`dbollo_push_events_total`、`dbollo_watchers`、`dbollo_webhooks_sent_total`、`dbollo_webhook_errors_total`；多副本时另有 `dbollo_leader`、`dbollo_cluster_events_received_total` |
+| `/metrics` | Prometheus 指标：`dbollo_http_requests_total`、`dbollo_config_fetches_total`、`dbollo_config_not_modified_total`、`dbollo_releases_total`、`dbollo_push_events_total`、`dbollo_watchers`、`dbollo_webhooks_sent_total`、`dbollo_webhook_errors_total`、`dbollo_webhooks_pending`；多副本时另有 `dbollo_leader`、`dbollo_cluster_events_received_total` |
 
 ---
 
@@ -433,7 +433,7 @@ order-service / PRO / default / common.redis  ← 关联层（只存 order-servi
 
 - **SQLite 模式是单节点**：客户端本地缓存保证服务端短暂不可用时业务不受影响；数据可通过备份数据目录恢复。
 - **多副本模式下写操作串行**：见 11.2。数据库本身的高可用交给 MySQL / PostgreSQL 的主从或托管服务。
-- **Webhook 不跨副本持久化**：由发起变更的副本投递，该副本在投递前崩溃时通知会丢失。
+- **Webhook 至少投递一次**：见 11.7，极少数情况下会重复，接收方按 `X-Dbollo-Delivery` 去重；不同通知之间不保证顺序。
 - **公共命名空间发布不触发关联应用的 Webhook**：只触发公共命名空间所属应用的 Webhook；关联应用的客户端会正常收到推送。
 - **JSON 合并后 key 会排序，YAML 被覆盖节点上的注释会丢失**：只影响关联命名空间的合并结果，公共层原文不变。
 - **定时发布精度约 1 秒**：服务停机期间错过的任务在重启后执行。
@@ -498,9 +498,23 @@ flowchart LR
 
 | 场景 | 表现 |
 | --- | --- |
-| 某个副本被强制杀掉 | 负载均衡把新请求发到其他副本；连在它上面的 SDK 断线后自动重连（Go SDK 首次重连间隔 1 秒）并按已知版本号补齐。端到端测试中，SDK 在杀掉副本约 1 秒后收到新发布 |
+| 某个副本被强制杀掉 | 负载均衡把新请求发到其他副本；连在它上面的 SDK 断线后自动重连（各 SDK 首次重连间隔 1 秒，连上后间隔清零）并按已知版本号补齐。端到端测试中，SDK 在杀掉副本约 1 秒后收到新发布 |
 | 主节点被杀掉 | 最多 10 秒内其他副本接管定时发布和清理；不影响推送和拉取 |
 | 滚动升级 | 逐个重启副本即可；迁移在初始化锁里执行 |
 | 数据库不可用 | 已运行的副本继续用内存中最后读到的配置和鉴权信息回答拉取与订阅（副本从没读过的命名空间返回错误，SDK 用本地缓存）；写操作失败，新副本无法启动；数据库恢复后各副本清缓存并通知客户端重新同步 |
 | 所有副本都不可用 | 与单机模式相同：SDK 使用本地缓存，业务照常启动 |
+| 副本在投递 Webhook 前或投递中崩溃 | 通知已和发布一起写入数据库，其他副本在 60 秒租约过期后接管投递；如果对方其实已收下，会收到同一 `X-Dbollo-Delivery` 的重复通知 |
+
+### 11.7 Webhook 可靠投递
+
+Webhook 用事务发件箱（outbox）实现，单机和多副本走同一套逻辑：
+
+1. **和变更一起落库**：发布、回滚、灰度（开始、改规则、全量、中止）和定时发布失败 / 作废时，在同一个事务里给应用下每个启用的 Webhook 写一行 `webhook_deliveries`（状态 `pending`，`next_at` 为当前时间）。事务回滚则通知也不存在，事务提交则通知一定在库里。
+2. **抢占**：每个副本有一个投递协程。本副本提交事务后立即唤醒它，此外每秒（`DBOLLO_WEBHOOK_POLL`）查一次到期的行。取行用条件更新 `UPDATE ... SET lease_by=本副本, lease_until=现在+60s WHERE id=? AND status='pending' AND next_at<=现在 AND lease_until<现在`，影响行数为 1 才算抢到，所以同一时刻只有一个副本在发同一条通知。
+3. **投递与结果**：POST 超时 5 秒。成功（2xx）记为 `sent`；失败时 `attempts+1`，按 1 秒、5 秒、30 秒、2 分钟、10 分钟、30 分钟推迟 `next_at` 并清空租约，第 7 次仍失败记为 `failed`；Webhook 被停用或删除则记为 `cancelled`。写结果时带上 `lease_by=本副本` 条件，租约已被别人接管时本副本的结果作废，不会覆盖。
+4. **接管**：副本在抢到之后崩溃，租约 60 秒后过期，其他副本按第 2 步重新抢到并投递。
+5. **去重**：`X-Dbollo-Delivery` 是这一行的编号，重试和换副本都不变。副本恰好在对方收下后、写结果前崩溃时会重发一次，所以语义是至少一次。
+6. **清理**：主节点每小时删除 7 天前已完成（`sent` / `failed` / `cancelled`）的记录。`GET /api/apps/{app}/webhook-deliveries` 查看投递记录，`dbollo_webhooks_pending` 指标给出待投递数量。
+
+不同通知可能由不同副本并行投递，重试也会让后发生的通知先到，所以不保证顺序；接收方应以请求体里的 `releaseId` 和时间为准。
 

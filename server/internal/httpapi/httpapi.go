@@ -485,6 +485,11 @@ func (h *Server) routes() {
 		id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
 		respond(w, map[string]bool{"ok": true}, h.S.DeleteWebhook(principal(r), r.PathValue("app"), id))
 	}))
+	m.HandleFunc("GET /api/apps/{app}/webhook-deliveries", a(func(w http.ResponseWriter, r *http.Request) {
+		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		x, err := h.S.WebhookDeliveries(principal(r), r.PathValue("app"), limit)
+		respond(w, x, err)
+	}))
 
 	m.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 404, map[string]string{"error": "接口不存在"})
@@ -548,6 +553,7 @@ func (h *Server) metrics(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintf(w, "# TYPE dbollo_push_events_total counter\ndbollo_push_events_total %d\n", m.PushesSent.Load())
 	fmt.Fprintf(w, "# TYPE dbollo_webhooks_sent_total counter\ndbollo_webhooks_sent_total %d\n", m.WebhooksSent.Load())
 	fmt.Fprintf(w, "# TYPE dbollo_webhook_errors_total counter\ndbollo_webhook_errors_total %d\n", m.WebhookErrors.Load())
+	fmt.Fprintf(w, "# TYPE dbollo_webhooks_pending gauge\ndbollo_webhooks_pending %d\n", h.S.PendingWebhooks())
 	fmt.Fprintf(w, "# TYPE dbollo_watchers gauge\ndbollo_watchers %d\n", h.S.Hub.Count())
 	leader := 0
 	if h.S.IsLeader() {

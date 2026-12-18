@@ -320,6 +320,9 @@ func TestWebhookSigned(t *testing.T) {
 		if !strings.Contains(string(b), `"title":"hello"`) {
 			t.Fatalf("payload %s", b)
 		}
+		if r.Header.Get("X-Dbollo-Delivery") == "" || r.Header.Get("X-Dbollo-Event") != "release.publish" {
+			t.Fatalf("delivery headers %v", r.Header)
+		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("webhook not delivered")
 	}

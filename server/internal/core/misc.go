@@ -1,17 +1,11 @@
 package core
 
 import (
-	"bytes"
 	"database/sql"
-	"encoding/json"
-	"fmt"
-	"log"
-	"net/http"
 	"net/url"
 	"os"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/Chenfyuan/dbollo/server/internal/formats"
 	"github.com/Chenfyuan/dbollo/server/internal/secure"
@@ -181,82 +175,6 @@ func (s *Service) DeleteWebhook(p *Principal, app string, id int64) error {
 	}
 	s.audit(p, "webhook.delete", Scope{App: app}, map[string]int64{"id": id})
 	return nil
-}
-
-type httpDoer interface {
-	Do(*http.Request) (*http.Response, error)
-}
-
-func defaultHTTPClient() httpDoer { return &http.Client{Timeout: 5 * time.Second} }
-
-type hookJob struct {
-	id      int64
-	url     string
-	secret  string
-	payload []byte
-}
-
-// WebhookPayload is the JSON body sent to hooks.
-type WebhookPayload struct {
-	Event     string `json:"event"`
-	App       string `json:"app"`
-	Env       string `json:"env"`
-	Cluster   string `json:"cluster"`
-	Namespace string `json:"namespace"`
-	ReleaseID int64  `json:"releaseId,omitempty"`
-	Version   int64  `json:"version,omitempty"`
-	Title     string `json:"title,omitempty"`
-	Operator  string `json:"operator,omitempty"`
-	Time      string `json:"time"`
-}
-
-func (s *Service) queueWebhooks(sc Scope, kind string, r *Release) {
-	rows, err := s.DB.Query(`SELECT id, url, secret FROM webhooks WHERE app_id = ? AND enabled = 1`, sc.App)
-	if err != nil {
-		return
-	}
-	defer rows.Close()
-	pl := WebhookPayload{Event: "release." + kind, App: sc.App, Env: sc.Env, Cluster: sc.Cluster, Namespace: sc.NS, Time: s.ts()}
-	if r != nil {
-		pl.ReleaseID, pl.Version, pl.Title, pl.Operator = r.ID, r.Version, r.Title, r.CreatedBy
-	}
-	body, _ := json.Marshal(pl)
-	for rows.Next() {
-		var j hookJob
-		if rows.Scan(&j.id, &j.url, &j.secret) == nil {
-			j.payload = body
-			select {
-			case s.hooks <- j:
-			default:
-				log.Printf("webhook queue full, dropping delivery to %s", j.url)
-			}
-		}
-	}
-}
-
-func (s *Service) webhookWorker() {
-	for j := range s.hooks {
-		status := ""
-		for attempt := 0; attempt < 3; attempt++ {
-			req, _ := http.NewRequest(http.MethodPost, j.url, bytes.NewReader(j.payload))
-			req.Header.Set("Content-Type", "application/json")
-			req.Header.Set("X-Dbollo-Signature", "sha256="+secure.HMACHex(j.secret, j.payload))
-			resp, err := s.HookClient.Do(req)
-			if err == nil {
-				resp.Body.Close()
-				status = fmt.Sprintf("%d @ %s", resp.StatusCode, time.Now().UTC().Format(time.RFC3339))
-				if resp.StatusCode < 300 {
-					s.Metrics.WebhooksSent.Add(1)
-					break
-				}
-			} else {
-				status = "error: " + err.Error()
-			}
-			s.Metrics.WebhookErrors.Add(1)
-			time.Sleep(time.Duration(attempt+1) * 300 * time.Millisecond)
-		}
-		_, _ = s.DB.Exec(`UPDATE webhooks SET last_status = ? WHERE id = ?`, status, j.id)
-	}
 }
 
 // ---------- search ----------

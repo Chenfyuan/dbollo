@@ -43,7 +43,8 @@ type Options struct {
 	InstanceID string   // default hostname-pid
 	IP         string
 	Labels     []string
-	CacheDir   string // where to keep last known configs; "" disables
+	CacheDir   string        // where to keep last known configs; "" disables
+	MaxBackoff time.Duration // longest wait between reconnect attempts; default 30s
 	HTTPClient *http.Client
 	Logf       func(format string, args ...any)
 }
@@ -105,6 +106,9 @@ func New(opt Options) (*Client, error) {
 	}
 	if opt.Logf == nil {
 		opt.Logf = func(string, ...any) {}
+	}
+	if opt.MaxBackoff <= 0 {
+		opt.MaxBackoff = 30 * time.Second
 	}
 	c := &Client{opt: opt, snaps: map[string]*Snapshot{}, done: make(chan struct{})}
 	for _, ns := range opt.Namespaces {
@@ -228,14 +232,26 @@ func (c *Client) fetch(ctx context.Context, ns string) (*Snapshot, error) {
 	return &s, nil
 }
 
+// minBackoff is the first wait before reconnecting. Tests shorten it.
+var minBackoff = time.Second
+
+// loop keeps the change stream open. A failed attempt doubles the wait
+// before the next one, up to MaxBackoff; once a stream has been open the
+// wait starts again from minBackoff, so a client that loses a healthy
+// connection (a replica restarting, a load balancer closing idle streams)
+// reconnects within about a second instead of inheriting the long wait of
+// some earlier outage.
 func (c *Client) loop(ctx context.Context) {
 	defer close(c.done)
-	backoff := time.Second
+	backoff := minBackoff
 	for {
-		err := c.watchOnce(ctx)
+		connected, err := c.watchOnce(ctx)
 		c.setConnected(false)
 		if ctx.Err() != nil {
 			return
+		}
+		if connected {
+			backoff = minBackoff
 		}
 		c.opt.Logf("dbollo: watch stream ended: %v; reconnecting in %s", err, backoff)
 		select {
@@ -243,9 +259,7 @@ func (c *Client) loop(ctx context.Context) {
 			return
 		case <-time.After(backoff):
 		}
-		if backoff < 30*time.Second {
-			backoff *= 2
-		}
+		backoff = min(backoff*2, c.opt.MaxBackoff)
 	}
 }
 
@@ -255,7 +269,9 @@ func (c *Client) setConnected(v bool) {
 	c.mu.Unlock()
 }
 
-func (c *Client) watchOnce(ctx context.Context) error {
+// watchOnce holds one change stream open until it ends. connected reports
+// whether the server accepted the stream.
+func (c *Client) watchOnce(ctx context.Context) (connected bool, err error) {
 	q := c.query()
 	q.Set("app", c.opt.App)
 	q.Set("env", c.opt.Env)
@@ -273,11 +289,11 @@ func (c *Client) watchOnce(ctx context.Context) error {
 	q.Set("ns", strings.Join(parts, ","))
 	resp, err := c.request(ctx, c.opt.Server+"/v1/watch?"+q.Encode())
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
-		return fmt.Errorf("HTTP %d", resp.StatusCode)
+		return false, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 	c.setConnected(true)
 	rd := bufio.NewReader(resp.Body)
@@ -285,7 +301,7 @@ func (c *Client) watchOnce(ctx context.Context) error {
 	for {
 		line, err := rd.ReadString('\n')
 		if err != nil {
-			return err
+			return true, err
 		}
 		line = strings.TrimRight(line, "\r\n")
 		switch {

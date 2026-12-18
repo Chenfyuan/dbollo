@@ -269,11 +269,10 @@ func (s *Service) runSchedule(id int64, now time.Time) {
 		if rel != nil {
 			rid = rel.ID
 		}
-		_, _ = s.DB.Exec(`UPDATE schedules SET status = ?, message = ?, release_id = ?, updated_at = ? WHERE id = ?`, status, msg, rid, s.ts(), id)
-		s.audit(&Principal{User: "scheduler"}, "schedule."+status, x.Scope, map[string]any{"scheduleId": id, "message": msg, "release": rid})
-		if status != "done" {
-			s.queueWebhooks(x.Scope, "schedule-"+status, nil)
+		if err := s.finishSchedule(id, x.Scope, status, msg, rid); err != nil {
+			log.Printf("scheduler: recording #%d as %s: %v", id, status, err)
 		}
+		s.audit(&Principal{User: "scheduler"}, "schedule."+status, x.Scope, map[string]any{"scheduleId": id, "message": msg, "release": rid})
 	}
 	ns, err := s.namespace(x.Scope.App, x.Scope.NS)
 	if err != nil {
@@ -381,4 +380,30 @@ func (s *Service) recoverSchedules(before time.Time) {
 			log.Printf("cluster: re-queued %d schedule(s) left running by a stopped replica", n)
 		}
 	}
+}
+
+// finishSchedule records how a schedule ended. A schedule that did not
+// publish queues its "release.schedule-<status>" webhook in the same
+// transaction.
+func (s *Service) finishSchedule(id int64, sc Scope, status, msg string, rid any) error {
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`UPDATE schedules SET status = ?, message = ?, release_id = ?, updated_at = ? WHERE id = ?`, status, msg, rid, s.ts(), id); err != nil {
+		return err
+	}
+	if status != "done" {
+		if err := s.enqueueWebhooks(tx, sc, "schedule-"+status, nil); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if status != "done" {
+		s.pokeWebhooks()
+	}
+	return nil
 }

@@ -80,14 +80,13 @@ type Service struct {
 	Cipher *secure.Cipher
 	Hub    *push.Hub
 
-	cache      sync.Map // push key -> *nsCache
-	instances  *instanceRegistry
-	hooks      chan hookJob
-	Metrics    Metrics
-	now        func() time.Time
-	HookClient httpDoer
-	schedStop  chan struct{}
-	schedOnce  sync.Once
+	cache     sync.Map // push key -> *nsCache
+	instances *instanceRegistry
+	hw        *hookWorker // webhook delivery worker
+	Metrics   Metrics
+	now       func() time.Time
+	schedStop chan struct{}
+	schedOnce sync.Once
 
 	cacheMu  sync.Mutex
 	cacheGen atomic.Int64
@@ -114,8 +113,7 @@ func New(db *DB, c *secure.Cipher) (*Service, error) { return NewWithOptions(db,
 // NewWithOptions is New with cluster settings. On MySQL or PostgreSQL the
 // service joins the replicas sharing that database.
 func NewWithOptions(db *DB, c *secure.Cipher, opt Options) (*Service, error) {
-	s := &Service{DB: db, Cipher: c, Hub: push.New(), instances: newRegistry(), hooks: make(chan hookJob, 256), now: time.Now}
-	s.HookClient = defaultHTTPClient()
+	s := &Service{DB: db, Cipher: c, Hub: push.New(), instances: newRegistry(), now: time.Now}
 	if err := db.WithInitLock(s.bootstrap); err != nil {
 		return nil, err
 	}
@@ -128,7 +126,7 @@ func NewWithOptions(db *DB, c *secure.Cipher, opt Options) (*Service, error) {
 			return nil, err
 		}
 	}
-	go s.webhookWorker()
+	s.startWebhooks(opt.hooks)
 	return s, nil
 }
 
@@ -986,9 +984,9 @@ func (s *Service) Overview(p *Principal) (*Overview, error) {
 func (s *Service) Close(ctx context.Context) {
 	s.closeOnce.Do(func() {
 		s.StopScheduler()
+		s.stopWebhooks()
 		if s.cl != nil {
 			s.cl.close()
 		}
-		close(s.hooks)
 	})
 }

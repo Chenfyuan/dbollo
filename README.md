@@ -223,6 +223,7 @@ client, err := dbollo.New(dbollo.Options{
     Token:      os.Getenv("DBOLLO_TOKEN"), // 读取敏感配置、或应用开启了客户端鉴权时需要
     Labels:     []string{"canary"},         // 参与标签灰度，可选
     CacheDir:   "/var/cache/dbollo",        // 本地缓存，服务端不可用时兜底
+    MaxBackoff: 30 * time.Second,           // 断线重连的最长等待，默认 30 秒；连上后清零
 })
 if err != nil {
     log.Fatal(err)
@@ -352,7 +353,19 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -d '{"title":"CI 自动发布"}' 
 
 ### Webhook
 
-发布、灰度、回滚后，Dbollo 向配置的地址 POST 一条 JSON，签名在请求头 `X-Dbollo-Signature: sha256=<hex>` 中，算法为 `HMAC-SHA256(secret, body)`，失败重试 3 次。定时发布到点没有执行时（被冻结或窗口拦下、内容已过期）会发送 `release.schedule-failed` / `release.schedule-stale`。
+发布、灰度、回滚后，Dbollo 向配置的地址 POST 一条 JSON。定时发布到点没有执行时（被冻结或窗口拦下、内容已过期）会发送 `release.schedule-failed` / `release.schedule-stale`。
+
+请求头：
+
+| 请求头 | 说明 |
+| --- | --- |
+| `X-Dbollo-Event` | 事件名，与请求体中的 `event` 相同，如 `release.publish` |
+| `X-Dbollo-Delivery` | 这条通知的唯一编号，重试时不变，接收方据此去重 |
+| `X-Dbollo-Signature` | `sha256=<hex>`，算法为 `HMAC-SHA256(secret, body)`（配置了密钥时） |
+
+通知和发布在同一个数据库事务里写入 `webhook_deliveries` 表，提交后由任一副本取出投递，所以发起变更的副本在投递前崩溃也不会丢：其他副本在 60 秒租约过期后接管。接收方返回非 2xx 或超时会按 1 秒、5 秒、30 秒、2 分钟、10 分钟、30 分钟重试，共 7 次（约 43 分钟）后标记为失败。投递语义是**至少一次**：副本恰好在对方收下后、记录结果前崩溃时，同一条通知会再发一次，请按 `X-Dbollo-Delivery` 去重。不同通知之间不保证到达顺序，请以请求体中的 `releaseId` 为准。
+
+`GET /api/apps/{app}/webhook-deliveries?limit=50`（应用负责人）查看最近的投递记录，包括状态（`pending` / `sent` / `failed` / `cancelled`）、尝试次数和最后一次响应。已完成的记录保留 7 天。
 
 ## 配置参数
 
@@ -369,6 +382,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -d '{"title":"CI 自动发布"}' 
 | | `DBOLLO_ADMIN_PASSWORD` | `admin123` | 首次启动时创建的 admin 密码 |
 | | `DBOLLO_MASTER_KEY` | 自动生成 | 敏感配置主密钥，64 位十六进制；设置后不再读取 `master.key`。使用 MySQL / PostgreSQL 时必填（或用 `-master-key-file`），所有副本必须相同，不一致的副本会拒绝启动 |
 | | `DBOLLO_EVENT_POLL` | `100ms` | 多副本模式下读取其他副本变更事件的间隔，决定跨节点推送延迟的上限 |
+| | `DBOLLO_WEBHOOK_POLL` | `1s` | 检查到期 Webhook（其他副本留下的、等待重试的）的间隔；本副本产生的通知提交后立即投递 |
 | | `DBOLLO_TZ` | `Asia/Shanghai` | 新建发布窗口时的默认时区（每个窗口也可单独设置） |
 
 > ⚠️ 生产环境请务必设置 `DBOLLO_ADMIN_PASSWORD`，并妥善备份 `master.key`（或改用 `DBOLLO_MASTER_KEY`）。主密钥丢失后，已加密的敏感配置无法解密。
@@ -376,7 +390,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -d '{"title":"CI 自动发布"}' 
 ## 运维
 
 - **健康检查**：`GET /healthz`，返回中带副本名称 `node`
-- **指标**：`GET /metrics`（Prometheus 格式），包括请求数、配置拉取数、304 次数、发布次数、推送事件数、当前订阅连接数、Webhook 成功与失败数；多副本时另有 `dbollo_leader`（本副本是否为主节点）和 `dbollo_cluster_events_received_total`（收到的其他副本变更事件数）。
+- **指标**：`GET /metrics`（Prometheus 格式），包括请求数、配置拉取数、304 次数、发布次数、推送事件数、当前订阅连接数、Webhook 成功与失败数、待投递的 Webhook 数（`dbollo_webhooks_pending`）；多副本时另有 `dbollo_leader`（本副本是否为主节点）和 `dbollo_cluster_events_received_total`（收到的其他副本变更事件数）。
 - **集群状态**：`GET /api/cluster`（管理员），列出各副本、存活状态、当前主节点和订阅连接数。
 - **备份**：SQLite 停机后复制整个数据目录即可，不停机时可用 `sqlite3 dbollo.db ".backup backup.db"`；MySQL / PostgreSQL 用各自的备份工具，同时保管好主密钥。
 - **滚动升级**：多副本模式下逐个重启副本即可，数据库迁移在启动时加锁执行，同时启动多个副本也只会执行一次。
@@ -418,13 +432,13 @@ make test-node   # Node.js SDK 单元测试 + 集成测试（需要 Node.js 20+�
 
 | 模块 | 内容 |
 | --- | --- |
-| core | 发布与客户端拉取、Schema 拦截发布、敏感值加密 / 打码 / 鉴权、任意版本回滚、比例灰度分布（1000 个实例 50% 落在 400～600）、审批流程（禁止自批、过期、驳回）、权限与令牌、集群回退、环境对比与同步、全局搜索、演示数据；公共命名空间关联与覆盖（properties / YAML 合并、组合版本 ID、推送、灰度穿透、合并后 Schema、删除保护）、发布窗口（跨天、紧急发布权限）、应用 / 全局冻结、定时发布（到点执行、作废、取消、被冻结拦下、审批后定时）、灰度期间全量（结束 / 保留）、数据库迁移 |
-| httpapi | 控制台完整流程（登录、发布、查看敏感值、ETag/304、令牌权限、回滚、文本模式、搜索、审计、指标、SPA 路由、退出）、SSE 与长轮询推送、Webhook 签名、空列表序列化、公共命名空间关联后公共发布推送到关联应用、冻结返回 409 与紧急发布、定时发布执行、灰度期间全量 |
+| core | 发布与客户端拉取、Schema 拦截发布、敏感值加密 / 打码 / 鉴权、任意版本回滚、比例灰度分布（1000 个实例 50% 落在 400～600）、审批流程（禁止自批、过期、驳回）、权限与令牌、集群回退、环境对比与同步、全局搜索、演示数据；公共命名空间关联与覆盖（properties / YAML 合并、组合版本 ID、推送、灰度穿透、合并后 Schema、删除保护）、发布窗口（跨天、紧急发布权限）、应用 / 全局冻结、定时发布（到点执行、作废、取消、被冻结拦下、审批后定时）、灰度期间全量（结束 / 保留）、数据库迁移；Webhook 落库投递（副本发送前崩溃后由其他副本补发、租约过期接管、重试编号不变、重试耗尽标记失败、各类发布事件都入队、3 个副本并发投递不重复） |
+| httpapi | 控制台完整流程（登录、发布、查看敏感值、ETag/304、令牌权限、回滚、文本模式、搜索、审计、指标、SPA 路由、退出）、SSE 与长轮询推送、Webhook 签名与投递编号、空列表序列化、公共命名空间关联后公共发布推送到关联应用、冻结返回 409 与紧急发布、定时发布执行、灰度期间全量 |
 | 集群（MySQL / PostgreSQL） | 跨副本推送、共享在线实例列表、只有一个主节点及崩溃后接管、定时发布只执行一次、崩溃副本遗留的定时发布被重新执行、并发启动只初始化一次且并发发布版本号不重复、主密钥不一致拒绝启动；3 进程 + 负载均衡的故障切换（强杀推送节点后 SDK 继续收到发布）。CI 在 MySQL 8.4 与 PostgreSQL 17 上各跑一遍全部 Go 测试 |
 | formats | properties 往返（含首尾空格、转义、续行）、各格式校验、差异计算、JSON / YAML / text 合并 |
 | secure | 加解密、会话签名、密码、令牌 |
 | push | 路由与非阻塞发布 |
-| sdk | 通过标签灰度实时更新并触发回调、YAML 原文、服务端宕机时使用本地缓存启动 |
+| sdk | 通过标签灰度实时更新并触发回调、YAML 原文、服务端宕机时使用本地缓存启动、连上后重连等待清零、`MaxBackoff` 上限 |
 | Java SDK | 26 个测试：客户端灰度推送、敏感配置与令牌、长轮询、鉴权、宕机从缓存启动后自动重连；Spring 中 `@Value` / `@ConfigurationProperties` 热更新、YAML/JSON 展开、`fail-fast`；在 Spring Boot 3.5 与 4.2 上各跑一遍，见 [sdk/java](sdk/java/README.md#测试) |
 | Python SDK | 27 个测试：同步与 asyncio 客户端、灰度推送、敏感配置与令牌、长轮询、鉴权、YAML/JSON 展开、宕机从缓存启动后自动重连、推送延迟；在 Python 3.10 与 3.13 上各跑一遍，见 [sdk/python](sdk/python/README.md#测试) |
 | Node.js SDK | 29 个测试：回调与异步迭代器、灰度推送、敏感配置与令牌、长轮询、鉴权、YAML/JSON 展开、宕机从缓存启动后自动重连、推送延迟；在 Node.js 20 与 22 上各跑一遍，见 [sdk/node](sdk/node/README.md#测试) |
@@ -461,9 +475,8 @@ dbollo/
 
 - SQLite 模式没有高可用，依靠客户端本地缓存保证服务端短暂不可用时业务不受影响；
 - 多副本模式下所有写操作在数据库中串行执行（发布本身是低频操作，实测 40 个并发发布无冲突），数据库本身的高可用需要用 MySQL / PostgreSQL 自己的主从或托管服务来保证；
-- 多副本模式下其他副本的变更最迟在一次事件轮询（默认 100 ms）后推送；副本被强制杀掉时，连在它上面的客户端要等 SDK 重连（Go SDK 首次重连间隔 1 秒）；
-- Webhook 由发起变更的副本在内存队列中投递，该副本在投递前崩溃时这条通知会丢失；
-- 公共命名空间发布时，只会触发公共命名空间所属应用的 Webhook，关联应用的 Webhook 不会收到通知（客户端推送不受影响）；
+- 多副本模式下其他副本的变更最迟在一次事件轮询（默认 100 ms）后推送；副本被强制杀掉时，连在它上面的客户端要等 SDK 重连（各 SDK 首次重连间隔 1 秒，连上后间隔清零）；
+- Webhook 至少投递一次，极少数情况下会重复（按 `X-Dbollo-Delivery` 去重），不同通知之间不保证顺序；
 - 公共命名空间发布时，只会触发公共命名空间所属应用的 Webhook，关联应用的 Webhook 不会收到通知（客户端推送不受影响）；
 - JSON 合并后的输出按 key 排序；YAML 被覆盖的节点上的注释不会保留；
 - 定时发布由服务端（多副本时为主节点）每秒检查一次，执行时间精度约 1 秒；服务端停机期间到点的定时发布会在启动后补发（仍会检查发布窗口和冻结）；主节点在执行中途崩溃时，新主节点约 2 分钟后重新执行；

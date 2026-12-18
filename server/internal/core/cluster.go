@@ -28,6 +28,8 @@ type Options struct {
 	Heartbeat     time.Duration // node heartbeat and leader lease renewal (default 2s)
 	LeaseTTL      time.Duration // leader lease length (default 10s)
 	InstanceFlush time.Duration // how often a replica shares its client list (default 3s)
+
+	hooks hookOptions // webhook delivery timing; tests shorten it
 }
 
 func (o *Options) fill() {

@@ -868,6 +868,9 @@ func (s *Service) doPublish(p *Principal, sc Scope, in PublishInput, stored map[
 			return nil, err
 		}
 	}
+	if err := s.enqueueWebhooks(tx, sc, r.Kind, r); err != nil {
+		return nil, err
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
@@ -963,6 +966,9 @@ func (s *Service) Rollback(p *Principal, sc Scope, in RollbackInput) (*Release, 
 			return nil, err
 		}
 	}
+	if err := s.enqueueWebhooks(tx, sc, "rollback", r); err != nil {
+		return nil, err
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
@@ -971,14 +977,16 @@ func (s *Service) Rollback(p *Principal, sc Scope, in RollbackInput) (*Release, 
 	return r, nil
 }
 
-// released invalidates caches, notifies watchers and queues webhooks.
+// released invalidates caches, notifies watchers and wakes the webhook
+// worker. It runs after the commit; the webhooks themselves were queued in
+// the transaction (enqueueWebhooks), so a crash here loses none of them.
 func (s *Service) released(sc Scope, kind string, r *Release) {
 	s.Metrics.Releases.Add(1)
 	s.dropCache(sc.key())
 	s.emit(kind, sc)
 	n := s.Hub.Publish(push.Event{Key: sc.key(), App: sc.App, Env: sc.Env, Cluster: sc.Cluster, Namespace: sc.NS, Kind: kind})
 	s.Metrics.PushesSent.Add(int64(n))
-	s.queueWebhooks(sc, kind, r)
+	s.pokeWebhooks()
 }
 
 func (s *Service) invalidateApp(app string) {
