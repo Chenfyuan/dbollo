@@ -1,22 +1,22 @@
 package core
 
 import (
+	"context"
 	"errors"
-	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/Chenfyuan/dbollo/server/internal/testdb"
 
 	"github.com/Chenfyuan/dbollo/server/internal/secure"
 )
 
 func newTestService(t *testing.T) (*Service, *Principal) {
 	t.Helper()
-	dir := t.TempDir()
-	db, err := OpenDB(filepath.Join(dir, "t.db"))
+	db, err := Open(testdb.DSN(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { db.Close() })
 	key := make([]byte, 32)
 	for i := range key {
 		key[i] = byte(i)
@@ -29,6 +29,7 @@ func newTestService(t *testing.T) (*Service, *Principal) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { s.Close(context.Background()); db.Close() })
 	admin, err := s.Login("admin", "admin123")
 	if err != nil {
 		t.Fatal(err)

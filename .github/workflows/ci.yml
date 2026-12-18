@@ -29,6 +29,45 @@ jobs:
       - name: Build binary
         run: cd server && CGO_ENABLED=0 go build -trimpath -o ../bin/dbollo ./cmd/dbollo && ../bin/dbollo -version
 
+  server-db:
+    name: server on ${{ matrix.db }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - db: postgres
+            dsn: postgres://postgres:dbollo@127.0.0.1:5432/postgres?sslmode=disable
+          - db: mysql
+            dsn: mysql://root:dbollo@127.0.0.1:3306/
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: dbollo
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 2s
+          --health-timeout 5s --health-retries 30
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: dbollo
+        ports: ["3306:3306"]
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -pdbollo" --health-interval 2s
+          --health-timeout 5s --health-retries 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - name: Test server, cluster and failover on ${{ matrix.db }}
+        env:
+          DBOLLO_TEST_DB: ${{ matrix.dsn }}
+        run: cd server && go test -race -count=1 ./...
+
   java-sdk:
     name: java-sdk (Java ${{ matrix.java }}, Spring Boot ${{ matrix.boot }})
     runs-on: ubuntu-latest

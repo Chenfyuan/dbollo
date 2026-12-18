@@ -117,11 +117,11 @@ func (s *Service) activeGray(q queryer, sc Scope) (*Gray, error) {
 	_ = json.Unmarshal([]byte(rules), &g.Rules)
 	g.ReleaseID = rid.Int64
 	_ = q.QueryRow(`SELECT version FROM releases WHERE id = ?`, g.ReleaseID).Scan(&g.Version)
-	g.Instances = s.instances.countGray(sc, s.now())
+	g.Instances = s.countGray(sc)
 	return &g, nil
 }
 
-func (s *Service) upsertGray(tx *sql.Tx, sc Scope, rules *GrayRules, releaseID int64, actor string) error {
+func (s *Service) upsertGray(tx *Tx, sc Scope, rules *GrayRules, releaseID int64, actor string) error {
 	rb, _ := json.Marshal(rules)
 	now := s.ts()
 	g, err := s.activeGray(tx, sc)

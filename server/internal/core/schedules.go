@@ -79,13 +79,12 @@ func (s *Service) createSchedule(p *Principal, sc Scope, in PublishInput, runAt 
 		base = head.ID
 	}
 	now := s.ts()
-	res, err := s.DB.Exec(`INSERT INTO schedules(app_id, env, cluster, ns, status, run_at, title, comment, snapshot, secrets, gray_rules, gray_strategy, base_release_id, request_id, created_by, created_at, updated_at)
+	id, err := s.DB.InsertID(`INSERT INTO schedules(app_id, env, cluster, ns, status, run_at, title, comment, snapshot, secrets, gray_rules, gray_strategy, base_release_id, request_id, created_by, created_at, updated_at)
 		VALUES(?,?,?,?, 'pending', ?,?,?,?,?,?,?,?,?,?,?,?)`,
 		sc.App, sc.Env, sc.Cluster, sc.NS, runAt.UTC().Format(time.RFC3339), in.Title, in.Comment, string(snap), string(sec), gray, in.GrayStrategy, base, requestID, p.Name(), now, now)
 	if err != nil {
 		return nil, err
 	}
-	id, _ := res.LastInsertId()
 	s.audit(p, "schedule.create", sc, map[string]any{"scheduleId": id, "runAt": runAt.UTC().Format(time.RFC3339), "requestId": requestID})
 	return s.GetSchedule(p, id)
 }
@@ -340,7 +339,10 @@ func (s *Service) runSchedule(id int64, now time.Time) {
 // StartScheduler runs due schedules every interval until StopScheduler.
 // Schedules left "running" by a crash are retried.
 func (s *Service) StartScheduler(interval time.Duration) {
-	_, _ = s.DB.Exec(`UPDATE schedules SET status = 'pending' WHERE status = 'running'`)
+	if s.cl == nil {
+		// standalone: whatever was running when we stopped was ours
+		_, _ = s.DB.Exec(`UPDATE schedules SET status = 'pending' WHERE status = 'running'`)
+	}
 	s.schedStop = make(chan struct{})
 	stop := s.schedStop
 	go func() {
@@ -351,7 +353,11 @@ func (s *Service) StartScheduler(interval time.Duration) {
 			case <-stop:
 				return
 			case <-t.C:
-				s.RunDue(s.now())
+				// with several replicas only the leader runs schedules; the
+				// claim in RunDue is atomic anyway, this just avoids the race
+				if s.IsLeader() {
+					s.RunDue(s.now())
+				}
 			}
 		}
 	}()
@@ -364,4 +370,15 @@ func (s *Service) StopScheduler() {
 			close(s.schedStop)
 		}
 	})
+}
+
+// recoverSchedules puts back schedules a replica claimed but never
+// finished (it died mid-run), so the leader runs them again.
+func (s *Service) recoverSchedules(before time.Time) {
+	res, err := s.DB.Exec(`UPDATE schedules SET status = 'pending' WHERE status = 'running' AND updated_at < ?`, before.UTC().Format(time.RFC3339Nano))
+	if err == nil {
+		if n, _ := res.RowsAffected(); n > 0 {
+			log.Printf("cluster: re-queued %d schedule(s) left running by a stopped replica", n)
+		}
+	}
 }

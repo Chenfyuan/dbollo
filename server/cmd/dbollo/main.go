@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -27,6 +28,10 @@ var version = "dev"
 func main() {
 	addr := flag.String("addr", envOr("DBOLLO_ADDR", ":8080"), "listen address")
 	data := flag.String("data", envOr("DBOLLO_DATA", "./data"), "data directory (database and master key)")
+	dsn := flag.String("db", envOr("DBOLLO_DB", ""), "database: empty for SQLite in -data, or mysql://user:pass@host:3306/db, postgres://user:pass@host:5432/db")
+	keyFile := flag.String("master-key-file", envOr("DBOLLO_MASTER_KEY_FILE", ""), "file holding the hex master key (required with MySQL/PostgreSQL unless DBOLLO_MASTER_KEY is set)")
+	nodeID := flag.String("node-id", envOr("DBOLLO_NODE_ID", ""), "replica id shown in the console (default: hostname + random suffix)")
+	advertise := flag.String("advertise", envOr("DBOLLO_ADVERTISE", ""), "address of this replica shown in the console")
 	demo := flag.Bool("demo", false, "load sample apps into an empty instance")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
@@ -35,10 +40,21 @@ func main() {
 		return
 	}
 
-	if err := os.MkdirAll(*data, 0o700); err != nil {
-		log.Fatal(err)
+	clustered := strings.HasPrefix(*dsn, "mysql://") || strings.HasPrefix(*dsn, "postgres://") || strings.HasPrefix(*dsn, "postgresql://")
+	var key []byte
+	var err error
+	switch {
+	case *keyFile != "":
+		key, err = secure.LoadKeyFile(*keyFile)
+	case clustered && os.Getenv("DBOLLO_MASTER_KEY") == "":
+		// replicas must share one key, so never generate one per node
+		log.Fatal("with MySQL or PostgreSQL every replica needs the same master key: set DBOLLO_MASTER_KEY (64 hex characters) or -master-key-file")
+	default:
+		if err := os.MkdirAll(*data, 0o700); err != nil {
+			log.Fatal(err)
+		}
+		key, err = secure.LoadOrCreateKey(*data)
 	}
-	key, err := secure.LoadOrCreateKey(*data)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -46,11 +62,18 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	db, err := core.OpenDB(filepath.Join(*data, "dbollo.db"))
-	if err != nil {
-		log.Fatal(err)
+	where := *dsn
+	if where == "" {
+		if err := os.MkdirAll(*data, 0o700); err != nil {
+			log.Fatal(err)
+		}
+		where = filepath.Join(*data, "dbollo.db")
 	}
-	svc, err := core.New(db, cipher)
+	db, err := core.Open(where)
+	if err != nil {
+		log.Fatalf("database %s: %v", core.RedactDSN(where), err)
+	}
+	svc, err := core.NewWithOptions(db, cipher, core.Options{NodeID: *nodeID, Addr: *advertise, Version: version})
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -69,7 +92,7 @@ func main() {
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	go func() {
-		log.Printf("Dbollo %s listening on %s (data: %s)", version, *addr, *data)
+		log.Printf("Dbollo %s listening on %s (database: %s, %s)", version, *addr, db.Dialect, core.RedactDSN(where))
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Fatal(err)
 		}
@@ -81,7 +104,7 @@ func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = srv.Shutdown(ctx)
-	svc.StopScheduler()
+	svc.Close(ctx) // hands over leadership and leaves the replica list
 	db.Close()
 	log.Printf("bye")
 }

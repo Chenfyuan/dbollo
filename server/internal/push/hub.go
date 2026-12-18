@@ -97,3 +97,25 @@ func (h *Hub) Count() int {
 	defer h.mu.RUnlock()
 	return h.n
 }
+
+// PublishAll wakes every subscriber once, e.g. after a replica lost touch
+// with the others and may have missed events. Watchers recompute their
+// full state on any event, so the event's contents do not matter.
+func (h *Hub) PublishAll(kind string) int {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	woken := map[*Sub]bool{}
+	for _, m := range h.subs {
+		for s := range m {
+			if woken[s] {
+				continue
+			}
+			woken[s] = true
+			select {
+			case s.C <- Event{Kind: kind}:
+			default:
+			}
+		}
+	}
+	return len(woken)
+}

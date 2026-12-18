@@ -76,7 +76,7 @@ func (p *Principal) Name() string { return p.User }
 
 // Service is the configuration center.
 type Service struct {
-	DB     *sql.DB
+	DB     *DB
 	Cipher *secure.Cipher
 	Hub    *push.Hub
 
@@ -88,6 +88,14 @@ type Service struct {
 	HookClient httpDoer
 	schedStop  chan struct{}
 	schedOnce  sync.Once
+
+	cacheMu  sync.Mutex
+	cacheGen atomic.Int64
+	cl       *cluster // nil when standalone (SQLite)
+
+	closeOnce sync.Once
+	auth      authCache
+	loads     flight
 }
 
 // Metrics are simple counters exported on /metrics.
@@ -101,11 +109,24 @@ type Metrics struct {
 }
 
 // New builds the service and bootstraps default data.
-func New(db *sql.DB, c *secure.Cipher) (*Service, error) {
+func New(db *DB, c *secure.Cipher) (*Service, error) { return NewWithOptions(db, c, Options{}) }
+
+// NewWithOptions is New with cluster settings. On MySQL or PostgreSQL the
+// service joins the replicas sharing that database.
+func NewWithOptions(db *DB, c *secure.Cipher, opt Options) (*Service, error) {
 	s := &Service{DB: db, Cipher: c, Hub: push.New(), instances: newRegistry(), hooks: make(chan hookJob, 256), now: time.Now}
 	s.HookClient = defaultHTTPClient()
-	if err := s.bootstrap(); err != nil {
+	if err := db.WithInitLock(s.bootstrap); err != nil {
 		return nil, err
+	}
+	if db.Clustered() {
+		opt.fill()
+		if err := db.WithInitLock(func() error { return s.checkMasterKey() }); err != nil {
+			return nil, err
+		}
+		if err := s.startCluster(opt); err != nil {
+			return nil, err
+		}
 	}
 	go s.webhookWorker()
 	return s, nil
@@ -320,10 +341,6 @@ func (s *Service) ChangePassword(p *Principal, oldPw, newPw string) error {
 	return err
 }
 
-func isUnique(err error) bool {
-	return err != nil && strings.Contains(err.Error(), "UNIQUE constraint")
-}
-
 func envOr(k, d string) string {
 	if v := strings.TrimSpace(getenv(k)); v != "" {
 		return v
@@ -372,7 +389,11 @@ func (s *Service) CreateEnv(p *Principal, e Env) error {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(`INSERT INTO envs(name, description, sort, protected) VALUES(?,?,(SELECT COALESCE(MAX(sort),0)+1 FROM envs),?)`, e.Name, e.Description, e.Protected); err != nil {
+	var next int
+	if err := tx.QueryRow(`SELECT COALESCE(MAX(sort), 0) + 1 FROM envs`).Scan(&next); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`INSERT INTO envs(name, description, sort, protected) VALUES(?,?,?,?)`, e.Name, e.Description, next, e.Protected); err != nil {
 		if isUnique(err) {
 			return conflict("环境 %s 已存在", e.Name)
 		}
@@ -957,12 +978,17 @@ func (s *Service) Overview(p *Principal) (*Overview, error) {
 	for _, id := range ids {
 		set[id] = true
 	}
-	o.OnlineInstances = s.instances.countOnline(set, s.now())
+	o.OnlineInstances = s.countOnline(set)
 	return o, nil
 }
 
 // Close stops background workers.
 func (s *Service) Close(ctx context.Context) {
-	s.StopScheduler()
-	close(s.hooks)
+	s.closeOnce.Do(func() {
+		s.StopScheduler()
+		if s.cl != nil {
+			s.cl.close()
+		}
+		close(s.hooks)
+	})
 }

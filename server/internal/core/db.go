@@ -7,8 +7,8 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// OpenDB opens the SQLite database in WAL mode and applies the schema.
-func OpenDB(path string) (*sql.DB, error) {
+// OpenDB opens a SQLite database file in WAL mode and applies the schema.
+func OpenDB(path string) (*DB, error) {
 	dsn := fmt.Sprintf("file:%s?_pragma=busy_timeout(10000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(ON)&_pragma=synchronous(NORMAL)&_txlock=immediate", path)
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
@@ -23,7 +23,7 @@ func OpenDB(path string) (*sql.DB, error) {
 		db.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
-	return db, nil
+	return &DB{DB: db, Dialect: SQLite}, nil
 }
 
 // migrations upgrade databases created by older versions. The schema above

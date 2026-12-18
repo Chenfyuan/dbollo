@@ -338,7 +338,7 @@ func (s *Service) DiscardDraft(p *Principal, sc Scope) error {
 }
 
 // writeDraft overwrites the draft with a release's content.
-func (s *Service) writeDraft(tx *sql.Tx, sc Scope, r *Release, actor string) error {
+func (s *Service) writeDraft(tx *Tx, sc Scope, r *Release, actor string) error {
 	if _, err := tx.Exec(`DELETE FROM items WHERE app_id = ? AND env = ? AND cluster = ? AND ns = ?`, sc.App, sc.Env, sc.Cluster, sc.NS); err != nil {
 		return err
 	}
@@ -469,7 +469,7 @@ func (s *Service) NamespaceState(p *Principal, sc Scope) (*State, error) {
 	if st.Gate, err = s.gateAt(p, sc, s.now()); err != nil {
 		return nil, err
 	}
-	st.Instances = s.instances.count(sc, s.now())
+	st.Instances = len(s.listInstances(sc))
 	st.Fallback = head == nil && sc.Cluster != "default"
 	_ = s.DB.QueryRow(`SELECT COUNT(*) FROM releases WHERE app_id = ? AND env = ? AND cluster = ? AND ns = ?`, sc.App, sc.Env, sc.Cluster, sc.NS).Scan(&st.Releases)
 	_ = s.DB.QueryRow(`SELECT protected FROM envs WHERE name = ?`, sc.Env).Scan(&st.EnvProtected)
@@ -640,7 +640,7 @@ func toSet(l []string) map[string]bool {
 }
 
 // insertRelease writes a release and (unless gray) moves the head to it.
-func (s *Service) insertRelease(tx *sql.Tx, sc Scope, title, comment, kind string, content map[string]string, secrets []string, source *int64, actor string, moveHead bool) (*Release, error) {
+func (s *Service) insertRelease(tx *Tx, sc Scope, title, comment, kind string, content map[string]string, secrets []string, source *int64, actor string, moveHead bool) (*Release, error) {
 	var version int64
 	if err := tx.QueryRow(`SELECT COALESCE(MAX(version), 0) + 1 FROM releases WHERE app_id = ? AND env = ? AND cluster = ? AND ns = ?`, sc.App, sc.Env, sc.Cluster, sc.NS).Scan(&version); err != nil {
 		return nil, err
@@ -656,12 +656,11 @@ func (s *Service) insertRelease(tx *sql.Tx, sc Scope, title, comment, kind strin
 		title = defaultTitle(kind, version)
 	}
 	now := s.ts()
-	res, err := tx.Exec(`INSERT INTO releases(app_id, env, cluster, ns, version, title, comment, kind, content, secrets, checksum, source_id, created_by, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	id, err := tx.InsertID(`INSERT INTO releases(app_id, env, cluster, ns, version, title, comment, kind, content, secrets, checksum, source_id, created_by, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		sc.App, sc.Env, sc.Cluster, sc.NS, version, title, comment, kind, string(cb), string(sb), checksum, source, actor, now)
 	if err != nil {
 		return nil, err
 	}
-	id, _ := res.LastInsertId()
 	if moveHead {
 		if _, err := tx.Exec(`INSERT INTO heads(app_id, env, cluster, ns, release_id) VALUES(?,?,?,?,?) ON CONFLICT(app_id, env, cluster, ns) DO UPDATE SET release_id = excluded.release_id`, sc.App, sc.Env, sc.Cluster, sc.NS, id); err != nil {
 			return nil, err
@@ -887,7 +886,7 @@ func (s *Service) doPublish(p *Principal, sc Scope, in PublishInput, stored map[
 }
 
 // endGrayFor ends the active gray when a full release chose "end".
-func (s *Service) endGrayFor(tx *sql.Tx, sc Scope, strategy string) (bool, error) {
+func (s *Service) endGrayFor(tx *Tx, sc Scope, strategy string) (bool, error) {
 	if strategy != GrayEnd {
 		return false, nil
 	}
@@ -975,18 +974,45 @@ func (s *Service) Rollback(p *Principal, sc Scope, in RollbackInput) (*Release, 
 // released invalidates caches, notifies watchers and queues webhooks.
 func (s *Service) released(sc Scope, kind string, r *Release) {
 	s.Metrics.Releases.Add(1)
-	s.cache.Delete(sc.key())
+	s.dropCache(sc.key())
+	s.emit(kind, sc)
 	n := s.Hub.Publish(push.Event{Key: sc.key(), App: sc.App, Env: sc.Env, Cluster: sc.Cluster, Namespace: sc.NS, Kind: kind})
 	s.Metrics.PushesSent.Add(int64(n))
 	s.queueWebhooks(sc, kind, r)
 }
 
 func (s *Service) invalidateApp(app string) {
+	s.dropAppCache(app)
+	s.emit("app", Scope{App: app})
+}
+
+// dropCache forgets one namespace's cached state. Bumping the generation
+// keeps a read that started before the change from storing stale state.
+func (s *Service) dropCache(key string) {
+	s.cacheMu.Lock()
+	s.cacheGen.Add(1)
+	s.cache.Delete(key)
+	s.cacheMu.Unlock()
+}
+
+func (s *Service) dropAppCache(app string) {
+	s.dropAuth(app)
 	prefix := app + "\x00"
+	s.cacheMu.Lock()
+	s.cacheGen.Add(1)
 	s.cache.Range(func(k, _ any) bool {
 		if strings.HasPrefix(k.(string), prefix) {
 			s.cache.Delete(k)
 		}
 		return true
 	})
+	s.cacheMu.Unlock()
+}
+
+func (s *Service) dropAllCache() {
+	s.dropAuth("")
+	s.cacheMu.Lock()
+	s.cacheGen.Add(1)
+	s.cache.Range(func(k, _ any) bool { s.cache.Delete(k); return true })
+	s.cacheMu.Unlock()
 }

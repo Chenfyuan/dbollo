@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Chenfyuan/dbollo/server/internal/testdb"
 )
 
 func TestPublicNamespaceInheritAndOverride(t *testing.T) {
@@ -434,6 +436,9 @@ func TestScheduledApproval(t *testing.T) {
 
 func TestMigrateOldDatabase(t *testing.T) {
 	// a v1.0 namespaces table without the new columns gets upgraded
+	if testdb.Kind() != "sqlite" {
+		t.Skip("SQLite migrations only")
+	}
 	s, _ := newTestService(t)
 	var v int
 	must(t, s.DB.QueryRow(`PRAGMA user_version`).Scan(&v))
@@ -445,7 +450,7 @@ func TestMigrateOldDatabase(t *testing.T) {
 	if _, err := tx.Exec(`CREATE TABLE old_ns(app_id TEXT, name TEXT)`); err != nil {
 		t.Fatal(err)
 	}
-	must(t, addColumn(tx, "old_ns", "public", "INTEGER NOT NULL DEFAULT 0"))
-	must(t, addColumn(tx, "old_ns", "public", "INTEGER NOT NULL DEFAULT 0"))
+	must(t, addColumn(tx.Tx, "old_ns", "public", "INTEGER NOT NULL DEFAULT 0"))
+	must(t, addColumn(tx.Tx, "old_ns", "public", "INTEGER NOT NULL DEFAULT 0"))
 	must(t, tx.Commit())
 }

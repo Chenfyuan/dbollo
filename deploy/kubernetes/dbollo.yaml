@@ -1,0 +1,105 @@
+# Dbollo: three replicas on an existing MySQL 8.0.13+ or PostgreSQL.
+#
+#   kubectl create namespace dbollo
+#   kubectl -n dbollo create secret generic dbollo \
+#     --from-literal=master-key=$(openssl rand -hex 32) \
+#     --from-literal=db='postgres://dbollo:PASSWORD@postgres.example:5432/dbollo?sslmode=require'
+#   kubectl -n dbollo apply -f dbollo.yaml
+#
+# Keep the master key: secret config values are encrypted with it, and
+# every replica must use the same one.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dbollo
+  labels: {app: dbollo}
+spec:
+  replicas: 3
+  selector:
+    matchLabels: {app: dbollo}
+  strategy:
+    rollingUpdate: {maxUnavailable: 1, maxSurge: 1}
+  template:
+    metadata:
+      labels: {app: dbollo}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
+    spec:
+      # SSE streams are closed on SIGTERM and clients reconnect to another
+      # replica; give the shutdown a moment to hand over leadership
+      terminationGracePeriodSeconds: 15
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: {app: dbollo}
+      containers:
+        - name: dbollo
+          image: registry.example.com/dbollo:latest # build from the repo's Dockerfile and push to your registry
+          ports:
+            - {name: http, containerPort: 8080}
+          env:
+            - name: DBOLLO_DB
+              valueFrom: {secretKeyRef: {name: dbollo, key: db}}
+            - name: DBOLLO_MASTER_KEY
+              valueFrom: {secretKeyRef: {name: dbollo, key: master-key}}
+            - name: DBOLLO_NODE_ID
+              valueFrom: {fieldRef: {fieldPath: metadata.name}}
+            - name: POD_IP
+              valueFrom: {fieldRef: {fieldPath: status.podIP}}
+            - name: DBOLLO_ADVERTISE
+              value: $(POD_IP):8080
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 15
+            failureThreshold: 4
+          resources:
+            requests: {cpu: 250m, memory: 128Mi}
+            limits: {memory: 512Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: dbollo
+  labels: {app: dbollo}
+spec:
+  selector: {app: dbollo}
+  ports:
+    - {name: http, port: 8080, targetPort: http}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: dbollo
+spec:
+  minAvailable: 2
+  selector:
+    matchLabels: {app: dbollo}
+---
+# Optional: expose the console and client API. SSE needs buffering off and
+# a read timeout longer than the server's 20s heartbeat.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: dbollo
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "120"
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: dbollo.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service: {name: dbollo, port: {name: http}}

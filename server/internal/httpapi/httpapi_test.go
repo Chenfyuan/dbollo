@@ -3,6 +3,7 @@ package httpapi
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -11,12 +12,13 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"testing/fstest"
 	"time"
+
+	"github.com/Chenfyuan/dbollo/server/internal/testdb"
 
 	"github.com/Chenfyuan/dbollo/server/internal/core"
 	"github.com/Chenfyuan/dbollo/server/internal/secure"
@@ -31,7 +33,7 @@ type env struct {
 
 func setup(t *testing.T) *env {
 	t.Helper()
-	db, err := core.OpenDB(filepath.Join(t.TempDir(), "t.db"))
+	db, err := core.Open(testdb.DSN(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +47,7 @@ func setup(t *testing.T) *env {
 	h := New(svc, ui)
 	h.Heartbeat = 200 * time.Millisecond
 	srv := httptest.NewServer(h)
-	t.Cleanup(func() { srv.CloseClientConnections(); srv.Close(); db.Close() })
+	t.Cleanup(func() { srv.CloseClientConnections(); srv.Close(); svc.Close(context.Background()); db.Close() })
 	jar, _ := cookiejar.New(nil)
 	e := &env{t: t, srv: srv, svc: svc, c: &http.Client{Jar: jar, Timeout: 10 * time.Second}}
 	return e

@@ -68,6 +68,7 @@ Dbollo（大菠萝）是一个面向微服务的配置中心。它沿用了 [Apo
 | 全局搜索 | 跨应用、环境搜索 key 和 value |
 | 权限与令牌 | 管理员 + 负责人 / 编辑者 / 只读者；访问令牌分客户端、Open API 只读、Open API 读写三种权限，可限定环境 |
 | 审计与通知 | 所有写操作进审计日志；发布、灰度、回滚触发带 HMAC 签名的 Webhook |
+| 高可用 | 默认 SQLite 零配置单机；接上 MySQL 或 PostgreSQL 后可多副本部署在负载均衡后面，发布跨节点约 30 ms 推送到所有订阅者，任一节点宕机客户端自动重连到其他节点 |
 | 可观测 | `/metrics` 提供 Prometheus 指标，`/healthz` 健康检查；控制台显示在线实例和所用版本 |
 | Go / Java / Python / Node.js SDK | SSE 实时更新、变更回调、本地文件缓存兜底，服务端不可用时应用照常启动 |
 | Spring Boot 集成 | 作为 `PropertySource` 注入，`@Value` 与 `@ConfigurationProperties` 发布后热更新，支持 Spring Boot 3 / 4 |
@@ -89,7 +90,7 @@ Dbollo（大菠萝）是一个面向微服务的配置中心。它沿用了 [Apo
 | 指标 | Spring Boot Actuator | 面向配置业务的 Prometheus 指标 |
 | 控制台 | AngularJS 1.x | React 18 + TypeScript |
 | 客户端生态 | Java（含 Spring）、.NET 官方，多语言社区 SDK | Go、Java（含 Spring Boot）、Python、Node.js SDK；其他语言用 HTTP + SSE / 长轮询 |
-| 高可用 | 多副本 + 注册中心 | 单节点，客户端本地缓存兜底（见[已知限制](#已知限制与路线图)） |
+| 高可用 | Config / Admin / Portal 多副本 + Eureka 注册中心，至少 3 类服务 | 同一个二进制多副本 + MySQL / PostgreSQL，无注册中心；默认 SQLite 单机，客户端本地缓存兜底 |
 | 公共命名空间 | 支持关联与继承，properties 按 key 覆盖 | 支持关联与按应用覆盖，JSON / YAML 深度合并，合并结果再过公共 Schema |
 | 发布管控 | 无定时发布、发布窗口、变更冻结 | 定时发布、按环境的发布窗口、应用级 / 全局冻结、紧急发布留痕 |
 
@@ -126,6 +127,23 @@ docker build -t dbollo .
 docker run -d --name dbollo -p 8080:8080 -v dbollo-data:/data \
   -e DBOLLO_ADMIN_PASSWORD='请换成强密码' dbollo
 ```
+
+### 方式四：高可用部署（多副本）
+
+接一个 MySQL 8 或 PostgreSQL 13+ 数据库，所有副本使用同一个 `DBOLLO_DB` 和同一个 `DBOLLO_MASTER_KEY`，放在负载均衡后面即可：
+
+```bash
+export DBOLLO_DB='postgres://dbollo:密码@db.internal:5432/dbollo'   # 或 mysql://dbollo:密码@db.internal:3306/dbollo
+export DBOLLO_MASTER_KEY=$(openssl rand -hex 32)                      # 所有副本必须相同，务必妥善保存
+./bin/dbollo -node-id dbollo-1                                         # 每台机器各起一个
+```
+
+现成的示例：
+
+- [deploy/compose](deploy/compose/docker-compose.yml)：PostgreSQL + 3 个副本 + Nginx，`DBOLLO_MASTER_KEY=$(openssl rand -hex 32) docker compose up -d`
+- [deploy/kubernetes](deploy/kubernetes/dbollo.yaml)：3 副本 Deployment、Service、PodDisruptionBudget 与 Ingress
+
+副本之间没有直接通信，全部通过数据库协调，详见[设计说明](docs/DESIGN.md#11-高可用)。管理员可通过 `GET /api/cluster` 查看各副本状态和当前主节点。
 
 ### 前端开发
 
@@ -341,33 +359,45 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -d '{"title":"CI 自动发布"}' 
 | 命令行参数 | 环境变量 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `-addr` | `DBOLLO_ADDR` | `:8080` | 监听地址 |
-| `-data` | `DBOLLO_DATA` | `./data` | 数据目录，存放 `dbollo.db` 和 `master.key` |
+| `-data` | `DBOLLO_DATA` | `./data` | 数据目录，存放 `dbollo.db` 和 `master.key`（使用 SQLite 时） |
+| `-db` | `DBOLLO_DB` | 空（SQLite） | 数据库地址：留空使用数据目录下的 SQLite；`mysql://用户:密码@主机:3306/库名` 或 `postgres://用户:密码@主机:5432/库名` 开启多副本模式 |
+| `-master-key-file` | `DBOLLO_MASTER_KEY_FILE` | | 从文件读取主密钥（64 位十六进制），适合 Kubernetes Secret 挂载 |
+| `-node-id` | `DBOLLO_NODE_ID` | 主机名 + 随机后缀 | 副本名称，显示在 `/api/cluster` 和 `/healthz` 中 |
+| `-advertise` | `DBOLLO_ADVERTISE` | | 本副本对外地址，仅用于展示 |
 | `-demo` | | `false` | 空库启动时导入演示数据 |
 | `-version` | | | 打印版本号 |
 | | `DBOLLO_ADMIN_PASSWORD` | `admin123` | 首次启动时创建的 admin 密码 |
-| | `DBOLLO_MASTER_KEY` | 自动生成 | 敏感配置主密钥，64 位十六进制；设置后不再读取 `master.key` |
+| | `DBOLLO_MASTER_KEY` | 自动生成 | 敏感配置主密钥，64 位十六进制；设置后不再读取 `master.key`。使用 MySQL / PostgreSQL 时必填（或用 `-master-key-file`），所有副本必须相同，不一致的副本会拒绝启动 |
+| | `DBOLLO_EVENT_POLL` | `100ms` | 多副本模式下读取其他副本变更事件的间隔，决定跨节点推送延迟的上限 |
 | | `DBOLLO_TZ` | `Asia/Shanghai` | 新建发布窗口时的默认时区（每个窗口也可单独设置） |
 
 > ⚠️ 生产环境请务必设置 `DBOLLO_ADMIN_PASSWORD`，并妥善备份 `master.key`（或改用 `DBOLLO_MASTER_KEY`）。主密钥丢失后，已加密的敏感配置无法解密。
 
 ## 运维
 
-- **健康检查**：`GET /healthz`
-- **指标**：`GET /metrics`（Prometheus 格式），包括请求数、配置拉取数、304 次数、发布次数、推送事件数、当前订阅连接数、Webhook 成功与失败数。
-- **备份**：停机后复制整个数据目录即可；不停机时可用 `sqlite3 dbollo.db ".backup backup.db"`。
+- **健康检查**：`GET /healthz`，返回中带副本名称 `node`
+- **指标**：`GET /metrics`（Prometheus 格式），包括请求数、配置拉取数、304 次数、发布次数、推送事件数、当前订阅连接数、Webhook 成功与失败数；多副本时另有 `dbollo_leader`（本副本是否为主节点）和 `dbollo_cluster_events_received_total`（收到的其他副本变更事件数）。
+- **集群状态**：`GET /api/cluster`（管理员），列出各副本、存活状态、当前主节点和订阅连接数。
+- **备份**：SQLite 停机后复制整个数据目录即可，不停机时可用 `sqlite3 dbollo.db ".backup backup.db"`；MySQL / PostgreSQL 用各自的备份工具，同时保管好主密钥。
+- **滚动升级**：多副本模式下逐个重启副本即可，数据库迁移在启动时加锁执行，同时启动多个副本也只会执行一次。
 - **优雅退出**：收到 `SIGINT` / `SIGTERM` 后关闭所有推送连接，客户端会自动重连。
 - **反向代理**：SSE 需要关闭代理缓冲，例如 Nginx 中为 `/v1/watch` 设置 `proxy_buffering off;` 和足够长的 `proxy_read_timeout`。
 
 ## 性能
 
-在一台 4 核云主机上，服务端与压测程序同机运行（`make load`）：
+在一台 4 核云主机上，服务端、数据库与压测程序同机运行（`make load`、`make load-cluster`）。2000 个 SSE 订阅连接，发布一次，统计所有订阅者收到推送的耗时（含发布接口耗时）；拉取为 32 并发：
 
-| 场景 | 结果 |
-| --- | --- |
-| 2000 个 SSE 订阅连接，发布一次 | p50 12.9 ms，p99 16.8 ms（含发布接口耗时） |
-| 单个订阅者推送延迟 | 约 1 ms |
-| 配置拉取，32 并发 | 约 36,000 次/秒 |
-| 配置拉取，32 并发，带 ETag 命中 304 | 约 44,000 次/秒 |
+| 部署 | 推送 p50 | 推送 p99 | 配置拉取 | 拉取命中 304 |
+| --- | --- | --- | --- | --- |
+| SQLite 单机 | 16.8 ms | 22.3 ms | 约 50,000 次/秒 | 约 61,000 次/秒 |
+| PostgreSQL 17 单副本 | 40.4 ms | 46.3 ms | 约 46,000 次/秒 | 约 59,000 次/秒 |
+| PostgreSQL 17 三副本 | 45.5 ms | 86.6 ms | 约 54,000 次/秒 | 约 64,000 次/秒 |
+| MySQL 8.4 单副本 | 31.6 ms | 37.2 ms | 约 50,000 次/秒 | 约 60,000 次/秒 |
+| MySQL 8.4 三副本 | 54.4 ms | 117.5 ms | 约 53,000 次/秒 | 约 60,000 次/秒 |
+
+三副本时订阅者均匀分布在三个副本上，发布落在其中一个，另外两个副本在下一次事件轮询（默认 100 ms 一次）时收到变更，实测跨副本唤醒约 30 ms。三个副本与数据库在同一台 4 核机器、同一进程中运行，所以拉取吞吐没有随副本数增加；实际部署时拉取由各副本的内存缓存直接返回，吞吐大致随副本数线性增长。单个订阅者推送延迟约 1 ms。
+
+故障切换（`cmd/dbollo/cluster_e2e_test.go`，3 个进程 + 负载均衡）：强制杀掉 Go SDK 正在连接的副本后，SDK 约 1 秒后重连到其他副本并收到新发布；主节点（负责定时发布和清理任务）被杀后由其他副本在 10 秒租约内接管。
 
 作为参照，Apollo 默认每 1 秒扫描一次数据库发现新发布，推送延迟的下限就在这个量级。以上数据只说明数量级，实际结果取决于硬件和网络。
 
@@ -376,6 +406,9 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -d '{"title":"CI 自动发布"}' 
 ```bash
 make test        # Go vet + 竞态检测下的全部 Go 测试 + 前端类型检查与单元测试
 make load        # 本地压测
+make test-postgres  # 在 PostgreSQL 上跑全部 Go 测试，含集群与故障切换（DB_POSTGRES 指定地址）
+make test-mysql     # 在 MySQL 上跑全部 Go 测试（DB_MYSQL 指定地址）
+make load-cluster   # 三副本压测，需设置 DBOLLO_TEST_DB
 make test-java   # Java SDK 单元测试 + 对真实服务端的集成测试（需要 JDK 17+ 与 Maven）
 make test-python # Python SDK 单元测试 + 集成测试（需要 Python 3.10+，先 pip install -e "sdk/python[test]"）
 make test-node   # Node.js SDK 单元测试 + 集成测试（需要 Node.js 20+）
@@ -387,6 +420,7 @@ make test-node   # Node.js SDK 单元测试 + 集成测试（需要 Node.js 20+�
 | --- | --- |
 | core | 发布与客户端拉取、Schema 拦截发布、敏感值加密 / 打码 / 鉴权、任意版本回滚、比例灰度分布（1000 个实例 50% 落在 400～600）、审批流程（禁止自批、过期、驳回）、权限与令牌、集群回退、环境对比与同步、全局搜索、演示数据；公共命名空间关联与覆盖（properties / YAML 合并、组合版本 ID、推送、灰度穿透、合并后 Schema、删除保护）、发布窗口（跨天、紧急发布权限）、应用 / 全局冻结、定时发布（到点执行、作废、取消、被冻结拦下、审批后定时）、灰度期间全量（结束 / 保留）、数据库迁移 |
 | httpapi | 控制台完整流程（登录、发布、查看敏感值、ETag/304、令牌权限、回滚、文本模式、搜索、审计、指标、SPA 路由、退出）、SSE 与长轮询推送、Webhook 签名、空列表序列化、公共命名空间关联后公共发布推送到关联应用、冻结返回 409 与紧急发布、定时发布执行、灰度期间全量 |
+| 集群（MySQL / PostgreSQL） | 跨副本推送、共享在线实例列表、只有一个主节点及崩溃后接管、定时发布只执行一次、崩溃副本遗留的定时发布被重新执行、并发启动只初始化一次且并发发布版本号不重复、主密钥不一致拒绝启动；3 进程 + 负载均衡的故障切换（强杀推送节点后 SDK 继续收到发布）。CI 在 MySQL 8.4 与 PostgreSQL 17 上各跑一遍全部 Go 测试 |
 | formats | properties 往返（含首尾空格、转义、续行）、各格式校验、差异计算、JSON / YAML / text 合并 |
 | secure | 加解密、会话签名、密码、令牌 |
 | push | 路由与非阻塞发布 |
@@ -404,7 +438,8 @@ dbollo/
 │   ├── cmd/dbollo/            # 启动入口
 │   ├── internal/core/         # 领域服务：发布、灰度、审批、公共命名空间、发布管控、权限、审计、Webhook
 │   ├── internal/formats/      # 多格式解析、JSON Schema 校验、差异
-│   ├── internal/push/         # 进程内推送中心
+│   ├── internal/push/         # 进程内推送中心（跨副本由 core 的事件表转发）
+│   ├── internal/testdb/       # 测试用数据库：SQLite 或 DBOLLO_TEST_DB 指定的 MySQL / PostgreSQL
 │   ├── internal/secure/       # 加密、会话、令牌
 │   ├── internal/httpapi/      # HTTP 接口与指标
 │   ├── internal/webui/        # 内嵌的前端构建产物
@@ -413,6 +448,7 @@ dbollo/
 ├── sdk/python/                # Python SDK（同步 + asyncio）
 ├── sdk/node/                  # Node.js SDK（TypeScript，ESM + CommonJS）
 ├── web/                       # React + TypeScript 控制台
+├── deploy/                    # docker-compose 与 Kubernetes 多副本部署示例
 ├── docs/                      # 设计说明与截图
 ├── scripts/dist.sh            # 多平台发行包构建
 ├── Dockerfile
@@ -421,19 +457,22 @@ dbollo/
 
 ## 已知限制与路线图
 
-当前版本选择了“单节点 + 嵌入式数据库”来换取极低的部署成本，因此：
+默认的“单节点 + SQLite”部署成本最低，需要高可用时换成 MySQL / PostgreSQL 多副本。目前的限制：
 
-- 没有内置高可用，依靠客户端本地缓存保证服务端短暂不可用时业务不受影响；
-- 在线实例列表保存在内存中，重启后等客户端重连才会显示；
+- SQLite 模式没有高可用，依靠客户端本地缓存保证服务端短暂不可用时业务不受影响；
+- 多副本模式下所有写操作在数据库中串行执行（发布本身是低频操作，实测 40 个并发发布无冲突），数据库本身的高可用需要用 MySQL / PostgreSQL 自己的主从或托管服务来保证；
+- 多副本模式下其他副本的变更最迟在一次事件轮询（默认 100 ms）后推送；副本被强制杀掉时，连在它上面的客户端要等 SDK 重连（Go SDK 首次重连间隔 1 秒）；
+- Webhook 由发起变更的副本在内存队列中投递，该副本在投递前崩溃时这条通知会丢失；
+- 公共命名空间发布时，只会触发公共命名空间所属应用的 Webhook，关联应用的 Webhook 不会收到通知（客户端推送不受影响）；
 - 公共命名空间发布时，只会触发公共命名空间所属应用的 Webhook，关联应用的 Webhook 不会收到通知（客户端推送不受影响）；
 - JSON 合并后的输出按 key 排序；YAML 被覆盖的节点上的注释不会保留；
-- 定时发布由服务端每秒检查一次，执行时间精度约 1 秒；服务端停机期间到点的定时发布会在启动后补发（仍会检查发布窗口和冻结）；
+- 定时发布由服务端（多副本时为主节点）每秒检查一次，执行时间精度约 1 秒；服务端停机期间到点的定时发布会在启动后补发（仍会检查发布窗口和冻结）；主节点在执行中途崩溃时，新主节点约 2 分钟后重新执行；
 - 官方 SDK 目前有 Go、Java（含 Spring Boot）、Python 和 Node.js，Java、Python、Node.js SDK 还没有发布到 Maven Central / PyPI / npm；
 - 控制台暂无“修改自己密码”页面（接口 `POST /api/me/password` 已提供）。
 
 路线图：
 
-- [ ] 存储层支持 MySQL / PostgreSQL，多副本部署
+- [x] 存储层支持 MySQL / PostgreSQL，多副本部署
 - [x] 公共命名空间与关联覆盖
 - [x] Java SDK 与 Spring Boot 集成
 - [x] Python、Node.js SDK

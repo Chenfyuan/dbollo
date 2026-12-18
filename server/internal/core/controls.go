@@ -351,12 +351,11 @@ func (s *Service) CreateFreeze(p *Principal, f Freeze) (*Freeze, error) {
 	}
 	f.StartAt = start.UTC().Format(time.RFC3339Nano)
 	f.EndAt = end.UTC().Format(time.RFC3339Nano)
-	res, err := s.DB.Exec(`INSERT INTO freezes(app_id, env, start_at, end_at, reason, created_by, created_at) VALUES(?,?,?,?,?,?,?)`,
+	id, err := s.DB.InsertID(`INSERT INTO freezes(app_id, env, start_at, end_at, reason, created_by, created_at) VALUES(?,?,?,?,?,?,?)`,
 		f.App, f.Env, f.StartAt, f.EndAt, f.Reason, p.Name(), s.ts())
 	if err != nil {
 		return nil, err
 	}
-	id, _ := res.LastInsertId()
 	s.audit(p, "freeze.create", Scope{App: f.App, Env: f.Env}, map[string]any{"freezeId": id, "start": f.StartAt, "end": f.EndAt, "reason": f.Reason})
 	return s.scanFreeze(s.DB.QueryRow(`SELECT `+freezeCols+` FROM freezes WHERE id = ?`, id))
 }

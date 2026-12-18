@@ -9,6 +9,10 @@ import (
 // SeedDemo fills an empty instance with a few sample apps so the console
 // has something to show. It does nothing if any app already exists.
 func (s *Service) SeedDemo(adminUser string) error {
+	return s.DB.WithInitLock(func() error { return s.seedDemo(adminUser) })
+}
+
+func (s *Service) seedDemo(adminUser string) error {
 	var n int
 	if err := s.DB.QueryRow(`SELECT COUNT(*) FROM apps`).Scan(&n); err != nil || n > 0 {
 		return err

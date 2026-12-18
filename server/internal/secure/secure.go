@@ -58,6 +58,28 @@ func LoadOrCreateKey(dataDir string) ([]byte, error) {
 	return k, nil
 }
 
+// LoadKeyFile reads a hex encoded 32 byte master key from a file, e.g. a
+// mounted Kubernetes secret shared by every replica.
+func LoadKeyFile(path string) ([]byte, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	k, err := hex.DecodeString(strings.TrimSpace(string(b)))
+	if err != nil || len(k) != 32 {
+		return nil, fmt.Errorf("invalid key file %s: want 64 hex characters", path)
+	}
+	return k, nil
+}
+
+// KeyCheck is a fingerprint of the master key that reveals nothing about
+// it. Replicas compare it to make sure they all use the same key.
+func (c *Cipher) KeyCheck() string {
+	m := hmac.New(sha256.New, c.signKey)
+	m.Write([]byte("dbollo-key-check"))
+	return hex.EncodeToString(m.Sum(nil))[:32]
+}
+
 // NewCipher builds a cipher from a 32 byte master key. The session signing
 // key is derived from the same master key so only one secret has to be kept.
 func NewCipher(key []byte) (*Cipher, error) {

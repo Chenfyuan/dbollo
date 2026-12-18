@@ -1,14 +1,14 @@
 package core
 
 import (
-	"database/sql"
+	"errors"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/Chenfyuan/dbollo/server/internal/push"
-	"github.com/Chenfyuan/dbollo/server/internal/secure"
 )
 
 // ClientInfo identifies a client instance for gray matching and instance tracking.
@@ -24,12 +24,43 @@ type nsCache struct {
 	head    *Release
 	gray    *Gray
 	grayRel *Release
+
+	loadedAt time.Time
 }
 
 func (s *Service) loadCache(sc Scope) (*nsCache, error) {
+	var stale *nsCache
 	if v, ok := s.cache.Load(sc.key()); ok {
-		return v.(*nsCache), nil
+		c := v.(*nsCache)
+		if s.cl == nil || time.Since(c.loadedAt) < clusterCacheTTL {
+			return c, nil
+		}
+		stale = c
 	}
+	// share the read with concurrent callers, but only those that arrived
+	// after the same invalidation: a read that began before a change must
+	// not be handed to a watcher woken by that change
+	gen := s.cacheGen.Load()
+	c, err := s.loads.do(sc.key()+"\x00"+strconv.FormatInt(gen, 10), func() (*nsCache, error) { return s.readCache(sc, gen) })
+	if err != nil && stale != nil && isDBError(err) {
+		// the database is unreachable: keep serving what we last read
+		// rather than failing every client; the entry is dropped on any
+		// change event and on reconnect
+		return stale, nil
+	}
+	return c, err
+}
+
+// isDBError tells a failing database apart from an answer such as "no such
+// namespace" or a validation error.
+func isDBError(err error) bool {
+	var ce *ConflictError
+	var br *BadRequest
+	return !errors.Is(err, ErrNotFound) && !errors.Is(err, ErrForbidden) &&
+		!errors.As(err, &ce) && !errors.As(err, &br)
+}
+
+func (s *Service) readCache(sc Scope, gen int64) (*nsCache, error) {
 	ns, err := s.namespace(sc.App, sc.NS)
 	if err != nil {
 		return nil, err
@@ -46,7 +77,14 @@ func (s *Service) loadCache(sc Scope) (*nsCache, error) {
 			return nil, err
 		}
 	}
-	s.cache.Store(sc.key(), c)
+	c.loadedAt = time.Now()
+	// don't keep what we read if the namespace changed meanwhile: the
+	// change's invalidation may have run before our read finished
+	s.cacheMu.Lock()
+	if s.cacheGen.Load() == gen {
+		s.cache.Store(sc.key(), c)
+	}
+	s.cacheMu.Unlock()
 	return c, nil
 }
 
@@ -98,22 +136,14 @@ type ClientConfig struct {
 // ClientAuth checks a client token against the app's policy. It returns
 // whether the caller may receive decrypted secrets.
 func (s *Service) ClientAuth(app, env, token string) (bool, error) {
-	var required bool
-	err := s.DB.QueryRow(`SELECT client_auth FROM apps WHERE id = ?`, app).Scan(&required)
-	if err == sql.ErrNoRows {
-		return false, ErrNotFound
-	}
+	required, err := s.appRequiresAuth(app)
 	if err != nil {
 		return false, err
 	}
 	ok := false
 	if token != "" {
-		var tApp, tEnv string
-		err := s.DB.QueryRow(`SELECT app_id, env FROM tokens WHERE hash = ?`, secure.HashToken(token)).Scan(&tApp, &tEnv)
-		if err == nil && tApp == app && (tEnv == "" || tEnv == env) {
-			ok = true
-			_, _ = s.DB.Exec(`UPDATE tokens SET last_used_at = ? WHERE hash = ?`, s.ts(), secure.HashToken(token))
-		}
+		tApp, tEnv, found := s.lookupToken(token)
+		ok = found && tApp == app && (tEnv == "" || tEnv == env)
 	}
 	if required && !ok {
 		return false, ErrForbidden
@@ -235,11 +265,23 @@ type Instance struct {
 type instanceRegistry struct {
 	mu sync.Mutex
 	m  map[string]*Instance
+
+	// cluster mode: which entries changed since they were last shared
+	track   bool
+	dirty   map[string]bool
+	gone    []Instance
+	flushed map[string]time.Time
 }
 
-const instanceTTL = 5 * time.Minute
+const (
+	instanceTTL = 5 * time.Minute
+	// a client that keeps polling is re-shared at most this often
+	instanceRefresh = time.Minute
+)
 
-func newRegistry() *instanceRegistry { return &instanceRegistry{m: map[string]*Instance{}} }
+func newRegistry() *instanceRegistry {
+	return &instanceRegistry{m: map[string]*Instance{}, dirty: map[string]bool{}, flushed: map[string]time.Time{}}
+}
 
 func instKey(sc Scope, ci ClientInfo) string {
 	id := ci.ID
@@ -247,6 +289,18 @@ func instKey(sc Scope, ci ClientInfo) string {
 		id = ci.IP
 	}
 	return sc.key() + "\x00" + id
+}
+
+func sameLabels(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func (r *instanceRegistry) touch(sc Scope, ci ClientInfo, rel *Release, gray bool, now time.Time, watching bool) {
@@ -257,6 +311,7 @@ func (r *instanceRegistry) touch(sc Scope, ci ClientInfo, rel *Release, gray boo
 	defer r.mu.Unlock()
 	k := instKey(sc, ci)
 	in := r.m[k]
+	changed := in == nil
 	if in == nil {
 		in = &Instance{ID: ci.ID, IP: ci.IP, scope: sc}
 		if in.ID == "" {
@@ -264,8 +319,14 @@ func (r *instanceRegistry) touch(sc Scope, ci ClientInfo, rel *Release, gray boo
 		}
 		r.m[k] = in
 	}
+	if !sameLabels(in.Labels, ci.Labels) || in.Gray != gray || (watching && !in.Watching) {
+		changed = true
+	}
 	in.Labels = ci.Labels
 	if rel != nil {
+		if in.ReleaseID != rel.ID {
+			changed = true
+		}
 		in.ReleaseID, in.Version = rel.ID, rel.Version
 	}
 	in.Gray = gray
@@ -273,6 +334,9 @@ func (r *instanceRegistry) touch(sc Scope, ci ClientInfo, rel *Release, gray boo
 	in.LastSeen = now.UTC().Format(time.RFC3339)
 	if watching {
 		in.Watching = true
+	}
+	if r.track && (changed || now.Sub(r.flushed[k]) > instanceRefresh) {
+		r.dirty[k] = true
 	}
 }
 
@@ -283,8 +347,11 @@ func (r *instanceRegistry) disconnect(app, env string, ci ClientInfo) {
 	if id == "" {
 		id = ci.IP
 	}
-	for _, in := range r.m {
+	for k, in := range r.m {
 		if in.scope.App == app && in.scope.Env == env && in.ID == id {
+			if in.Watching && r.track {
+				r.dirty[k] = true
+			}
 			in.Watching = false
 		}
 	}
@@ -294,18 +361,27 @@ func (r *instanceRegistry) alive(in *Instance, now time.Time) bool {
 	return in.Watching || now.Sub(in.seen) < instanceTTL
 }
 
+// prune drops entries not seen for an hour; caller holds mu.
+func (r *instanceRegistry) prune(now time.Time) {
+	for k, in := range r.m {
+		if !r.alive(in, now) && now.Sub(in.seen) > time.Hour {
+			delete(r.m, k)
+			if r.track {
+				delete(r.dirty, k)
+				delete(r.flushed, k)
+				r.gone = append(r.gone, *in)
+			}
+		}
+	}
+}
+
 func (r *instanceRegistry) list(sc Scope, now time.Time) []Instance {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.prune(now)
 	out := []Instance{}
-	for k, in := range r.m {
-		if !r.alive(in, now) {
-			if now.Sub(in.seen) > time.Hour {
-				delete(r.m, k)
-			}
-			continue
-		}
-		if in.scope == sc {
+	for _, in := range r.m {
+		if in.scope == sc && r.alive(in, now) {
 			out = append(out, *in)
 		}
 	}
@@ -313,28 +389,53 @@ func (r *instanceRegistry) list(sc Scope, now time.Time) []Instance {
 	return out
 }
 
-func (r *instanceRegistry) count(sc Scope, now time.Time) int { return len(r.list(sc, now)) }
-
-func (r *instanceRegistry) countGray(sc Scope, now time.Time) int {
-	n := 0
-	for _, in := range r.list(sc, now) {
-		if in.Gray {
-			n++
+// all returns the live entries of the given apps.
+func (r *instanceRegistry) all(apps map[string]bool, now time.Time) []Instance {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []Instance
+	for _, in := range r.m {
+		if apps[in.scope.App] && r.alive(in, now) {
+			out = append(out, *in)
 		}
 	}
-	return n
+	return out
 }
 
 func (r *instanceRegistry) countOnline(apps map[string]bool, now time.Time) int {
-	r.mu.Lock()
-	defer r.mu.Unlock()
 	ids := map[string]bool{}
-	for _, in := range r.m {
-		if apps[in.scope.App] && r.alive(in, now) {
-			ids[in.scope.App+"/"+in.scope.Env+"/"+in.ID] = true
-		}
+	for _, in := range r.all(apps, now) {
+		ids[in.scope.App+"/"+in.scope.Env+"/"+in.ID] = true
 	}
 	return len(ids)
+}
+
+// drain returns what changed since the last call (cluster mode).
+func (r *instanceRegistry) drain() (up, gone []Instance) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for k := range r.dirty {
+		if in := r.m[k]; in != nil {
+			up = append(up, *in)
+			r.flushed[k] = in.seen
+		}
+		delete(r.dirty, k)
+	}
+	gone, r.gone = r.gone, nil
+	return up, gone
+}
+
+// redirty marks entries to be shared again after a failed write.
+func (r *instanceRegistry) redirty(ins []Instance) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, in := range ins {
+		k := in.scope.key() + "\x00" + in.ID
+		if _, ok := r.m[k]; ok {
+			r.dirty[k] = true
+			delete(r.flushed, k)
+		}
+	}
 }
 
 // Instances lists clients currently reading a namespace.
@@ -342,7 +443,7 @@ func (s *Service) Instances(p *Principal, sc Scope) ([]Instance, error) {
 	if _, err := s.checkScope(p, sc, RoleViewer); err != nil {
 		return nil, err
 	}
-	return s.instances.list(sc, s.now()), nil
+	return s.listInstances(sc), nil
 }
 
 // ParseLabels splits "a,b" into labels.

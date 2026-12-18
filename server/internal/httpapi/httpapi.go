@@ -90,7 +90,7 @@ func (h *Server) routes() {
 			writeJSON(w, 503, map[string]string{"status": "down", "error": err.Error()})
 			return
 		}
-		writeJSON(w, 200, map[string]string{"status": "up"})
+		writeJSON(w, 200, map[string]string{"status": "up", "node": h.S.NodeID()})
 	})
 	m.HandleFunc("GET /metrics", h.metrics)
 
@@ -107,6 +107,10 @@ func (h *Server) routes() {
 			return
 		}
 		respond(w, map[string]bool{"ok": true}, h.S.ChangePassword(principal(r), in.Old, in.New))
+	}))
+	m.HandleFunc("GET /api/cluster", a(func(w http.ResponseWriter, r *http.Request) {
+		ci, err := h.S.Cluster(principal(r))
+		respond(w, ci, err)
 	}))
 	m.HandleFunc("GET /api/overview", a(func(w http.ResponseWriter, r *http.Request) {
 		o, err := h.S.Overview(principal(r))
@@ -545,6 +549,12 @@ func (h *Server) metrics(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintf(w, "# TYPE dbollo_webhooks_sent_total counter\ndbollo_webhooks_sent_total %d\n", m.WebhooksSent.Load())
 	fmt.Fprintf(w, "# TYPE dbollo_webhook_errors_total counter\ndbollo_webhook_errors_total %d\n", m.WebhookErrors.Load())
 	fmt.Fprintf(w, "# TYPE dbollo_watchers gauge\ndbollo_watchers %d\n", h.S.Hub.Count())
+	leader := 0
+	if h.S.IsLeader() {
+		leader = 1
+	}
+	fmt.Fprintf(w, "# TYPE dbollo_leader gauge\ndbollo_leader %d\n", leader)
+	fmt.Fprintf(w, "# TYPE dbollo_cluster_events_received_total counter\ndbollo_cluster_events_received_total %d\n", h.S.EventsReceived())
 }
 
 // ---------- helpers ----------

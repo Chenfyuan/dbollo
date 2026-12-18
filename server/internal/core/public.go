@@ -146,6 +146,7 @@ func (s *Service) notifyNamespace(app, ns string) {
 	for rows.Next() {
 		var env, cl string
 		if rows.Scan(&env, &cl) == nil {
+			s.emit("link", Scope{app, env, cl, ns})
 			s.Hub.Publish(push.Event{Key: push.Key(app, env, cl, ns), App: app, Env: env, Cluster: cl, Namespace: ns, Kind: "link"})
 		}
 	}

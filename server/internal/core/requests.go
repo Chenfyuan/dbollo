@@ -81,12 +81,11 @@ func (s *Service) openChangeRequest(p *Principal, sc Scope, in PublishInput, hea
 			schedAt = t.UTC().Format(time.RFC3339)
 		}
 	}
-	res, err := s.DB.Exec(`INSERT INTO change_requests(app_id, env, cluster, ns, title, description, status, author, base_release_id, snapshot, secrets, draft_hash, gray_rules, created_at, updated_at, scheduled_at, gray_strategy) VALUES(?,?,?,?,?,?, 'open', ?,?,?,?,?,?,?,?,?,?)`,
+	id, err := s.DB.InsertID(`INSERT INTO change_requests(app_id, env, cluster, ns, title, description, status, author, base_release_id, snapshot, secrets, draft_hash, gray_rules, created_at, updated_at, scheduled_at, gray_strategy) VALUES(?,?,?,?,?,?, 'open', ?,?,?,?,?,?,?,?,?,?)`,
 		sc.App, sc.Env, sc.Cluster, sc.NS, title, in.Comment, p.Name(), base, string(snap), string(sec), draftHash, gray, now, now, schedAt, in.GrayStrategy)
 	if err != nil {
 		return nil, err
 	}
-	id, _ := res.LastInsertId()
 	s.audit(p, "request.open", sc, map[string]any{"requestId": id, "title": title})
 	return s.GetRequest(p, id)
 }

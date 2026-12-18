@@ -1,9 +1,11 @@
 package dbollo_test
 
 import (
-	"path/filepath"
+	"context"
 	"testing"
 	"time"
+
+	"github.com/Chenfyuan/dbollo/server/internal/testdb"
 
 	"github.com/Chenfyuan/dbollo/server/internal/core"
 	"github.com/Chenfyuan/dbollo/server/internal/httpapi"
@@ -16,13 +18,17 @@ import (
 func str(s string) *string { return &s }
 
 func TestSDKLiveUpdatesAndCache(t *testing.T) {
-	db, err := core.OpenDB(filepath.Join(t.TempDir(), "t.db"))
+	db, err := core.Open(testdb.DSN(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 	key, _ := secure.LoadOrCreateKey(t.TempDir())
 	ci, _ := secure.NewCipher(key)
-	svc, _ := core.New(db, ci)
+	svc, err := core.New(db, ci)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { svc.Close(context.Background()); db.Close() })
 	admin, _ := svc.Login("admin", "admin123")
 	if _, err := svc.CreateApp(admin, core.App{ID: "shop"}); err != nil {
 		t.Fatal(err)

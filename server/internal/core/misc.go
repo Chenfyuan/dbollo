@@ -77,11 +77,10 @@ func (s *Service) CreateToken(p *Principal, app, name, scope, env string) (*Toke
 	}
 	tok, prefix, hash := secure.NewAPIToken()
 	now := s.ts()
-	res, err := s.DB.Exec(`INSERT INTO tokens(app_id, name, prefix, hash, scope, env, created_by, created_at) VALUES(?,?,?,?,?,?,?,?)`, app, name, prefix, hash, scope, env, p.Name(), now)
+	id, err := s.DB.InsertID(`INSERT INTO tokens(app_id, name, prefix, hash, scope, env, created_by, created_at) VALUES(?,?,?,?,?,?,?,?)`, app, name, prefix, hash, scope, env, p.Name(), now)
 	if err != nil {
 		return nil, err
 	}
-	id, _ := res.LastInsertId()
 	s.audit(p, "token.create", Scope{App: app, Env: env}, map[string]any{"name": name, "scope": scope, "prefix": prefix})
 	return &Token{ID: id, App: app, Name: name, Prefix: prefix, Scope: scope, Env: env, CreatedBy: p.Name(), CreatedAt: now, Secret: tok}, nil
 }
@@ -99,17 +98,19 @@ func (s *Service) DeleteToken(p *Principal, app string, id int64) error {
 		return ErrNotFound
 	}
 	s.audit(p, "token.delete", Scope{App: app}, map[string]int64{"id": id})
+	s.invalidateApp(app) // revoke on every replica now, not after the auth cache expires
 	return nil
 }
 
 // TokenPrincipal turns an open API token into a principal.
 func (s *Service) TokenPrincipal(tok string) (*Principal, error) {
 	var app, name, scope, env string
-	err := s.DB.QueryRow(`SELECT app_id, name, scope, env FROM tokens WHERE hash = ?`, secure.HashToken(tok)).Scan(&app, &name, &scope, &env)
+	h := secure.HashToken(tok)
+	err := s.DB.QueryRow(`SELECT app_id, name, scope, env FROM tokens WHERE hash = ?`, h).Scan(&app, &name, &scope, &env)
 	if err != nil || (scope != ScopeOpenRead && scope != ScopeOpenWrite) {
 		return nil, ErrForbidden
 	}
-	_, _ = s.DB.Exec(`UPDATE tokens SET last_used_at = ? WHERE hash = ?`, s.ts(), secure.HashToken(tok))
+	s.touchToken(h)
 	return &Principal{User: "token:" + name, Display: name, TokenApp: app, Scope: scope, TokenEnv: env}, nil
 }
 
@@ -158,11 +159,10 @@ func (s *Service) CreateWebhook(p *Principal, app, rawURL string) (*Webhook, err
 	}
 	secret := "whsec_" + secure.RandomHex(16)
 	now := s.ts()
-	res, err := s.DB.Exec(`INSERT INTO webhooks(app_id, url, secret, enabled, created_at) VALUES(?,?,?,1,?)`, app, rawURL, secret, now)
+	id, err := s.DB.InsertID(`INSERT INTO webhooks(app_id, url, secret, enabled, created_at) VALUES(?,?,?,1,?)`, app, rawURL, secret, now)
 	if err != nil {
 		return nil, err
 	}
-	id, _ := res.LastInsertId()
 	s.audit(p, "webhook.create", Scope{App: app}, map[string]string{"url": rawURL})
 	return &Webhook{ID: id, App: app, URL: rawURL, Secret: secret, Enabled: true, CreatedAt: now}, nil
 }
@@ -284,13 +284,13 @@ func (s *Service) Search(p *Principal, q string) ([]SearchHit, error) {
 	if len(ids) == 0 {
 		return out, nil
 	}
-	like := "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(q) + "%"
+	like := "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(strings.ToLower(q)) + "%"
 	args := []any{like, like}
 	for _, id := range ids {
 		args = append(args, id)
 	}
 	rows, err := s.DB.Query(`SELECT app_id, env, cluster, ns, key, value, secret FROM items
-		WHERE (key LIKE ? ESCAPE '\' OR (secret = 0 AND value LIKE ? ESCAPE '\')) AND app_id IN (`+placeholders(len(ids))+`)
+		WHERE (LOWER(key) LIKE ? ESCAPE '\' OR (secret = 0 AND LOWER(value) LIKE ? ESCAPE '\')) AND app_id IN (`+placeholders(len(ids))+`)
 		ORDER BY app_id, env, cluster, ns, key LIMIT 200`, args...)
 	if err != nil {
 		return nil, err

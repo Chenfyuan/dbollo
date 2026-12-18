@@ -3,7 +3,7 @@ VERSION ?= $(shell git describe --tags --always 2>/dev/null || echo dev)
 BIN     ?= bin/dbollo
 LDFLAGS := -s -w -X main.version=$(VERSION)
 
-.PHONY: all web build run demo test test-go test-web test-java test-python test-node load dist docker clean
+.PHONY: all web build run demo test test-go test-web test-java test-python test-node test-mysql test-postgres load load-cluster dist docker clean
 
 all: build
 
@@ -39,8 +39,20 @@ test-node:      ## Node.js SDK 测试（集成测试会启动 bin/dbollo，需�
 	cd server && CGO_ENABLED=0 go build -o ../$(BIN) ./cmd/dbollo
 	cd sdk/node && npm ci && DBOLLO_SERVER_BINARY=$(CURDIR)/$(BIN) DBOLLO_IT_REQUIRED=1 npm test
 
+DB_MYSQL    ?= mysql://root:dbollo@127.0.0.1:3306/
+DB_POSTGRES ?= postgres://postgres:dbollo@127.0.0.1:5432/postgres?sslmode=disable
+
+test-mysql:     ## 在 MySQL 上跑服务端测试（含集群与故障切换），需要一个可建库的账号，地址用 DB_MYSQL 覆盖
+	cd server && DBOLLO_TEST_DB='$(DB_MYSQL)' go test -race -count=1 ./...
+
+test-postgres:  ## 在 PostgreSQL 上跑服务端测试（含集群与故障切换），地址用 DB_POSTGRES 覆盖
+	cd server && DBOLLO_TEST_DB='$(DB_POSTGRES)' go test -race -count=1 ./...
+
 load:           ## 本地压测：推送扇出与拉取吞吐
 	cd server && DBOLLO_LOAD=1 go test -count=1 -run TestLoad -v ./internal/httpapi/
+
+load-cluster:   ## 压测 3 副本集群（同一进程内），DBOLLO_TEST_DB 指向 MySQL 或 PostgreSQL
+	cd server && DBOLLO_LOAD=1 go test -count=1 -run TestLoadCluster -v ./internal/httpapi/
 
 dist: web       ## 交叉编译 linux/darwin/windows 发行包到 dist/
 	./scripts/dist.sh $(VERSION)

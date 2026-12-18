@@ -6,6 +6,15 @@
 
 ### 新增
 
+- 高可用：存储层支持 MySQL 8 与 PostgreSQL 13+（`-db` / `DBOLLO_DB`），同一个二进制可多副本部署在负载均衡后面；不设置时仍为 SQLite 单机，行为不变
+- 跨副本推送：发布、回滚、灰度、公共命名空间和应用设置的变更通过数据库事件表通知其他副本，实测跨副本唤醒约 30 ms（`DBOLLO_EVENT_POLL` 调整轮询间隔）
+- 主节点租约：定时发布与数据清理只在一个副本上执行，主节点退出约 2 秒、被强杀 10 秒内由其他副本接管；崩溃时执行到一半的定时发布会被重新执行
+- 在线实例列表在副本间共享，副本离线 15 秒后其实例不再计入
+- 多个副本同时启动时，建表、迁移、默认管理员和演示数据只执行一次；所有副本主密钥必须一致，不一致的副本拒绝启动
+- 数据库暂时不可用时，副本继续用内存中最后读到的配置和鉴权信息回答客户端
+- 新参数 `-master-key-file`、`-node-id`、`-advertise`；新接口 `GET /api/cluster`；`/healthz` 返回副本名称；新指标 `dbollo_leader`、`dbollo_cluster_events_received_total`
+- 部署示例：`deploy/compose`（PostgreSQL + 3 副本 + Nginx）与 `deploy/kubernetes`（3 副本 Deployment、PDB、Ingress）
+- CI 在 MySQL 8.4 与 PostgreSQL 17 上各跑一遍全部 Go 测试，包括集群测试和 3 进程故障切换测试；新增 `make test-mysql`、`make test-postgres`、`make load-cluster`
 - Java SDK（`sdk/java`，Java 17+，零第三方依赖）：SSE 实时推送并自动退回长轮询、ETag 兜底校验、本地缓存（与 Go SDK 格式互通）、变更回调、灰度标签、访问令牌
 - Spring Boot Starter：作为 `PropertySource` 注入，YAML / JSON 命名空间展开，`@Value` 与 `@ConfigurationProperties` 热更新，`DbolloConfigChangedEvent`；支持 Spring Boot 3 与 4
 - CI 增加 Java SDK 测试（Java 17 + Spring Boot 3.5、Java 21 + Spring Boot 4.2，均对真实服务端运行集成测试）
@@ -22,6 +31,8 @@
 
 ### 变更
 
+- 客户端拉取的鉴权信息缓存 10 秒，令牌的最近使用时间每分钟最多写一次；同一命名空间的并发缓存加载合并为一次数据库读取
+- 全局搜索改为显式不区分大小写匹配（在 MySQL / PostgreSQL 上行为与 SQLite 一致）
 - 灰度期间允许全量发布、回滚和批准申请，需指定 `grayStrategy`（`end` 结束灰度 / `keep` 保留灰度）
 - 被冻结或发布窗口拦下的写操作返回 HTTP 409，正文带 `gate` 说明原因
 - 客户端配置响应新增 `layers` 字段；关联命名空间的 `releaseId` 为两层组合值（小于 2^53），旧 SDK 无需升级
