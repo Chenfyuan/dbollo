@@ -1,0 +1,390 @@
+// Package dbollo is the Go client SDK for the Dbollo configuration center.
+//
+//	c, err := dbollo.New(dbollo.Options{
+//		Server: "http://localhost:8080", App: "order-service", Env: "DEV",
+//		Namespaces: []string{"application"},
+//	})
+//	defer c.Close()
+//	port := c.Get("application", "server.port")
+//	c.OnChange(func(e dbollo.ChangeEvent) { ... })
+//
+// The client loads every namespace on start, then keeps one Server-Sent
+// Events stream open and re-fetches a namespace as soon as the server says
+// it changed. Each namespace is also written to a local cache file, so an
+// application can still start with its last known config while the server
+// is unreachable.
+package dbollo
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Options configure a Client.
+type Options struct {
+	Server     string // base URL, e.g. http://dbollo:8080
+	App        string
+	Env        string
+	Cluster    string   // default "default"
+	Namespaces []string // default ["application"]
+	Token      string   // client access token (needed for secrets or when the app requires auth)
+	InstanceID string   // default hostname-pid
+	IP         string
+	Labels     []string
+	CacheDir   string // where to keep last known configs; "" disables
+	HTTPClient *http.Client
+	Logf       func(format string, args ...any)
+}
+
+// Snapshot is one namespace as last received.
+type Snapshot struct {
+	Namespace      string            `json:"namespace"`
+	Format         string            `json:"format"`
+	ReleaseID      int64             `json:"releaseId"`
+	Version        int64             `json:"version"`
+	Gray           bool              `json:"gray"`
+	Configurations map[string]string `json:"configurations"`
+}
+
+// Change describes one changed key.
+type Change struct {
+	Key      string
+	Type     string // added | modified | deleted
+	OldValue string
+	NewValue string
+}
+
+// ChangeEvent is delivered to OnChange listeners.
+type ChangeEvent struct {
+	Namespace string
+	Version   int64
+	Changes   []Change
+}
+
+// Client holds live configuration.
+type Client struct {
+	opt       Options
+	mu        sync.RWMutex
+	snaps     map[string]*Snapshot
+	listeners []func(ChangeEvent)
+	cancel    context.CancelFunc
+	done      chan struct{}
+	connected bool
+}
+
+// New loads all namespaces and starts watching for changes.
+func New(opt Options) (*Client, error) {
+	if opt.Server == "" || opt.App == "" || opt.Env == "" {
+		return nil, errors.New("dbollo: Server, App and Env are required")
+	}
+	opt.Server = strings.TrimRight(opt.Server, "/")
+	if opt.Cluster == "" {
+		opt.Cluster = "default"
+	}
+	if len(opt.Namespaces) == 0 {
+		opt.Namespaces = []string{"application"}
+	}
+	if opt.InstanceID == "" {
+		h, _ := os.Hostname()
+		opt.InstanceID = fmt.Sprintf("%s-%d", h, os.Getpid())
+	}
+	if opt.HTTPClient == nil {
+		opt.HTTPClient = &http.Client{}
+	}
+	if opt.Logf == nil {
+		opt.Logf = func(string, ...any) {}
+	}
+	c := &Client{opt: opt, snaps: map[string]*Snapshot{}, done: make(chan struct{})}
+	for _, ns := range opt.Namespaces {
+		s, err := c.fetch(context.Background(), ns)
+		if err != nil {
+			cached, cerr := c.readCache(ns)
+			if cerr != nil {
+				return nil, fmt.Errorf("dbollo: load %s: %w (no local cache)", ns, err)
+			}
+			opt.Logf("dbollo: server unavailable for %s, using cached v%d: %v", ns, cached.Version, err)
+			s = cached
+		}
+		c.snaps[ns] = s
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	c.cancel = cancel
+	go c.loop(ctx)
+	return c, nil
+}
+
+// Close stops watching.
+func (c *Client) Close() {
+	c.cancel()
+	<-c.done
+}
+
+// Get returns a value ("" when missing).
+func (c *Client) Get(ns, key string) string {
+	v, _ := c.Lookup(ns, key)
+	return v
+}
+
+// Lookup returns a value and whether it exists.
+func (c *Client) Lookup(ns, key string) (string, bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	s := c.snaps[ns]
+	if s == nil {
+		return "", false
+	}
+	v, ok := s.Configurations[key]
+	return v, ok
+}
+
+// Content returns the body of a json/yaml/text namespace.
+func (c *Client) Content(ns string) string { return c.Get(ns, "content") }
+
+// Snapshot returns a copy of a namespace.
+func (c *Client) Snapshot(ns string) (Snapshot, bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	s := c.snaps[ns]
+	if s == nil {
+		return Snapshot{}, false
+	}
+	cp := *s
+	cp.Configurations = make(map[string]string, len(s.Configurations))
+	for k, v := range s.Configurations {
+		cp.Configurations[k] = v
+	}
+	return cp, true
+}
+
+// OnChange registers a listener called after each applied change.
+func (c *Client) OnChange(fn func(ChangeEvent)) {
+	c.mu.Lock()
+	c.listeners = append(c.listeners, fn)
+	c.mu.Unlock()
+}
+
+// Connected reports whether the change stream is open.
+func (c *Client) Connected() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.connected
+}
+
+func (c *Client) query() url.Values {
+	q := url.Values{}
+	q.Set("instance", c.opt.InstanceID)
+	if c.opt.IP != "" {
+		q.Set("ip", c.opt.IP)
+	}
+	if len(c.opt.Labels) > 0 {
+		q.Set("labels", strings.Join(c.opt.Labels, ","))
+	}
+	return q
+}
+
+func (c *Client) request(ctx context.Context, u string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, err
+	}
+	if c.opt.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.opt.Token)
+	}
+	return c.opt.HTTPClient.Do(req)
+}
+
+func (c *Client) fetch(ctx context.Context, ns string) (*Snapshot, error) {
+	u := fmt.Sprintf("%s/v1/configs/%s/%s/%s/%s?%s", c.opt.Server, url.PathEscape(c.opt.App), url.PathEscape(c.opt.Env),
+		url.PathEscape(c.opt.Cluster), url.PathEscape(ns), c.query().Encode())
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	resp, err := c.request(ctx, u)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
+	}
+	var s Snapshot
+	if err := json.NewDecoder(resp.Body).Decode(&s); err != nil {
+		return nil, err
+	}
+	s.Namespace = ns
+	c.writeCache(&s)
+	return &s, nil
+}
+
+func (c *Client) loop(ctx context.Context) {
+	defer close(c.done)
+	backoff := time.Second
+	for {
+		err := c.watchOnce(ctx)
+		c.setConnected(false)
+		if ctx.Err() != nil {
+			return
+		}
+		c.opt.Logf("dbollo: watch stream ended: %v; reconnecting in %s", err, backoff)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(backoff):
+		}
+		if backoff < 30*time.Second {
+			backoff *= 2
+		}
+	}
+}
+
+func (c *Client) setConnected(v bool) {
+	c.mu.Lock()
+	c.connected = v
+	c.mu.Unlock()
+}
+
+func (c *Client) watchOnce(ctx context.Context) error {
+	q := c.query()
+	q.Set("app", c.opt.App)
+	q.Set("env", c.opt.Env)
+	q.Set("cluster", c.opt.Cluster)
+	c.mu.RLock()
+	var parts []string
+	for _, ns := range c.opt.Namespaces {
+		var id int64
+		if s := c.snaps[ns]; s != nil {
+			id = s.ReleaseID
+		}
+		parts = append(parts, fmt.Sprintf("%s:%d", ns, id))
+	}
+	c.mu.RUnlock()
+	q.Set("ns", strings.Join(parts, ","))
+	resp, err := c.request(ctx, c.opt.Server+"/v1/watch?"+q.Encode())
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	c.setConnected(true)
+	rd := bufio.NewReader(resp.Body)
+	var event, data string
+	for {
+		line, err := rd.ReadString('\n')
+		if err != nil {
+			return err
+		}
+		line = strings.TrimRight(line, "\r\n")
+		switch {
+		case line == "":
+			if event == "change" && data != "" {
+				c.handleChange(ctx, data)
+			}
+			event, data = "", ""
+		case strings.HasPrefix(line, "event:"):
+			event = strings.TrimSpace(line[6:])
+		case strings.HasPrefix(line, "data:"):
+			data += strings.TrimSpace(line[5:])
+		}
+	}
+}
+
+func (c *Client) handleChange(ctx context.Context, data string) {
+	var notes []struct {
+		Namespace string `json:"namespace"`
+		ReleaseID int64  `json:"releaseId"`
+	}
+	if err := json.Unmarshal([]byte(data), &notes); err != nil {
+		return
+	}
+	for _, n := range notes {
+		s, err := c.fetch(ctx, n.Namespace)
+		if err != nil {
+			c.opt.Logf("dbollo: refetch %s failed: %v", n.Namespace, err)
+			continue
+		}
+		c.apply(s)
+	}
+}
+
+func (c *Client) apply(s *Snapshot) {
+	c.mu.Lock()
+	old := c.snaps[s.Namespace]
+	c.snaps[s.Namespace] = s
+	ls := append([]func(ChangeEvent){}, c.listeners...)
+	c.mu.Unlock()
+	var oldM map[string]string
+	if old != nil {
+		if old.ReleaseID == s.ReleaseID {
+			return
+		}
+		oldM = old.Configurations
+	}
+	ev := ChangeEvent{Namespace: s.Namespace, Version: s.Version, Changes: diff(oldM, s.Configurations)}
+	for _, fn := range ls {
+		fn(ev)
+	}
+}
+
+func diff(a, b map[string]string) []Change {
+	var out []Change
+	for k, nv := range b {
+		if ov, ok := a[k]; !ok {
+			out = append(out, Change{Key: k, Type: "added", NewValue: nv})
+		} else if ov != nv {
+			out = append(out, Change{Key: k, Type: "modified", OldValue: ov, NewValue: nv})
+		}
+	}
+	for k, ov := range a {
+		if _, ok := b[k]; !ok {
+			out = append(out, Change{Key: k, Type: "deleted", OldValue: ov})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
+	return out
+}
+
+func (c *Client) cachePath(ns string) string {
+	name := strings.NewReplacer("/", "_", "\\", "_").Replace(fmt.Sprintf("%s+%s+%s+%s.json", c.opt.App, c.opt.Env, c.opt.Cluster, ns))
+	return filepath.Join(c.opt.CacheDir, name)
+}
+
+func (c *Client) writeCache(s *Snapshot) {
+	if c.opt.CacheDir == "" {
+		return
+	}
+	_ = os.MkdirAll(c.opt.CacheDir, 0o700)
+	b, _ := json.Marshal(s)
+	tmp := c.cachePath(s.Namespace) + ".tmp"
+	if os.WriteFile(tmp, b, 0o600) == nil {
+		_ = os.Rename(tmp, c.cachePath(s.Namespace))
+	}
+}
+
+func (c *Client) readCache(ns string) (*Snapshot, error) {
+	if c.opt.CacheDir == "" {
+		return nil, errors.New("cache disabled")
+	}
+	b, err := os.ReadFile(c.cachePath(ns))
+	if err != nil {
+		return nil, err
+	}
+	var s Snapshot
+	if err := json.Unmarshal(b, &s); err != nil {
+		return nil, err
+	}
+	return &s, nil
+}

@@ -1,0 +1,22 @@
+# build output
+/bin/
+/dist/
+server/internal/webui/dist/*
+!server/internal/webui/dist/.gitkeep
+web/tsconfig.tsbuildinfo
+
+# dependencies
+web/node_modules/
+
+# runtime data (database and master key)
+/data/
+/data-*/
+*.db
+*.db-wal
+*.db-shm
+master.key
+
+# editors / OS
+.idea/
+.vscode/
+.DS_Store

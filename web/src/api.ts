@@ -1,0 +1,61 @@
+// Thin typed client for the Dbollo management API.
+
+export interface Me { user: string; display: string; admin: boolean }
+export interface Env { name: string; description: string; protected: boolean }
+export interface App { id: string; name: string; description: string; owner: string; clientAuth: boolean; createdAt: string; role?: string; namespaces: number }
+export interface Namespace { app: string; name: string; format: Format; description: string; schema: string; requireApproval: boolean; createdAt: string }
+export type Format = 'properties' | 'json' | 'yaml' | 'text'
+export interface Scope { app: string; env: string; cluster: string; namespace: string }
+export interface Item { key: string; value: string; comment: string; secret: boolean; updatedBy: string; updatedAt: string }
+export interface Change { key: string; type: 'added' | 'modified' | 'deleted'; old?: string; new?: string; secret?: boolean }
+export interface Issue { path: string; message: string }
+export interface Release { id: number; scope: Scope; version: number; title: string; comment: string; kind: 'publish' | 'gray' | 'rollback' | 'promote'; checksum: string; sourceId?: number; createdBy: string; createdAt: string; keys: number; head?: boolean; text?: string; secrets?: string[] }
+export interface GrayRules { ips: string[]; labels: string[]; percent: number }
+export interface Gray { id: number; status: string; rules: GrayRules; releaseId: number; version: number; createdBy: string; createdAt: string; updatedAt: string; instances: number }
+export interface ChangeRequest { id: number; scope: Scope; title: string; description: string; status: 'open' | 'approved' | 'rejected' | 'closed' | 'stale'; author: string; reviewer: string; reviewComment: string; baseReleaseId?: number; releaseId?: number; gray?: GrayRules; createdAt: string; updatedAt: string; changes?: Change[]; canReview: boolean }
+export interface State { namespace: Namespace; scope: Scope; role: string; items: Item[]; head: Release | null; changes: Change[]; issues: Issue[]; gray: Gray | null; pendingRequest: ChangeRequest | null; instances: number; fallback: boolean; releases: number; envProtected: boolean }
+export interface Instance { id: string; ip: string; labels: string[]; releaseId: number; version: number; gray: boolean; watching: boolean; lastSeen: string }
+export interface Member { username: string; display: string; role: string }
+export interface User { username: string; display: string; admin: boolean; createdAt: string }
+export interface Token { id: number; app: string; name: string; prefix: string; scope: string; env: string; createdBy: string; createdAt: string; lastUsedAt: string; token?: string }
+export interface Webhook { id: number; app: string; url: string; secret?: string; enabled: boolean; createdAt: string; lastStatus: string }
+export interface AuditEntry { id: number; ts: string; actor: string; action: string; app: string; env: string; cluster: string; namespace: string; detail: any }
+export interface Overview { apps: number; namespaces: number; releasesToday: number; openRequests: number; activeGrays: number; onlineInstances: number; watchers: number }
+export interface SearchHit { scope: Scope; key: string; value: string; secret: boolean }
+export interface CompareRow { key: string; left: string; right: string; inLeft: boolean; inRight: boolean; same: boolean; secret: boolean }
+export interface PublishResult { release?: Release; request?: ChangeRequest }
+
+export class ApiError extends Error {
+  constructor(public status: number, message: string, public issues: Issue[] = []) { super(message) }
+}
+
+let onUnauthorized: () => void = () => {}
+export function setUnauthorizedHandler(fn: () => void) { onUnauthorized = fn }
+
+export async function api<T = any>(method: string, path: string, body?: unknown): Promise<T> {
+  const res = await fetch(path, {
+    method,
+    headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+    credentials: 'same-origin',
+  })
+  const text = await res.text()
+  let data: any = null
+  try { data = text ? JSON.parse(text) : null } catch { data = text }
+  if (!res.ok) {
+    if (res.status === 401 && path !== '/api/login') onUnauthorized()
+    throw new ApiError(res.status, data?.error || `请求失败 (${res.status})`, data?.issues || [])
+  }
+  return data as T
+}
+
+export const get = <T = any>(p: string) => api<T>('GET', p)
+export const post = <T = any>(p: string, b: unknown = {}) => api<T>('POST', p, b)
+export const put = <T = any>(p: string, b: unknown = {}) => api<T>('PUT', p, b)
+export const del = <T = any>(p: string) => api<T>('DELETE', p)
+
+const e = encodeURIComponent
+export function nsPath(s: { app: string; env: string; cluster: string; namespace: string }) {
+  return `/api/apps/${e(s.app)}/envs/${e(s.env)}/clusters/${e(s.cluster)}/namespaces/${e(s.namespace)}`
+}
+export { e as enc }

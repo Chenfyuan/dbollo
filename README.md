@@ -1,0 +1,328 @@
+<p align="center">
+  <img src="web/public/favicon.svg" width="88" alt="Dbollo logo" />
+</p>
+
+<h1 align="center">Dbollo · 大菠萝配置中心</h1>
+
+<p align="center">
+  一个二进制、零外部依赖、毫秒级推送的分布式配置中心
+</p>
+
+<p align="center">
+  <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-Apache--2.0-blue.svg"></a>
+  <img alt="Go" src="https://img.shields.io/badge/Go-1.26+-00ADD8.svg">
+  <img alt="React" src="https://img.shields.io/badge/React-18-61DAFB.svg">
+  <img alt="Status" src="https://img.shields.io/badge/status-v1.0.0-success.svg">
+</p>
+
+<p align="center">
+  <a href="#快速开始">快速开始</a> ·
+  <a href="#核心特性">核心特性</a> ·
+  <a href="#与-apollo-对比">与 Apollo 对比</a> ·
+  <a href="#接入方式">接入方式</a> ·
+  <a href="docs/DESIGN.md">设计说明</a>
+</p>
+
+---
+
+Dbollo（大菠萝）是一个面向微服务的配置中心。它沿用了 [Apollo](https://github.com/apolloconfig/apollo) 被广泛认可的“应用 / 环境 / 集群 / 命名空间”模型和“草稿 → 发布”语义，同时针对 Apollo 部署重、推送有延迟、灰度和校验能力弱等问题做了重新设计：
+
+- **部署只要一个文件**：Go 编写，内嵌 SQLite 与 Web 控制台，一个进程管理所有环境，不需要 MySQL、Eureka 或 JVM。
+- **推送毫秒级送达**：发布事件在进程内直接推给订阅者（SSE），不扫库；2000 个连接同时订阅时 p99 约 17 ms。
+- **改生产更安心**：JSON Schema 校验、按比例 / IP / 标签灰度、双人审批、任意版本回滚、敏感配置加密，一应俱全。
+
+![概览](docs/screenshots/02-dashboard.png)
+
+## 目录
+
+- [核心特性](#核心特性)
+- [与 Apollo 对比](#与-apollo-对比)
+- [快速开始](#快速开始)
+- [界面预览](#界面预览)
+- [核心概念](#核心概念)
+- [接入方式](#接入方式)
+- [配置参数](#配置参数)
+- [运维](#运维)
+- [性能](#性能)
+- [测试](#测试)
+- [项目结构](#项目结构)
+- [已知限制与路线图](#已知限制与路线图)
+- [参与贡献](#参与贡献)
+- [许可证](#许可证)
+
+## 核心特性
+
+| 能力 | 说明 |
+| --- | --- |
+| 多格式命名空间 | properties、JSON、YAML、纯文本；表格编辑和文本编辑随时切换 |
+| 实时推送 | SSE 长连接推送，兼容 Apollo 风格的长轮询；ETag 缓存，未变化返回 304 |
+| 发布前校验 | 每个命名空间可配置 JSON Schema，类型、范围、必填项不对就发布不出去 |
+| 灰度发布 | 按实例比例（稳定分桶）、IP / 网段、实例标签灰度，支持一键全量和撤销 |
+| 双人审批 | 发布需审批时生成申请单，不能自批，草稿再改动则申请自动过期 |
+| 任意版本回滚 | 回滚到任意历史版本，生成新版本而不改写历史；任意两个版本可对比 |
+| 敏感配置加密 | AES-256-GCM 加密落库，界面打码，查看留痕，客户端凭令牌读取 |
+| 环境对比与同步 | 两个环境或集群逐 key 对比，勾选后同步到目标环境的草稿 |
+| 集群回退 | 集群未发布的命名空间自动使用 default 集群的配置 |
+| 全局搜索 | 跨应用、环境搜索 key 和 value |
+| 权限与令牌 | 管理员 + 负责人 / 编辑者 / 只读者；访问令牌分客户端、Open API 只读、Open API 读写三种权限，可限定环境 |
+| 审计与通知 | 所有写操作进审计日志；发布、灰度、回滚触发带 HMAC 签名的 Webhook |
+| 可观测 | `/metrics` 提供 Prometheus 指标，`/healthz` 健康检查；控制台显示在线实例和所用版本 |
+| Go SDK | SSE 实时更新、变更回调、本地文件缓存兜底，服务端不可用时应用照常启动 |
+
+## 与 Apollo 对比
+
+| 维度 | Apollo | Dbollo |
+| --- | --- | --- |
+| 部署组件 | Config Service、Admin Service、Meta Server、Eureka、Portal | 单个可执行文件 |
+| 外部依赖 | MySQL（每环境一个 ConfigDB + PortalDB）、JVM | 无（内嵌 SQLite） |
+| 多环境 | 每个环境独立部署一套服务和数据库 | 一个实例管理全部环境 |
+| 推送机制 | 定时扫描数据库（默认 1 秒）+ 长轮询 | 进程内事件 + SSE，毫秒级；同时兼容长轮询 |
+| 灰度规则 | IP、标签、AppId 精确匹配 | 比例（稳定分桶）+ IP / CIDR + 标签 |
+| 发布校验 | 格式能否解析 | 格式 + JSON Schema（类型、范围、必填） |
+| 敏感配置 | 明文存储、明文展示 | 加密存储、界面打码、查看审计、令牌鉴权 |
+| 回滚 | 界面回滚到上一个版本 | 回滚到任意版本，可同时恢复草稿 |
+| 审批 | 发布审核 | 申请单 + 禁止自批 + 内容变更自动过期 |
+| 环境对比 / 同步 | 无原生功能 | 逐 key 对比，选择性同步 |
+| 指标 | Spring Boot Actuator | 面向配置业务的 Prometheus 指标 |
+| 控制台 | AngularJS 1.x | React 18 + TypeScript |
+| 客户端生态 | Java（含 Spring）、.NET 官方，多语言社区 SDK | Go SDK；其他语言用 HTTP + SSE / 长轮询 |
+| 高可用 | 多副本 + 注册中心 | 单节点，客户端本地缓存兜底（见[已知限制](#已知限制与路线图)） |
+| 公共命名空间 | 支持关联与继承 | 暂不支持 |
+
+Apollo 的完整分析见 [docs/DESIGN.md](docs/DESIGN.md#1-apollo-分析)。
+
+## 快速开始
+
+### 方式一：使用发行包
+
+用 `make dist` 构建（或从仓库的 Releases 页面下载）对应平台的压缩包，解压后运行：
+
+```bash
+./dbollo -demo          # 带演示数据启动
+# 浏览器打开 http://localhost:8080 ，账号 admin / admin123
+```
+
+`-demo` 会在空库中导入三个示例应用（订单服务、支付网关、商品搜索），包含发布历史、进行中的灰度和待审批申请。演示账号 `lihua`、`wangfang` 的密码均为 `demo1234`。正式使用时去掉 `-demo`。
+
+### 方式二：从源码构建
+
+需要 Go 1.26+ 和 Node.js 20+。
+
+```bash
+git clone https://github.com/Chenfyuan/dbollo.git
+cd dbollo
+make build              # 先构建前端，再编译 bin/dbollo
+./bin/dbollo -demo
+```
+
+### 方式三：Docker
+
+```bash
+docker build -t dbollo .
+docker run -d --name dbollo -p 8080:8080 -v dbollo-data:/data \
+  -e DBOLLO_ADMIN_PASSWORD='请换成强密码' dbollo
+```
+
+### 前端开发
+
+```bash
+./bin/dbollo -demo            # 后端跑在 8080
+cd web && npm ci && npm run dev   # Vite 开发服务器，自动代理 /api、/v1
+```
+
+## 界面预览
+
+| 配置编辑（草稿、差异、敏感值打码） | 发布历史（任意版本回滚） |
+| --- | --- |
+| ![配置](docs/screenshots/03-namespace-items.png) | ![历史](docs/screenshots/04-history.png) |
+
+| 灰度发布（比例 + 标签） | 在线实例 |
+| --- | --- |
+| ![灰度](docs/screenshots/05-gray.png) | ![实例](docs/screenshots/06-instances.png) |
+
+| 环境对比与同步 | 发布审批 |
+| --- | --- |
+| ![对比](docs/screenshots/09-compare.png) | ![审批](docs/screenshots/08-requests.png) |
+
+更多截图在 [docs/screenshots](docs/screenshots)。
+
+## 核心概念
+
+```
+应用 (App)
+ └─ 环境 (Env)：DEV / FAT / UAT / PRO，可自定义，可设为受保护
+     └─ 集群 (Cluster)：default、shanghai ……，未发布时回退到 default
+         └─ 命名空间 (Namespace)：application、risk-rules ……
+             ├─ 草稿：随时修改，不影响线上
+             ├─ 版本：每次发布生成一个不可变版本
+             └─ 灰度：与线上版本并存，按规则命中部分实例
+```
+
+一次典型的变更流程：**修改草稿 → 查看差异 → 发布（可选灰度）→ 观察 → 全量或回滚**。开启“发布需审批”的命名空间，发布这一步会变成“提交申请 → 另一位负责人批准”。
+
+## 接入方式
+
+### Go SDK
+
+```bash
+go get github.com/Chenfyuan/dbollo/server/sdk/dbollo
+```
+
+```go
+client, err := dbollo.New(dbollo.Options{
+    Server:     "http://dbollo.internal:8080",
+    App:        "order-service",
+    Env:        "PRO",
+    Namespaces: []string{"application", "risk-rules"},
+    Token:      os.Getenv("DBOLLO_TOKEN"), // 读取敏感配置、或应用开启了客户端鉴权时需要
+    Labels:     []string{"canary"},         // 参与标签灰度，可选
+    CacheDir:   "/var/cache/dbollo",        // 本地缓存，服务端不可用时兜底
+})
+if err != nil {
+    log.Fatal(err)
+}
+defer client.Close()
+
+port := client.Get("application", "server.port")
+rules := client.Content("risk-rules") // json / yaml / text 命名空间取原文
+
+client.OnChange(func(e dbollo.ChangeEvent) {
+    log.Printf("命名空间 %s 更新到 v%d：%v", e.Namespace, e.Version, e.Changes)
+})
+```
+
+### HTTP（任意语言）
+
+```bash
+# 拉取配置（JSON），支持 If-None-Match
+curl -s http://localhost:8080/v1/configs/order-service/PRO/default/application
+
+# 拉取原文：properties / json / yaml / text
+curl -s http://localhost:8080/v1/configs/order-service/PRO/default/application/raw
+
+# 订阅变更（SSE，推荐）。ns 格式为 名称:已知版本ID，多个用逗号分隔
+curl -N "http://localhost:8080/v1/watch?app=order-service&env=PRO&ns=application:0"
+
+# 订阅变更（长轮询，兼容 Apollo 风格客户端）
+curl -s "http://localhost:8080/v1/notifications?app=order-service&env=PRO&ns=application:0&timeout=60"
+```
+
+客户端可通过查询参数 `instance`（实例 ID）、`ip`、`labels` 参与灰度；令牌放在 `Authorization: Bearer dbk_...` 或 `?token=` 中。
+
+### Open API（CI / 脚本）
+
+在“应用设置 → 访问令牌”创建权限为“Open API 读写与发布”的令牌：
+
+```bash
+TOKEN=dbk_xxx
+BASE=http://localhost:8080/api/apps/order-service/envs/FAT/clusters/default/namespaces/application
+
+curl -X PUT  -H "Authorization: Bearer $TOKEN" -d '{"value":"200"}' $BASE/items/pool.size
+curl -X POST -H "Authorization: Bearer $TOKEN" -d '{"title":"CI 自动发布"}' $BASE/publish
+```
+
+完整接口列表见 [docs/DESIGN.md#9-接口一览](docs/DESIGN.md#9-接口一览)。
+
+### Webhook
+
+发布、灰度、回滚后，Dbollo 向配置的地址 POST 一条 JSON，签名在请求头 `X-Dbollo-Signature: sha256=<hex>` 中，算法为 `HMAC-SHA256(secret, body)`，失败重试 3 次。
+
+## 配置参数
+
+| 命令行参数 | 环境变量 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `-addr` | `DBOLLO_ADDR` | `:8080` | 监听地址 |
+| `-data` | `DBOLLO_DATA` | `./data` | 数据目录，存放 `dbollo.db` 和 `master.key` |
+| `-demo` | | `false` | 空库启动时导入演示数据 |
+| `-version` | | | 打印版本号 |
+| | `DBOLLO_ADMIN_PASSWORD` | `admin123` | 首次启动时创建的 admin 密码 |
+| | `DBOLLO_MASTER_KEY` | 自动生成 | 敏感配置主密钥，64 位十六进制；设置后不再读取 `master.key` |
+
+> ⚠️ 生产环境请务必设置 `DBOLLO_ADMIN_PASSWORD`，并妥善备份 `master.key`（或改用 `DBOLLO_MASTER_KEY`）。主密钥丢失后，已加密的敏感配置无法解密。
+
+## 运维
+
+- **健康检查**：`GET /healthz`
+- **指标**：`GET /metrics`（Prometheus 格式），包括请求数、配置拉取数、304 次数、发布次数、推送事件数、当前订阅连接数、Webhook 成功与失败数。
+- **备份**：停机后复制整个数据目录即可；不停机时可用 `sqlite3 dbollo.db ".backup backup.db"`。
+- **优雅退出**：收到 `SIGINT` / `SIGTERM` 后关闭所有推送连接，客户端会自动重连。
+- **反向代理**：SSE 需要关闭代理缓冲，例如 Nginx 中为 `/v1/watch` 设置 `proxy_buffering off;` 和足够长的 `proxy_read_timeout`。
+
+## 性能
+
+在一台 4 核云主机上，服务端与压测程序同机运行（`make load`）：
+
+| 场景 | 结果 |
+| --- | --- |
+| 2000 个 SSE 订阅连接，发布一次 | p50 12.9 ms，p99 16.8 ms（含发布接口耗时） |
+| 单个订阅者推送延迟 | 约 1 ms |
+| 配置拉取，32 并发 | 约 36,000 次/秒 |
+| 配置拉取，32 并发，带 ETag 命中 304 | 约 44,000 次/秒 |
+
+作为参照，Apollo 默认每 1 秒扫描一次数据库发现新发布，推送延迟的下限就在这个量级。以上数据只说明数量级，实际结果取决于硬件和网络。
+
+## 测试
+
+```bash
+make test        # Go vet + 竞态检测下的全部 Go 测试 + 前端类型检查与单元测试
+make load        # 本地压测
+```
+
+测试覆盖：
+
+| 模块 | 内容 |
+| --- | --- |
+| core | 发布与客户端拉取、Schema 拦截发布、敏感值加密 / 打码 / 鉴权、任意版本回滚、比例灰度分布（1000 个实例 50% 落在 400～600）、审批流程（禁止自批、过期、驳回）、权限与令牌、集群回退、环境对比与同步、全局搜索、演示数据 |
+| httpapi | 控制台完整流程（登录、发布、查看敏感值、ETag/304、令牌权限、回滚、文本模式、搜索、审计、指标、SPA 路由、退出）、SSE 与长轮询推送、Webhook 签名、空列表序列化 |
+| formats | properties 往返（含首尾空格、转义、续行）、各格式校验、差异计算 |
+| secure | 加解密、会话签名、密码、令牌 |
+| push | 路由与非阻塞发布 |
+| sdk | 通过标签灰度实时更新并触发回调、YAML 原文、服务端宕机时使用本地缓存启动 |
+| web | 路径转义、灰度规则描述、时间格式化、错误对象 |
+
+## 项目结构
+
+```
+dbollo/
+├── server/                    # Go 服务端（模块 github.com/Chenfyuan/dbollo/server）
+│   ├── cmd/dbollo/            # 启动入口
+│   ├── internal/core/         # 领域服务：发布、灰度、审批、权限、审计、Webhook
+│   ├── internal/formats/      # 多格式解析、JSON Schema 校验、差异
+│   ├── internal/push/         # 进程内推送中心
+│   ├── internal/secure/       # 加密、会话、令牌
+│   ├── internal/httpapi/      # HTTP 接口与指标
+│   ├── internal/webui/        # 内嵌的前端构建产物
+│   └── sdk/dbollo/            # Go SDK
+├── web/                       # React + TypeScript 控制台
+├── docs/                      # 设计说明与截图
+├── scripts/dist.sh            # 多平台发行包构建
+├── Dockerfile
+└── Makefile
+```
+
+## 已知限制与路线图
+
+当前版本选择了“单节点 + 嵌入式数据库”来换取极低的部署成本，因此：
+
+- 没有内置高可用，依靠客户端本地缓存保证服务端短暂不可用时业务不受影响；
+- 在线实例列表保存在内存中，重启后等客户端重连才会显示；
+- 暂不支持 Apollo 的公共命名空间 / 关联命名空间；
+- 官方 SDK 目前只有 Go；
+- 灰度进行中不能做全量发布，需要先全量或撤销灰度；
+- 控制台暂无“修改自己密码”页面（接口 `POST /api/me/password` 已提供）。
+
+路线图：
+
+- [ ] 存储层支持 MySQL / PostgreSQL，多副本部署
+- [ ] 公共命名空间与关联覆盖
+- [ ] Java（含 Spring 集成）、Python、Node.js SDK
+- [ ] 定时发布、发布窗口与变更冻结
+- [ ] OIDC / LDAP 单点登录
+
+## 参与贡献
+
+欢迎提交 Issue 和 Pull Request。提交前请运行 `make test` 确保测试通过，Go 代码需经过 `gofmt`。
+
+## 许可证
+
+[Apache License 2.0](LICENSE)

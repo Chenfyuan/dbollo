@@ -1,0 +1,245 @@
+package httpapi
+
+import (
+	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/Chenfyuan/dbollo/server/internal/core"
+	"github.com/Chenfyuan/dbollo/server/internal/formats"
+)
+
+// Client API. Clients identify themselves with query parameters:
+//
+//	ip       client IP (defaults to the connection's address)
+//	labels   comma separated labels used by gray rules
+//	instance stable instance id (pod name, host:pid...) for % gray and instance tracking
+//
+// A client token goes in "Authorization: Bearer dbk_..." (or ?token=).
+func (h *Server) clientRoutes() {
+	m := h.mux
+	m.HandleFunc("GET /v1/configs/{app}/{env}/{cluster}/{ns}", h.fetch(false))
+	m.HandleFunc("GET /v1/configs/{app}/{env}/{cluster}/{ns}/raw", h.fetch(true))
+	m.HandleFunc("GET /v1/notifications", h.longPoll)
+	m.HandleFunc("GET /v1/watch", h.watch)
+}
+
+func clientInfo(r *http.Request) core.ClientInfo {
+	q := r.URL.Query()
+	return core.ClientInfo{ID: q.Get("instance"), IP: clientIP(r), Labels: core.ParseLabels(q.Get("labels"))}
+}
+
+func clientToken(r *http.Request) string {
+	if a := r.Header.Get("Authorization"); strings.HasPrefix(a, "Bearer ") {
+		return strings.TrimPrefix(a, "Bearer ")
+	}
+	return r.URL.Query().Get("token")
+}
+
+func (h *Server) fetch(raw bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		sc := scope(r)
+		authorized, err := h.S.ClientAuth(sc.App, sc.Env, clientToken(r))
+		if err != nil {
+			if err == core.ErrForbidden {
+				writeJSON(w, 401, map[string]string{"error": "该应用要求客户端携带有效的 access token"})
+				return
+			}
+			writeErr(w, err)
+			return
+		}
+		cfg, err := h.S.FetchConfig(sc, clientInfo(r), authorized)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		etag := fmt.Sprintf(`"%d-%s"`, cfg.ReleaseID, cfg.Checksum)
+		if authorized {
+			etag = fmt.Sprintf(`"%d-%s-a"`, cfg.ReleaseID, cfg.Checksum)
+		}
+		w.Header().Set("ETag", etag)
+		w.Header().Set("X-Dbollo-Version", strconv.FormatInt(cfg.Version, 10))
+		w.Header().Set("X-Dbollo-Release", strconv.FormatInt(cfg.ReleaseID, 10))
+		if r.Header.Get("If-None-Match") == etag {
+			h.S.Metrics.NotModified.Add(1)
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		if raw {
+			ct := map[string]string{formats.JSON: "application/json", formats.YAML: "application/yaml"}[cfg.Format]
+			if ct == "" {
+				ct = "text/plain"
+			}
+			w.Header().Set("Content-Type", ct+"; charset=utf-8")
+			_, _ = w.Write([]byte(formats.Render(cfg.Format, cfg.Configurations)))
+			return
+		}
+		writeJSON(w, 200, cfg)
+	}
+}
+
+// parseKnown reads ns=application:12,db:7 (namespace:releaseId).
+func parseKnown(v string) map[string]int64 {
+	out := map[string]int64{}
+	for _, part := range strings.Split(v, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		name, id, _ := strings.Cut(part, ":")
+		n, _ := strconv.ParseInt(id, 10, 64)
+		out[name] = n
+	}
+	return out
+}
+
+func (h *Server) clientScope(w http.ResponseWriter, r *http.Request) (app, env, cluster string, known map[string]int64, ok bool) {
+	q := r.URL.Query()
+	app, env, cluster = q.Get("app"), q.Get("env"), def(q.Get("cluster"))
+	known = parseKnown(q.Get("ns"))
+	if app == "" || env == "" || len(known) == 0 {
+		writeJSON(w, 400, map[string]string{"error": "需要 app、env 和 ns 参数"})
+		return "", "", "", nil, false
+	}
+	if _, err := h.S.ClientAuth(app, env, clientToken(r)); err != nil {
+		if err == core.ErrForbidden {
+			writeJSON(w, 401, map[string]string{"error": "该应用要求客户端携带有效的 access token"})
+		} else {
+			writeErr(w, err)
+		}
+		return "", "", "", nil, false
+	}
+	return app, env, cluster, known, true
+}
+
+// longPoll answers as soon as any namespace differs from what the client
+// knows, or after timeout (default 60s) with 304. Compatible with
+// Apollo-style clients that cannot use SSE.
+func (h *Server) longPoll(w http.ResponseWriter, r *http.Request) {
+	app, env, cluster, known, ok := h.clientScope(w, r)
+	if !ok {
+		return
+	}
+	ci := clientInfo(r)
+	names := make([]string, 0, len(known))
+	for k := range known {
+		names = append(names, k)
+	}
+	sub := h.S.Hub.Subscribe(core.WatchKeys(app, env, cluster, names))
+	defer sub.Close()
+	changed, err := h.S.Changed(app, env, cluster, ci, known)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if len(changed) > 0 {
+		writeJSON(w, 200, changed)
+		return
+	}
+	timeout := h.LongPollMax
+	if t, err := strconv.Atoi(r.URL.Query().Get("timeout")); err == nil && t > 0 && time.Duration(t)*time.Second < timeout {
+		timeout = time.Duration(t) * time.Second
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-timer.C:
+			w.WriteHeader(http.StatusNotModified)
+			return
+		case <-sub.C:
+			changed, err := h.S.Changed(app, env, cluster, ci, known)
+			if err != nil {
+				writeErr(w, err)
+				return
+			}
+			if len(changed) > 0 {
+				writeJSON(w, 200, changed)
+				return
+			}
+		}
+	}
+}
+
+// watch streams Server-Sent Events. The first event lists every namespace
+// that differs from what the client sent (send id 0 to get all), then one
+// "change" event per update. Heartbeats keep proxies from closing the stream.
+func (h *Server) watch(w http.ResponseWriter, r *http.Request) {
+	app, env, cluster, known, ok := h.clientScope(w, r)
+	if !ok {
+		return
+	}
+	fl, ok := w.(http.Flusher)
+	if !ok {
+		writeJSON(w, 500, map[string]string{"error": "streaming unsupported"})
+		return
+	}
+	ci := clientInfo(r)
+	names := make([]string, 0, len(known))
+	for k := range known {
+		names = append(names, k)
+	}
+	sub := h.S.Hub.Subscribe(core.WatchKeys(app, env, cluster, names))
+	defer sub.Close()
+	defer h.S.Disconnect(app, env, ci)
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(200)
+
+	send := func() bool {
+		changed, err := h.S.Changed(app, env, cluster, ci, known)
+		if err != nil {
+			return false
+		}
+		for _, c := range changed {
+			known[c.Namespace] = c.ReleaseID
+		}
+		if len(changed) > 0 {
+			if err := writeSSE(w, "change", changed); err != nil {
+				return false
+			}
+		}
+		fl.Flush()
+		return true
+	}
+	fmt.Fprintf(w, "retry: 3000\n\n")
+	if !send() {
+		return
+	}
+	hb := time.NewTicker(h.Heartbeat)
+	defer hb.Stop()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-hb.C:
+			if _, err := fmt.Fprintf(w, ": ping %d\n\n", time.Now().Unix()); err != nil {
+				return
+			}
+			// also refreshes last-seen and catches any dropped event
+			if !send() {
+				return
+			}
+		case <-sub.C:
+			if !send() {
+				return
+			}
+		}
+	}
+}
+
+func writeSSE(w http.ResponseWriter, event string, v any) error {
+	b, err := jsonMarshal(v)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, b)
+	return err
+}

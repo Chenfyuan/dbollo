@@ -1,0 +1,899 @@
+// Package core implements the configuration center's domain logic: apps,
+// environments, clusters, namespaces, drafts, releases, gray releases,
+// approvals, rollback, client resolution, tokens, webhooks and audit.
+package core
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"regexp"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/Chenfyuan/dbollo/server/internal/formats"
+	"github.com/Chenfyuan/dbollo/server/internal/push"
+	"github.com/Chenfyuan/dbollo/server/internal/secure"
+)
+
+// Errors returned by the service; the HTTP layer maps them to status codes.
+var (
+	ErrNotFound  = errors.New("not found")
+	ErrForbidden = errors.New("forbidden")
+)
+
+// ConflictError is a 409: the request is valid but the state does not allow it.
+type ConflictError struct{ Msg string }
+
+func (e *ConflictError) Error() string { return e.Msg }
+
+// BadRequest is a 400 with an optional list of validation issues.
+type BadRequest struct {
+	Msg    string
+	Issues []formats.Issue
+}
+
+func (e *BadRequest) Error() string { return e.Msg }
+
+func bad(format string, a ...any) error { return &BadRequest{Msg: fmt.Sprintf(format, a...)} }
+func conflict(format string, a ...any) error {
+	return &ConflictError{Msg: fmt.Sprintf(format, a...)}
+}
+
+// Roles on an app, ordered by power.
+const (
+	RoleViewer = "viewer"
+	RoleEditor = "editor"
+	RoleOwner  = "owner"
+)
+
+var roleRank = map[string]int{"": 0, RoleViewer: 1, RoleEditor: 2, RoleOwner: 3}
+
+// Token scopes.
+const (
+	ScopeClient    = "client"        // read configs through /v1
+	ScopeOpenRead  = "openapi:read"  // read the management API for one app
+	ScopeOpenWrite = "openapi:write" // edit and publish through the management API
+)
+
+// Principal is who is acting: a console user or an API token.
+type Principal struct {
+	User     string `json:"user"`
+	Display  string `json:"display"`
+	Admin    bool   `json:"admin"`
+	TokenApp string `json:"-"`
+	Scope    string `json:"-"`
+	TokenEnv string `json:"-"`
+}
+
+// Name is used in audit logs and "created_by" columns.
+func (p *Principal) Name() string { return p.User }
+
+// Service is the configuration center.
+type Service struct {
+	DB     *sql.DB
+	Cipher *secure.Cipher
+	Hub    *push.Hub
+
+	cache      sync.Map // push key -> *nsCache
+	instances  *instanceRegistry
+	hooks      chan hookJob
+	Metrics    Metrics
+	now        func() time.Time
+	HookClient httpDoer
+}
+
+// Metrics are simple counters exported on /metrics.
+type Metrics struct {
+	Releases      atomic.Int64
+	Fetches       atomic.Int64
+	NotModified   atomic.Int64
+	PushesSent    atomic.Int64
+	WebhooksSent  atomic.Int64
+	WebhookErrors atomic.Int64
+}
+
+// New builds the service and bootstraps default data.
+func New(db *sql.DB, c *secure.Cipher) (*Service, error) {
+	s := &Service{DB: db, Cipher: c, Hub: push.New(), instances: newRegistry(), hooks: make(chan hookJob, 256), now: time.Now}
+	s.HookClient = defaultHTTPClient()
+	if err := s.bootstrap(); err != nil {
+		return nil, err
+	}
+	go s.webhookWorker()
+	return s, nil
+}
+
+func (s *Service) ts() string { return s.now().UTC().Format(time.RFC3339Nano) }
+
+func (s *Service) bootstrap() error {
+	var n int
+	if err := s.DB.QueryRow(`SELECT COUNT(*) FROM envs`).Scan(&n); err != nil {
+		return err
+	}
+	if n == 0 {
+		for i, e := range []struct {
+			name, desc string
+			prot       int
+		}{
+			{"DEV", "开发环境", 0}, {"FAT", "测试环境", 0}, {"UAT", "预发环境", 0}, {"PRO", "生产环境", 1},
+		} {
+			if _, err := s.DB.Exec(`INSERT INTO envs(name, description, sort, protected) VALUES(?,?,?,?)`, e.name, e.desc, i, e.prot); err != nil {
+				return err
+			}
+		}
+	}
+	if err := s.DB.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&n); err != nil {
+		return err
+	}
+	if n == 0 {
+		pw := envOr("DBOLLO_ADMIN_PASSWORD", "admin123")
+		h, err := secure.HashPassword(pw)
+		if err != nil {
+			return err
+		}
+		if _, err := s.DB.Exec(`INSERT INTO users(username, display, password_hash, is_admin, created_at) VALUES('admin','管理员',?,1,?)`, h, s.ts()); err != nil {
+			return err
+		}
+		log.Printf("created default admin user 'admin' (set DBOLLO_ADMIN_PASSWORD to choose the password)")
+	}
+	return nil
+}
+
+// ---------- audit ----------
+
+func (s *Service) audit(p *Principal, action string, sc Scope, detail any) {
+	b, _ := json.Marshal(detail)
+	if _, err := s.DB.Exec(`INSERT INTO audit(ts, actor, action, app_id, env, cluster, ns, detail) VALUES(?,?,?,?,?,?,?,?)`,
+		s.ts(), p.Name(), action, sc.App, sc.Env, sc.Cluster, sc.NS, string(b)); err != nil {
+		log.Printf("audit write failed: %v", err)
+	}
+}
+
+// AuditEntry is one audit log row.
+type AuditEntry struct {
+	ID      int64           `json:"id"`
+	TS      string          `json:"ts"`
+	Actor   string          `json:"actor"`
+	Action  string          `json:"action"`
+	App     string          `json:"app"`
+	Env     string          `json:"env"`
+	Cluster string          `json:"cluster"`
+	NS      string          `json:"namespace"`
+	Detail  json.RawMessage `json:"detail"`
+}
+
+// AuditLog lists entries visible to p, newest first.
+func (s *Service) AuditLog(p *Principal, app string, before int64, limit int) ([]AuditEntry, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	if before <= 0 {
+		before = 1 << 62
+	}
+	q := `SELECT id, ts, actor, action, app_id, env, cluster, ns, detail FROM audit WHERE id < ?`
+	args := []any{before}
+	if app != "" {
+		if err := s.need(p, app, RoleViewer); err != nil {
+			return nil, err
+		}
+		q += ` AND app_id = ?`
+		args = append(args, app)
+	} else if !p.Admin {
+		apps, err := s.visibleAppIDs(p)
+		if err != nil {
+			return nil, err
+		}
+		if len(apps) == 0 {
+			return []AuditEntry{}, nil
+		}
+		q += ` AND app_id IN (` + placeholders(len(apps)) + `)`
+		for _, a := range apps {
+			args = append(args, a)
+		}
+	}
+	q += ` ORDER BY id DESC LIMIT ?`
+	args = append(args, limit)
+	rows, err := s.DB.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []AuditEntry{}
+	for rows.Next() {
+		var e AuditEntry
+		var d string
+		if err := rows.Scan(&e.ID, &e.TS, &e.Actor, &e.Action, &e.App, &e.Env, &e.Cluster, &e.NS, &d); err != nil {
+			return nil, err
+		}
+		e.Detail = json.RawMessage(d)
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+func placeholders(n int) string {
+	return strings.TrimSuffix(strings.Repeat("?,", n), ",")
+}
+
+// ---------- users ----------
+
+// User is a console account.
+type User struct {
+	Username  string `json:"username"`
+	Display   string `json:"display"`
+	Admin     bool   `json:"admin"`
+	CreatedAt string `json:"createdAt"`
+}
+
+var nameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.\-]{0,63}$`)
+
+// Login checks credentials.
+func (s *Service) Login(username, password string) (*Principal, error) {
+	var hash, display string
+	var admin bool
+	err := s.DB.QueryRow(`SELECT password_hash, display, is_admin FROM users WHERE username = ?`, username).Scan(&hash, &display, &admin)
+	if err != nil || !secure.CheckPassword(hash, password) {
+		return nil, ErrForbidden
+	}
+	return &Principal{User: username, Display: display, Admin: admin}, nil
+}
+
+// LoadUser builds a principal from a session.
+func (s *Service) LoadUser(username string) (*Principal, error) {
+	var display string
+	var admin bool
+	err := s.DB.QueryRow(`SELECT display, is_admin FROM users WHERE username = ?`, username).Scan(&display, &admin)
+	if err != nil {
+		return nil, ErrForbidden
+	}
+	return &Principal{User: username, Display: display, Admin: admin}, nil
+}
+
+// Users lists all users (any logged in user may list, to add members).
+func (s *Service) Users() ([]User, error) {
+	rows, err := s.DB.Query(`SELECT username, display, is_admin, created_at FROM users ORDER BY username`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []User{}
+	for rows.Next() {
+		var u User
+		if err := rows.Scan(&u.Username, &u.Display, &u.Admin, &u.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
+// CreateUser adds a user (admin only).
+func (s *Service) CreateUser(p *Principal, username, display, password string, admin bool) error {
+	if !p.Admin {
+		return ErrForbidden
+	}
+	if !nameRe.MatchString(username) {
+		return bad("用户名只能包含字母、数字和 _ . -")
+	}
+	if len(password) < 8 {
+		return bad("密码至少 8 位")
+	}
+	h, err := secure.HashPassword(password)
+	if err != nil {
+		return err
+	}
+	if _, err := s.DB.Exec(`INSERT INTO users(username, display, password_hash, is_admin, created_at) VALUES(?,?,?,?,?)`,
+		username, display, h, admin, s.ts()); err != nil {
+		if isUnique(err) {
+			return conflict("用户 %s 已存在", username)
+		}
+		return err
+	}
+	s.audit(p, "user.create", Scope{}, map[string]any{"username": username, "admin": admin})
+	return nil
+}
+
+// ChangePassword lets a user change their own password.
+func (s *Service) ChangePassword(p *Principal, oldPw, newPw string) error {
+	if _, err := s.Login(p.User, oldPw); err != nil {
+		return bad("原密码不正确")
+	}
+	if len(newPw) < 8 {
+		return bad("密码至少 8 位")
+	}
+	h, err := secure.HashPassword(newPw)
+	if err != nil {
+		return err
+	}
+	_, err = s.DB.Exec(`UPDATE users SET password_hash = ? WHERE username = ?`, h, p.User)
+	if err == nil {
+		s.audit(p, "user.password", Scope{}, nil)
+	}
+	return err
+}
+
+func isUnique(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "UNIQUE constraint")
+}
+
+func envOr(k, d string) string {
+	if v := strings.TrimSpace(getenv(k)); v != "" {
+		return v
+	}
+	return d
+}
+
+// ---------- envs ----------
+
+// Env is a deployment environment. All environments live in one server.
+type Env struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Protected   bool   `json:"protected"`
+}
+
+// Envs lists environments in display order.
+func (s *Service) Envs() ([]Env, error) {
+	rows, err := s.DB.Query(`SELECT name, description, protected FROM envs ORDER BY sort, name`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Env{}
+	for rows.Next() {
+		var e Env
+		if err := rows.Scan(&e.Name, &e.Description, &e.Protected); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// CreateEnv adds an environment and a default cluster for every app.
+func (s *Service) CreateEnv(p *Principal, e Env) error {
+	if !p.Admin {
+		return ErrForbidden
+	}
+	e.Name = strings.ToUpper(strings.TrimSpace(e.Name))
+	if !nameRe.MatchString(e.Name) {
+		return bad("环境名不合法")
+	}
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`INSERT INTO envs(name, description, sort, protected) VALUES(?,?,(SELECT COALESCE(MAX(sort),0)+1 FROM envs),?)`, e.Name, e.Description, e.Protected); err != nil {
+		if isUnique(err) {
+			return conflict("环境 %s 已存在", e.Name)
+		}
+		return err
+	}
+	if _, err := tx.Exec(`INSERT INTO clusters(app_id, env, name, created_at) SELECT id, ?, 'default', ? FROM apps`, e.Name, s.ts()); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.audit(p, "env.create", Scope{Env: e.Name}, e)
+	return nil
+}
+
+func (s *Service) envExists(env string) bool {
+	var n int
+	_ = s.DB.QueryRow(`SELECT COUNT(*) FROM envs WHERE name = ?`, env).Scan(&n)
+	return n > 0
+}
+
+// ---------- permissions ----------
+
+// RoleOf returns p's role on app ("" when none).
+func (s *Service) RoleOf(p *Principal, app string) string {
+	if p == nil {
+		return ""
+	}
+	if p.Admin {
+		return RoleOwner
+	}
+	if p.TokenApp != "" {
+		if p.TokenApp != app {
+			return ""
+		}
+		switch p.Scope {
+		case ScopeOpenWrite:
+			return RoleEditor
+		case ScopeOpenRead:
+			return RoleViewer
+		}
+		return ""
+	}
+	var role string
+	err := s.DB.QueryRow(`SELECT role FROM app_members WHERE app_id = ? AND username = ?`, app, p.User).Scan(&role)
+	if err != nil {
+		return ""
+	}
+	return role
+}
+
+func (s *Service) need(p *Principal, app, role string) error {
+	var exists int
+	if err := s.DB.QueryRow(`SELECT COUNT(*) FROM apps WHERE id = ?`, app).Scan(&exists); err != nil {
+		return err
+	}
+	if exists == 0 {
+		return ErrNotFound
+	}
+	if roleRank[s.RoleOf(p, app)] < roleRank[role] {
+		return ErrForbidden
+	}
+	return nil
+}
+
+// tokens may be limited to one environment
+func (s *Service) needEnv(p *Principal, env string) error {
+	if p.TokenEnv != "" && p.TokenEnv != env {
+		return ErrForbidden
+	}
+	return nil
+}
+
+func (s *Service) visibleAppIDs(p *Principal) ([]string, error) {
+	var rows *sql.Rows
+	var err error
+	switch {
+	case p.Admin:
+		rows, err = s.DB.Query(`SELECT id FROM apps`)
+	case p.TokenApp != "":
+		return []string{p.TokenApp}, nil
+	default:
+		rows, err = s.DB.Query(`SELECT app_id FROM app_members WHERE username = ?`, p.User)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+// ---------- apps ----------
+
+// App is an application that owns namespaces.
+type App struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Owner       string `json:"owner"`
+	ClientAuth  bool   `json:"clientAuth"`
+	CreatedAt   string `json:"createdAt"`
+	Role        string `json:"role,omitempty"`
+	Namespaces  int    `json:"namespaces"`
+}
+
+var appIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_.\-]{1,63}$`)
+
+// Apps lists apps; admins see all apps, others see apps they belong to.
+func (s *Service) Apps(p *Principal) ([]App, error) {
+	q := `SELECT a.id, a.name, a.description, a.owner, a.client_auth, a.created_at,
+	        (SELECT COUNT(*) FROM namespaces n WHERE n.app_id = a.id) FROM apps a`
+	var args []any
+	if !p.Admin {
+		ids, err := s.visibleAppIDs(p)
+		if err != nil {
+			return nil, err
+		}
+		if len(ids) == 0 {
+			return []App{}, nil
+		}
+		q += ` WHERE a.id IN (` + placeholders(len(ids)) + `)`
+		for _, id := range ids {
+			args = append(args, id)
+		}
+	}
+	q += ` ORDER BY a.id`
+	rows, err := s.DB.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []App{}
+	for rows.Next() {
+		var a App
+		if err := rows.Scan(&a.ID, &a.Name, &a.Description, &a.Owner, &a.ClientAuth, &a.CreatedAt, &a.Namespaces); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		out[i].Role = s.RoleOf(p, out[i].ID)
+	}
+	return out, nil
+}
+
+// GetApp returns one app.
+func (s *Service) GetApp(p *Principal, id string) (*App, error) {
+	if err := s.need(p, id, RoleViewer); err != nil {
+		return nil, err
+	}
+	var a App
+	err := s.DB.QueryRow(`SELECT id, name, description, owner, client_auth, created_at, (SELECT COUNT(*) FROM namespaces WHERE app_id = apps.id) FROM apps WHERE id = ?`, id).
+		Scan(&a.ID, &a.Name, &a.Description, &a.Owner, &a.ClientAuth, &a.CreatedAt, &a.Namespaces)
+	if err == sql.ErrNoRows {
+		return nil, ErrNotFound
+	}
+	a.Role = s.RoleOf(p, id)
+	return &a, err
+}
+
+// CreateApp creates an app with a default cluster in each env and a
+// default "application" properties namespace. The creator becomes owner.
+func (s *Service) CreateApp(p *Principal, a App) (*App, error) {
+	if p.TokenApp != "" {
+		return nil, ErrForbidden
+	}
+	a.ID = strings.TrimSpace(a.ID)
+	if !appIDRe.MatchString(a.ID) {
+		return nil, bad("AppId 只能包含小写字母、数字和 _ . -，长度 2-64")
+	}
+	if strings.TrimSpace(a.Name) == "" {
+		a.Name = a.ID
+	}
+	envs, err := s.Envs()
+	if err != nil {
+		return nil, err
+	}
+	now := s.ts()
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`INSERT INTO apps(id, name, description, owner, client_auth, created_at) VALUES(?,?,?,?,?,?)`, a.ID, a.Name, a.Description, p.User, a.ClientAuth, now); err != nil {
+		if isUnique(err) {
+			return nil, conflict("AppId %s 已存在", a.ID)
+		}
+		return nil, err
+	}
+	if _, err := tx.Exec(`INSERT INTO app_members(app_id, username, role) VALUES(?,?,?)`, a.ID, p.User, RoleOwner); err != nil {
+		return nil, err
+	}
+	for _, e := range envs {
+		if _, err := tx.Exec(`INSERT INTO clusters(app_id, env, name, created_at) VALUES(?,?,'default',?)`, a.ID, e.Name, now); err != nil {
+			return nil, err
+		}
+	}
+	if _, err := tx.Exec(`INSERT INTO namespaces(app_id, name, format, description, created_at) VALUES(?, 'application', 'properties', '默认命名空间', ?)`, a.ID, now); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	s.audit(p, "app.create", Scope{App: a.ID}, a)
+	return s.GetApp(p, a.ID)
+}
+
+// UpdateApp changes name, description and client auth.
+func (s *Service) UpdateApp(p *Principal, a App) error {
+	if err := s.need(p, a.ID, RoleOwner); err != nil {
+		return err
+	}
+	_, err := s.DB.Exec(`UPDATE apps SET name = ?, description = ?, client_auth = ? WHERE id = ?`, a.Name, a.Description, a.ClientAuth, a.ID)
+	if err == nil {
+		s.audit(p, "app.update", Scope{App: a.ID}, a)
+		s.invalidateApp(a.ID)
+	}
+	return err
+}
+
+// DeleteApp removes an app and everything under it.
+func (s *Service) DeleteApp(p *Principal, id string) error {
+	if err := s.need(p, id, RoleOwner); err != nil {
+		return err
+	}
+	if p.TokenApp != "" {
+		return ErrForbidden
+	}
+	if _, err := s.DB.Exec(`DELETE FROM apps WHERE id = ?`, id); err != nil {
+		return err
+	}
+	s.audit(p, "app.delete", Scope{App: id}, nil)
+	s.invalidateApp(id)
+	return nil
+}
+
+// Member is a user's role on an app.
+type Member struct {
+	Username string `json:"username"`
+	Display  string `json:"display"`
+	Role     string `json:"role"`
+}
+
+// Members lists app members.
+func (s *Service) Members(p *Principal, app string) ([]Member, error) {
+	if err := s.need(p, app, RoleViewer); err != nil {
+		return nil, err
+	}
+	rows, err := s.DB.Query(`SELECT m.username, COALESCE(u.display, ''), m.role FROM app_members m LEFT JOIN users u ON u.username = m.username WHERE m.app_id = ? ORDER BY m.role DESC, m.username`, app)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Member{}
+	for rows.Next() {
+		var m Member
+		if err := rows.Scan(&m.Username, &m.Display, &m.Role); err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+// SetMember adds or changes a member; role "" removes them.
+func (s *Service) SetMember(p *Principal, app, username, role string) error {
+	if err := s.need(p, app, RoleOwner); err != nil {
+		return err
+	}
+	if role == "" {
+		var owners int
+		_ = s.DB.QueryRow(`SELECT COUNT(*) FROM app_members WHERE app_id = ? AND role = 'owner' AND username != ?`, app, username).Scan(&owners)
+		if owners == 0 {
+			return conflict("应用至少需要一位负责人")
+		}
+		_, err := s.DB.Exec(`DELETE FROM app_members WHERE app_id = ? AND username = ?`, app, username)
+		if err == nil {
+			s.audit(p, "member.remove", Scope{App: app}, map[string]string{"username": username})
+		}
+		return err
+	}
+	if _, ok := roleRank[role]; !ok || role == "" {
+		return bad("角色只能是 owner、editor 或 viewer")
+	}
+	var n int
+	_ = s.DB.QueryRow(`SELECT COUNT(*) FROM users WHERE username = ?`, username).Scan(&n)
+	if n == 0 {
+		return bad("用户 %s 不存在", username)
+	}
+	if role != RoleOwner {
+		var owners int
+		_ = s.DB.QueryRow(`SELECT COUNT(*) FROM app_members WHERE app_id = ? AND role = 'owner' AND username != ?`, app, username).Scan(&owners)
+		if owners == 0 {
+			return conflict("应用至少需要一位负责人")
+		}
+	}
+	_, err := s.DB.Exec(`INSERT INTO app_members(app_id, username, role) VALUES(?,?,?) ON CONFLICT(app_id, username) DO UPDATE SET role = excluded.role`, app, username, role)
+	if err == nil {
+		s.audit(p, "member.set", Scope{App: app}, map[string]string{"username": username, "role": role})
+	}
+	return err
+}
+
+// ---------- clusters ----------
+
+// Clusters lists clusters of an app in an env.
+func (s *Service) Clusters(p *Principal, app, env string) ([]string, error) {
+	if err := s.need(p, app, RoleViewer); err != nil {
+		return nil, err
+	}
+	rows, err := s.DB.Query(`SELECT name FROM clusters WHERE app_id = ? AND env = ? ORDER BY CASE WHEN name = 'default' THEN 0 ELSE 1 END, name`, app, env)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []string{}
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
+// CreateCluster adds a cluster (e.g. a data center) in one env.
+func (s *Service) CreateCluster(p *Principal, app, env, name string) error {
+	if err := s.need(p, app, RoleOwner); err != nil {
+		return err
+	}
+	if !s.envExists(env) {
+		return bad("环境 %s 不存在", env)
+	}
+	if !nameRe.MatchString(name) {
+		return bad("集群名不合法")
+	}
+	_, err := s.DB.Exec(`INSERT INTO clusters(app_id, env, name, created_at) VALUES(?,?,?,?)`, app, env, name, s.ts())
+	if isUnique(err) {
+		return conflict("集群 %s 已存在", name)
+	}
+	if err == nil {
+		s.audit(p, "cluster.create", Scope{App: app, Env: env, Cluster: name}, nil)
+	}
+	return err
+}
+
+// ---------- namespaces ----------
+
+// Namespace is a named configuration file of an app.
+type Namespace struct {
+	App             string `json:"app"`
+	Name            string `json:"name"`
+	Format          string `json:"format"`
+	Description     string `json:"description"`
+	Schema          string `json:"schema"`
+	RequireApproval bool   `json:"requireApproval"`
+	CreatedAt       string `json:"createdAt"`
+}
+
+// Namespaces lists namespaces of an app.
+func (s *Service) Namespaces(p *Principal, app string) ([]Namespace, error) {
+	if err := s.need(p, app, RoleViewer); err != nil {
+		return nil, err
+	}
+	rows, err := s.DB.Query(`SELECT app_id, name, format, description, schema, require_approval, created_at FROM namespaces WHERE app_id = ? ORDER BY CASE WHEN name = 'application' THEN 0 ELSE 1 END, name`, app)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Namespace{}
+	for rows.Next() {
+		var n Namespace
+		if err := rows.Scan(&n.App, &n.Name, &n.Format, &n.Description, &n.Schema, &n.RequireApproval, &n.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
+func (s *Service) namespace(app, name string) (*Namespace, error) {
+	var n Namespace
+	err := s.DB.QueryRow(`SELECT app_id, name, format, description, schema, require_approval, created_at FROM namespaces WHERE app_id = ? AND name = ?`, app, name).
+		Scan(&n.App, &n.Name, &n.Format, &n.Description, &n.Schema, &n.RequireApproval, &n.CreatedAt)
+	if err == sql.ErrNoRows {
+		return nil, ErrNotFound
+	}
+	return &n, err
+}
+
+var nsRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.\-]{0,127}$`)
+
+// CreateNamespace adds a namespace to an app.
+func (s *Service) CreateNamespace(p *Principal, n Namespace) error {
+	if err := s.need(p, n.App, RoleOwner); err != nil {
+		return err
+	}
+	if !nsRe.MatchString(n.Name) {
+		return bad("命名空间名只能包含字母、数字和 _ . -")
+	}
+	if n.Format == "" {
+		n.Format = formats.Properties
+	}
+	if !formats.Valid(n.Format) {
+		return bad("不支持的格式 %s", n.Format)
+	}
+	if _, err := formats.CompileSchema(n.Schema); err != nil {
+		return bad("%v", err)
+	}
+	_, err := s.DB.Exec(`INSERT INTO namespaces(app_id, name, format, description, schema, require_approval, created_at) VALUES(?,?,?,?,?,?,?)`,
+		n.App, n.Name, n.Format, n.Description, n.Schema, n.RequireApproval, s.ts())
+	if isUnique(err) {
+		return conflict("命名空间 %s 已存在", n.Name)
+	}
+	if err == nil {
+		s.audit(p, "namespace.create", Scope{App: n.App, NS: n.Name}, n)
+	}
+	return err
+}
+
+// UpdateNamespace changes description, schema and the approval switch.
+// The format cannot change once created.
+func (s *Service) UpdateNamespace(p *Principal, n Namespace) error {
+	if err := s.need(p, n.App, RoleOwner); err != nil {
+		return err
+	}
+	if _, err := formats.CompileSchema(n.Schema); err != nil {
+		return bad("%v", err)
+	}
+	res, err := s.DB.Exec(`UPDATE namespaces SET description = ?, schema = ?, require_approval = ? WHERE app_id = ? AND name = ?`,
+		n.Description, n.Schema, n.RequireApproval, n.App, n.Name)
+	if err != nil {
+		return err
+	}
+	if c, _ := res.RowsAffected(); c == 0 {
+		return ErrNotFound
+	}
+	s.audit(p, "namespace.update", Scope{App: n.App, NS: n.Name}, map[string]any{"description": n.Description, "schema": n.Schema, "requireApproval": n.RequireApproval})
+	return nil
+}
+
+// DeleteNamespace removes a namespace and all its drafts and releases.
+func (s *Service) DeleteNamespace(p *Principal, app, name string) error {
+	if err := s.need(p, app, RoleOwner); err != nil {
+		return err
+	}
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, t := range []string{"items", "heads", "grays", "change_requests", "releases"} {
+		if _, err := tx.Exec(`DELETE FROM `+t+` WHERE app_id = ? AND ns = ?`, app, name); err != nil {
+			return err
+		}
+	}
+	res, err := tx.Exec(`DELETE FROM namespaces WHERE app_id = ? AND name = ?`, app, name)
+	if err != nil {
+		return err
+	}
+	if c, _ := res.RowsAffected(); c == 0 {
+		return ErrNotFound
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.audit(p, "namespace.delete", Scope{App: app, NS: name}, nil)
+	s.invalidateApp(app)
+	return nil
+}
+
+// Overview is the dashboard summary.
+type Overview struct {
+	Apps            int `json:"apps"`
+	Namespaces      int `json:"namespaces"`
+	ReleasesToday   int `json:"releasesToday"`
+	OpenRequests    int `json:"openRequests"`
+	ActiveGrays     int `json:"activeGrays"`
+	OnlineInstances int `json:"onlineInstances"`
+	Watchers        int `json:"watchers"`
+}
+
+// Overview counts things visible to p.
+func (s *Service) Overview(p *Principal) (*Overview, error) {
+	ids, err := s.visibleAppIDs(p)
+	if err != nil {
+		return nil, err
+	}
+	o := &Overview{Apps: len(ids), Watchers: s.Hub.Count()}
+	if len(ids) == 0 {
+		return o, nil
+	}
+	in := placeholders(len(ids))
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	day := s.now().UTC().Truncate(24 * time.Hour).Format(time.RFC3339Nano)
+	_ = s.DB.QueryRow(`SELECT COUNT(*) FROM namespaces WHERE app_id IN (`+in+`)`, args...).Scan(&o.Namespaces)
+	_ = s.DB.QueryRow(`SELECT COUNT(*) FROM releases WHERE created_at >= ? AND app_id IN (`+in+`)`, append([]any{day}, args...)...).Scan(&o.ReleasesToday)
+	_ = s.DB.QueryRow(`SELECT COUNT(*) FROM change_requests WHERE status = 'open' AND app_id IN (`+in+`)`, args...).Scan(&o.OpenRequests)
+	_ = s.DB.QueryRow(`SELECT COUNT(*) FROM grays WHERE status = 'active' AND app_id IN (`+in+`)`, args...).Scan(&o.ActiveGrays)
+	set := map[string]bool{}
+	for _, id := range ids {
+		set[id] = true
+	}
+	o.OnlineInstances = s.instances.countOnline(set, s.now())
+	return o, nil
+}
+
+// Close stops background workers.
+func (s *Service) Close(ctx context.Context) {
+	close(s.hooks)
+}
