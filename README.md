@@ -67,7 +67,8 @@ Dbollo（大菠萝）是一个面向微服务的配置中心。它沿用了 [Apo
 | 权限与令牌 | 管理员 + 负责人 / 编辑者 / 只读者；访问令牌分客户端、Open API 只读、Open API 读写三种权限，可限定环境 |
 | 审计与通知 | 所有写操作进审计日志；发布、灰度、回滚触发带 HMAC 签名的 Webhook |
 | 可观测 | `/metrics` 提供 Prometheus 指标，`/healthz` 健康检查；控制台显示在线实例和所用版本 |
-| Go SDK | SSE 实时更新、变更回调、本地文件缓存兜底，服务端不可用时应用照常启动 |
+| Go / Java SDK | SSE 实时更新、变更回调、本地文件缓存兜底，服务端不可用时应用照常启动 |
+| Spring Boot 集成 | 作为 `PropertySource` 注入，`@Value` 与 `@ConfigurationProperties` 发布后热更新，支持 Spring Boot 3 / 4 |
 
 ## 与 Apollo 对比
 
@@ -85,7 +86,7 @@ Dbollo（大菠萝）是一个面向微服务的配置中心。它沿用了 [Apo
 | 环境对比 / 同步 | 无原生功能 | 逐 key 对比，选择性同步 |
 | 指标 | Spring Boot Actuator | 面向配置业务的 Prometheus 指标 |
 | 控制台 | AngularJS 1.x | React 18 + TypeScript |
-| 客户端生态 | Java（含 Spring）、.NET 官方，多语言社区 SDK | Go SDK；其他语言用 HTTP + SSE / 长轮询 |
+| 客户端生态 | Java（含 Spring）、.NET 官方，多语言社区 SDK | Go、Java（含 Spring Boot）SDK；其他语言用 HTTP + SSE / 长轮询 |
 | 高可用 | 多副本 + 注册中心 | 单节点，客户端本地缓存兜底（见[已知限制](#已知限制与路线图)） |
 | 公共命名空间 | 支持关联与继承 | 暂不支持 |
 
@@ -191,6 +192,40 @@ client.OnChange(func(e dbollo.ChangeEvent) {
 })
 ```
 
+### Java SDK
+
+纯 Java 客户端零第三方依赖，Java 17+。暂未发布到 Maven Central，先在 `sdk/java` 下 `mvn install` 或发布到内部私服，详见 [sdk/java/README.md](sdk/java/README.md)。
+
+```java
+DbolloClient client = DbolloClient.start(DbolloOptions.builder()
+        .server("http://dbollo.internal:8080")
+        .app("order-service")
+        .env("PRO")
+        .namespaces("application", "risk-rules")
+        .token(System.getenv("DBOLLO_TOKEN"))
+        .cacheDir(Path.of("/var/cache/dbollo"))
+        .build());
+
+int poolSize = client.getInt("application", "pool.size", 10);
+String rules = client.getContent("risk-rules");
+client.addChangeListener(e -> log.info("{} 更新到 v{}：{}", e.namespace(), e.version(), e.changedKeys()));
+```
+
+### Spring Boot
+
+引入 `dbollo-spring-boot-starter` 后只需几行配置：
+
+```yaml
+spring.application.name: order-service
+dbollo:
+  server: http://dbollo.internal:8080
+  env: PRO
+  namespaces: application, risk-rules   # YAML / JSON 命名空间会展开成 risk.limits.qps 这样的键
+  token: ${DBOLLO_TOKEN:}
+```
+
+`@Value("${payment.timeout}")` 字段与 setter、JavaBean 风格的 `@ConfigurationProperties` 在发布后自动更新，并发布 `DbolloConfigChangedEvent` 供业务监听。
+
 ### HTTP（任意语言）
 
 ```bash
@@ -266,6 +301,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -d '{"title":"CI 自动发布"}' 
 ```bash
 make test        # Go vet + 竞态检测下的全部 Go 测试 + 前端类型检查与单元测试
 make load        # 本地压测
+make test-java   # Java SDK 单元测试 + 对真实服务端的集成测试（需要 JDK 17+ 与 Maven）
 ```
 
 测试覆盖：
@@ -278,6 +314,7 @@ make load        # 本地压测
 | secure | 加解密、会话签名、密码、令牌 |
 | push | 路由与非阻塞发布 |
 | sdk | 通过标签灰度实时更新并触发回调、YAML 原文、服务端宕机时使用本地缓存启动 |
+| Java SDK | 26 个测试：客户端灰度推送、敏感配置与令牌、长轮询、鉴权、宕机从缓存启动后自动重连；Spring 中 `@Value` / `@ConfigurationProperties` 热更新、YAML/JSON 展开、`fail-fast`；在 Spring Boot 3.5 与 4.2 上各跑一遍，见 [sdk/java](sdk/java/README.md#测试) |
 | web | 路径转义、灰度规则描述、时间格式化、错误对象 |
 
 ## 项目结构
@@ -293,6 +330,7 @@ dbollo/
 │   ├── internal/httpapi/      # HTTP 接口与指标
 │   ├── internal/webui/        # 内嵌的前端构建产物
 │   └── sdk/dbollo/            # Go SDK
+├── sdk/java/                  # Java SDK 与 Spring Boot Starter（Maven）
 ├── web/                       # React + TypeScript 控制台
 ├── docs/                      # 设计说明与截图
 ├── scripts/dist.sh            # 多平台发行包构建
@@ -307,7 +345,7 @@ dbollo/
 - 没有内置高可用，依靠客户端本地缓存保证服务端短暂不可用时业务不受影响；
 - 在线实例列表保存在内存中，重启后等客户端重连才会显示；
 - 暂不支持 Apollo 的公共命名空间 / 关联命名空间；
-- 官方 SDK 目前只有 Go；
+- 官方 SDK 目前有 Go 和 Java（含 Spring Boot），Java SDK 还没有发布到 Maven Central；
 - 灰度进行中不能做全量发布，需要先全量或撤销灰度；
 - 控制台暂无“修改自己密码”页面（接口 `POST /api/me/password` 已提供）。
 
@@ -315,7 +353,8 @@ dbollo/
 
 - [ ] 存储层支持 MySQL / PostgreSQL，多副本部署
 - [ ] 公共命名空间与关联覆盖
-- [ ] Java（含 Spring 集成）、Python、Node.js SDK
+- [x] Java SDK 与 Spring Boot 集成
+- [ ] Python、Node.js SDK
 - [ ] 定时发布、发布窗口与变更冻结
 - [ ] OIDC / LDAP 单点登录
 

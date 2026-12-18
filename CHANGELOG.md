@@ -2,6 +2,14 @@
 
 本项目遵循[语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [未发布]
+
+### 新增
+
+- Java SDK（`sdk/java`，Java 17+，零第三方依赖）：SSE 实时推送并自动退回长轮询、ETag 兜底校验、本地缓存（与 Go SDK 格式互通）、变更回调、灰度标签、访问令牌
+- Spring Boot Starter：作为 `PropertySource` 注入，YAML / JSON 命名空间展开，`@Value` 与 `@ConfigurationProperties` 热更新，`DbolloConfigChangedEvent`；支持 Spring Boot 3 与 4
+- CI 增加 Java SDK 测试（Java 17 + Spring Boot 3.5、Java 21 + Spring Boot 4.2，均对真实服务端运行集成测试）
+
 ## [1.0.0] - 2026-12-18
 
 首个版本。

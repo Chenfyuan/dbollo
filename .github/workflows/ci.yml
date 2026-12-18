@@ -28,3 +28,35 @@ jobs:
         run: cd server && go vet ./... && go test -race -count=1 ./...
       - name: Build binary
         run: cd server && CGO_ENABLED=0 go build -trimpath -o ../bin/dbollo ./cmd/dbollo && ../bin/dbollo -version
+
+  java-sdk:
+    name: java-sdk (Java ${{ matrix.java }}, Spring Boot ${{ matrix.boot }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - java: 17
+            boot: 3.5.16
+          - java: 21
+            boot: 4.2.1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java }}
+          cache: maven
+          cache-dependency-path: sdk/java/**/pom.xml
+      - name: Build server for integration tests
+        run: cd server && CGO_ENABLED=0 go build -o ../bin/dbollo ./cmd/dbollo
+      - name: Test Java SDK
+        run: >-
+          cd sdk/java && mvn -B -ntp verify
+          -Dspring-boot.version=${{ matrix.boot }}
+          -Ddbollo.server.binary=$GITHUB_WORKSPACE/bin/dbollo
+          -Ddbollo.it.required=true

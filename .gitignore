@@ -20,3 +20,6 @@ master.key
 .idea/
 .vscode/
 .DS_Store
+
+# Java SDK build output
+sdk/java/**/target/
