@@ -110,10 +110,13 @@ class StarterIT {
             server.setItem("orders", "DEV", "application", "orders.tags[1]", "b");
             server.publish("orders", "DEV", "application");
 
-            Await.until(WAIT, () -> "hi".equals(values.greeting), "@Value field updated");
+            Await.until(WAIT, () -> "hi".equals(values.greeting) && "HI".equals(values.shout) && values.poolSize == 32,
+                    "@Value fields updated");
             assertEquals("HI", values.shout, "SpEL re-evaluated");
             assertEquals(32, values.poolSize, "@Value setter updated");
-            assertEquals(Duration.ofSeconds(9), props.getTimeout(), "@ConfigurationProperties re-bound");
+            // @Value is re-injected before @ConfigurationProperties are re-bound, so wait for the re-bind too
+            Await.until(WAIT, () -> Duration.ofSeconds(9).equals(props.getTimeout()) && "sg".equals(props.getRegion())
+                    && List.of("a", "b").equals(props.getTags()), "@ConfigurationProperties re-bound");
             assertEquals("sg", props.getRegion(), "newly added key is bound");
             assertEquals(List.of("a", "b"), props.getTags());
             Await.until(WAIT, () -> !events.received.isEmpty(), "change event");
