@@ -36,6 +36,11 @@
 - 手动重试 Webhook 投递：新接口 `POST /api/apps/{app}/webhook-deliveries/{id}/retry`，仅应用负责人，沿用同一个 `X-Dbollo-Delivery`，写入审计 `webhook.retry`
 - `GET /api/apps/{app}/webhook-deliveries` 新增 `status`、`hook`、`event`、`before` 参数，返回 `hookUrl`、`maxAttempts`、`nextAt`、`responseCode`、`error` 和 `payload`
 
+### 文档
+
+- README 改写为完整的产品文档，提供英文（`README.md`）、简体中文、日语、韩语四个版本
+- 新增 `CONTRIBUTING.md`（中英文）、`SECURITY.md`，以及 Issue 与 Pull Request 模板
+
 ### 变更
 
 - 客户端拉取的鉴权信息缓存 10 秒，令牌的最近使用时间每分钟最多写一次；同一命名空间的并发缓存加载合并为一次数据库读取

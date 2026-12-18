@@ -1,0 +1,727 @@
+<p align="center">
+  <img src="web/public/favicon.svg" width="96" alt="Dbollo logo" />
+</p>
+
+<h1 align="center">Dbollo</h1>
+
+<p align="center">
+  <b>バイナリ 1 つ、外部依存なし、ミリ秒単位でプッシュする分散設定センター</b><br/>
+  Apollo の「アプリ / 環境 / クラスター / ネームスペース」モデルはそのままに、より軽いデプロイ、より速いプッシュ、より安全な本番変更を
+</p>
+
+<p align="center">
+  <a href="https://github.com/Chenfyuan/dbollo/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Chenfyuan/dbollo/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-Apache--2.0-blue.svg"></a>
+  <img alt="Go" src="https://img.shields.io/badge/Go-1.26+-00ADD8.svg?logo=go&logoColor=white">
+  <img alt="Java" src="https://img.shields.io/badge/Java-17+-E76F00.svg">
+  <img alt="Python" src="https://img.shields.io/badge/Python-3.10+-3776AB.svg?logo=python&logoColor=white">
+  <img alt="Node.js" src="https://img.shields.io/badge/Node.js-20+-339933.svg?logo=node.js&logoColor=white">
+  <img alt="Storage" src="https://img.shields.io/badge/storage-SQLite%20%7C%20MySQL%20%7C%20PostgreSQL-4479A1.svg">
+</p>
+
+<p align="center">
+  <a href="README.md">English</a> ·
+  <a href="README.zh-CN.md">简体中文</a> ·
+  <b>日本語</b> ·
+  <a href="README.ko.md">한국어</a>
+</p>
+
+<p align="center">
+  <a href="#クイックスタート">クイックスタート</a> ·
+  <a href="#機能">機能</a> ·
+  <a href="#インストール">インストール</a> ·
+  <a href="#クライアント-sdk">クライアント SDK</a> ·
+  <a href="#dbollo-と-apollo-の比較">Apollo との比較</a> ·
+  <a href="docs/DESIGN.md">設計ドキュメント（中国語）</a>
+</p>
+
+---
+
+Dbollo（大菠萝、「大きなパイナップル」の意）はマイクロサービス向けの設定センターです。[Apollo](https://github.com/apolloconfig/apollo) で広く支持されている 4 階層モデルと「下書き → 公開」の流れを引き継ぎつつ、運用でつまずきやすい点、つまりデプロイするコンポーネントの多さ、データベースのポーリングに頼るプッシュ、弱いグレーリリースと検証機能を設計し直しました。
+
+- 🍍 **デプロイはファイル 1 つ**：Go で書かれ、SQLite と Web コンソールを内蔵。1 プロセスで全環境を管理します。JVM も Eureka も不要で、デフォルトでは MySQL も要りません。
+- ⚡ **ミリ秒でプッシュ**：公開イベントをプロセス内から Server-Sent Events（SSE）で購読者へ直接届け、データベースをスキャンしません。2,000 接続が同時に購読しているとき、全員に届くまでの p99 は約 22 ms です。
+- 🛡️ **本番変更をより安全に**：公開前の JSON Schema 検証、割合 / IP / ラベルによるグレーリリース、2 人承認、リリースウィンドウと変更凍結、任意バージョンへのロールバック、機密設定の暗号化。
+- 🧩 **高可用性は必要になってから**：同じバイナリを MySQL か PostgreSQL につなぐだけで複数レプリカで動きます。レプリカ同士は直接通信しないので、レジストリやメッセージキューは不要です。
+
+![コンソール概要](docs/screenshots/02-dashboard.png)
+
+> コンソールの UI は現在、簡体字中国語のみです。
+
+## 目次
+
+- [なぜ Dbollo か](#なぜ-dbollo-か)
+- [機能](#機能)
+- [アーキテクチャ](#アーキテクチャ)
+- [クイックスタート](#クイックスタート)
+- [インストール](#インストール)
+- [スクリーンショット](#スクリーンショット)
+- [基本概念](#基本概念)
+- [クライアント SDK](#クライアント-sdk)
+- [設定パラメーター](#設定パラメーター)
+- [運用](#運用)
+- [パフォーマンス](#パフォーマンス)
+- [Dbollo と Apollo の比較](#dbollo-と-apollo-の比較)
+- [Apollo からの移行](#apollo-からの移行)
+- [テスト](#テスト)
+- [ディレクトリ構成](#ディレクトリ構成)
+- [よくある質問](#よくある質問)
+- [現状とロードマップ](#現状とロードマップ)
+- [コントリビュート](#コントリビュート)
+- [セキュリティ](#セキュリティ)
+- [ライセンスと謝辞](#ライセンスと謝辞)
+
+## なぜ Dbollo か
+
+Apollo は中国で最も広く使われている設定センターの 1 つで、モデルの設計も優れていますが、運用では次のような問題がよく起こります（詳しい分析は中国語の[設計ドキュメント](docs/DESIGN.md#1-apollo-分析)を参照）。
+
+| 課題 | Apollo の現状 | Dbollo のアプローチ |
+| --- | --- | --- |
+| デプロイが重い | Config Service、Admin Service、Meta Server、Eureka、Portal を環境ごとに用意。4 環境で最低 5 つのデータベース | バイナリ 1 つで全環境を管理。デフォルトは内蔵 SQLite |
+| プッシュの遅延 | `ReleaseMessageScanner` がデフォルトで毎秒データベースをスキャンするため、遅延の下限が秒単位 | プロセス内イベントで購読者をミリ秒単位で起こす。レプリカ間はデータベースのイベントテーブル経由で約 30 ms |
+| 公開時のガードレールが少ない | 形式がパースできるかだけを確認 | JSON Schema で型・範囲・必須キーを検証。不正な内容は公開できない |
+| グレーリリースが粗い | IP、ラベル、AppId の完全一致 | 安定した割合バケット + IP / CIDR + インスタンスラベル |
+| 機密設定 | 平文で保存・表示 | AES-256-GCM で暗号化保存、コンソールではマスク、閲覧は監査記録、トークンで読み出し |
+| リリースのタイミング管理 | 予約公開、リリースウィンドウ、変更凍結がない | 3 つともあり、記録が残る緊急公開も可能 |
+
+## 機能
+
+**安全なリリース**
+
+- **下書きと差分**：本番に影響を与えずに下書きを編集し、公開前に本番バージョンとの差分を確認できます。
+- **公開前の検証**：ネームスペースごとに JSON Schema を設定でき、型・範囲・必須キーが合わなければ公開できません。
+- **グレーリリース**：インスタンスの割合（安定バケット）、IP / CIDR、インスタンスラベルで対象を絞り、ワンクリックで全体展開や中止ができます。グレー中に全体公開することもでき、グレーを終了するか残すかを選べます。
+- **2 人承認**：有効にすると公開は申請になり、別の人の承認が必要です。自己承認はできず、下書きを変更すると申請は自動的に失効します。
+- **任意バージョンへのロールバック**：履歴を書き換えずに新しいバージョンとしてロールバックします。任意の 2 バージョンを比較できます。
+- **リリース管理**：予約公開、環境ごとのリリースウィンドウ（日をまたぐ設定とタイムゾーンに対応）、アプリ単位 / 全体の変更凍結。ウィンドウ外や凍結中でも、オーナーは理由を記入すれば緊急公開でき、記録が残ります。
+
+**設定モデル**
+
+- **複数フォーマット**：properties、JSON、YAML、プレーンテキスト。表形式とテキストの編集をいつでも切り替えられます。
+- **公開ネームスペース**：あるアプリが公開したネームスペースを他のアプリが関連付けて継承し、アプリ / 環境 / クラスターごとに一部を上書きできます。JSON / YAML は深くマージされ、マージ結果は公開側の Schema でも検証されます。
+- **クラスターのフォールバック**：公開されていないクラスターは `default` クラスターの設定を使います。
+- **環境の比較と同期**：2 つの環境やクラスターをキー単位で比較し、選んだキーを対象の下書きへコピーできます。
+- **全体検索**：アプリや環境をまたいでキーと値を検索できます。
+
+**リアルタイムプッシュとクライアント**
+
+- **SSE プッシュ**：ミリ秒単位で配信し、Apollo 風のロングポーリングにも対応。ETag キャッシュにより変更がなければ 304 を返します。
+- **4 つの公式 SDK**：Go、Java（Spring Boot Starter 付き）、Python（同期 + asyncio）、Node.js（TypeScript）。いずれもサードパーティのランタイム依存はありません。
+- **ローカルキャッシュによるフォールバック**：サーバーが落ちていてもアプリはキャッシュから起動し、復旧後に自動で再接続します。キャッシュファイルの形式は SDK 間で共通です。
+- **Spring Boot のホットリロード**：公開後に `@Value` と `@ConfigurationProperties` が自動更新されます。Spring Boot 3 / 4 に対応。
+
+**セキュリティと監査**
+
+- **機密設定の暗号化**：AES-256-GCM、コンソールではマスク表示、閲覧は監査記録。
+- **ロールとトークン**：管理者 + アプリごとのオーナー / 編集者 / 閲覧者。アクセストークンはクライアント、Open API 読み取り、Open API 読み書きの 3 種類で、環境を限定できます。
+- **監査ログ**：すべての書き込み操作を記録。
+- **信頼性の高い Webhook**：HMAC-SHA256 署名、変更と同じトランザクションで保存、失敗時は 7 回まで自動リトライ。コンソールで配信記録の確認と手動リトライができます。
+
+**運用と高可用性**
+
+- **設定不要のシングルノード**：デフォルトは SQLite。
+- **複数レプリカによる高可用性**：MySQL 8 または PostgreSQL 13+ を使い、ロードバランサーの後ろに複数レプリカを置きます。データベースのリースでリーダーを選び、予約公開とクリーンアップを担当させ、落ちれば別のレプリカが引き継ぎます。
+- **可観測性**：`/metrics` で Prometheus メトリクス、`/healthz` でヘルスチェック。コンソールでオンラインのインスタンスと使用中のバージョンを確認できます。
+- **デプロイ例**：Docker、3 レプリカの docker-compose、Kubernetes マニフェスト。
+
+## アーキテクチャ
+
+```mermaid
+flowchart LR
+  subgraph Clients[業務アプリ]
+    SDK[Go / Java / Python / Node.js SDK<br/>SSE + ローカルキャッシュ]
+    HTTP[任意の言語<br/>HTTP 取得 / ロングポーリング]
+    CI[CI / スクリプト<br/>Open API]
+  end
+  subgraph Dbollo[dbollo プロセス]
+    UI[Web コンソール<br/>React、バイナリに内蔵]
+    API[管理 API / Open API<br/>/api/*]
+    CAPI[クライアント API<br/>/v1/*]
+    Core[ドメインサービス<br/>公開 / グレー / 承認 / 管理 / 権限]
+    Hub[プッシュハブ<br/>プロセス内 pub/sub]
+  end
+  DB[(デフォルトは SQLite<br/>または MySQL / PostgreSQL)]
+  WH[Webhook 受信側]
+  Prom[Prometheus]
+
+  UI --> API --> Core
+  CI --> API
+  SDK --> CAPI
+  HTTP --> CAPI
+  CAPI --> Core --> DB
+  Core -- 公開イベント --> Hub -- SSE / ロングポーリングを起こす --> CAPI
+  Core -- アウトボックス + HMAC 署名 --> WH
+  Prom --> CAPI
+```
+
+複数レプリカ構成では、すべてのレプリカが同じバイナリ、同じデータベース、同じマスターキーで動きます。
+
+```mermaid
+flowchart LR
+  C[アプリの SDK] --> LB[ロードバランサー<br/>Nginx / Ingress]
+  LB --> N1[dbollo レプリカ 1]
+  LB --> N2[dbollo レプリカ 2]
+  LB --> N3[dbollo レプリカ 3]
+  N1 & N2 & N3 --> DB[(MySQL / PostgreSQL)]
+```
+
+公開を処理したレプリカがイベント行を書き込み、他のレプリカは 100 ms ごとに新しいイベントを読んで自分の購読者を起こします。予約公開とクリーンアップは、データベースのリースで選ばれたリーダーが実行します。詳しくは[設計ドキュメント · 高可用性](docs/DESIGN.md#11-高可用)（中国語）を参照してください。
+
+## クイックスタート
+
+Go 1.26+ と Node.js 20+ が必要です。
+
+```bash
+git clone https://github.com/Chenfyuan/dbollo.git
+cd dbollo
+make build              # コンソールをビルドしてから bin/dbollo をコンパイル
+./bin/dbollo -demo      # デモデータ付きで起動
+```
+
+<http://localhost:8080> を開き、`admin` / `admin123` でログインします。
+
+`-demo` は空のデータベースに 3 つのサンプルアプリ（注文サービス、決済ゲートウェイ、商品検索）を投入します。公開履歴、進行中のグレーリリース、承認待ちの申請、公開ネームスペース `common.redis`、リリースウィンドウ、凍結、予約公開が含まれます。デモユーザー `lihua` と `wangfang` のパスワードはどちらも `demo1234` です。
+
+別のターミナルで購読し、コンソールで値を変えて公開すると、プッシュが届く様子を確認できます。
+
+```bash
+curl -N "http://localhost:8080/v1/watch?app=order-service&env=PRO&ns=application:0"
+```
+
+## インストール
+
+### リリースアーカイブ
+
+```bash
+make dist        # linux/amd64、linux/arm64、darwin/amd64、darwin/arm64、windows/amd64 を dist/ にクロスコンパイル
+```
+
+展開して `./dbollo` を実行します。GitHub Releases はまだ公開していないため、`make dist` で自分でビルドしてください。
+
+### Docker
+
+マルチステージの [Dockerfile](Dockerfile) を同梱しています（公開イメージはまだありません）。
+
+```bash
+docker build -t dbollo .
+docker run -d --name dbollo -p 8080:8080 -v dbollo-data:/data \
+  -e DBOLLO_ADMIN_PASSWORD='強いパスワードに変更してください' dbollo
+```
+
+### Docker Compose で 3 レプリカ
+
+[deploy/compose](deploy/compose/docker-compose.yml) は PostgreSQL + 3 レプリカ + Nginx の構成です。
+
+```bash
+cd deploy/compose
+export DBOLLO_MASTER_KEY=$(openssl rand -hex 32)   # 必ず保管すること。機密設定はこのキーで暗号化される
+docker compose up -d --build
+# http://localhost:8080 を開き、admin / admin123 でログインしたらすぐにパスワードを変更
+```
+
+MySQL 8.0.13+ を使う場合は `db` サービスを差し替え、`DBOLLO_DB` を `mysql://dbollo:dbollo@db:3306/dbollo` にします。
+
+### Kubernetes
+
+[deploy/kubernetes/dbollo.yaml](deploy/kubernetes/dbollo.yaml) には 3 レプリカの Deployment、Service、PodDisruptionBudget、Ingress（SSE 用にプロキシのバッファリングを無効化）が含まれます。データベースは既存の MySQL か PostgreSQL を使います。
+
+```bash
+kubectl create namespace dbollo
+kubectl -n dbollo create secret generic dbollo \
+  --from-literal=master-key=$(openssl rand -hex 32) \
+  --from-literal=db='postgres://dbollo:PASSWORD@postgres.example:5432/dbollo?sslmode=require'
+# リポジトリの Dockerfile でイメージをビルドしてレジストリへ push し、マニフェストの image を書き換える
+kubectl -n dbollo apply -f deploy/kubernetes/dbollo.yaml
+```
+
+> このマニフェストはまだ実際の Kubernetes クラスターで動かしていません。使う前にお使いのクラスターに合わせて確認してください。
+
+### 手動で複数レプリカを構成
+
+すべてのレプリカに同じ `DBOLLO_DB` と `DBOLLO_MASTER_KEY` を設定し、ロードバランサーの後ろに置きます。
+
+```bash
+export DBOLLO_DB='postgres://dbollo:PASSWORD@db.internal:5432/dbollo'   # または mysql://dbollo:PASSWORD@db.internal:3306/dbollo
+export DBOLLO_MASTER_KEY=$(openssl rand -hex 32)                         # 全レプリカで同一にすること
+./bin/dbollo -node-id dbollo-1                                            # マシンごとに 1 つ起動
+```
+
+管理者は `GET /api/cluster` で各レプリカの状態と現在のリーダーを確認できます。
+
+### 本番導入チェックリスト
+
+- [ ] `DBOLLO_ADMIN_PASSWORD` を設定する。または初回ログイン直後に「アカウント設定」でパスワードを変更する
+- [ ] マスターキー（`master.key` ファイルまたは `DBOLLO_MASTER_KEY`）をバックアップする。失うと暗号化された機密設定は復号できない
+- [ ] リバースプロキシで `/v1/watch` のバッファリングを無効にし（Nginx：`proxy_buffering off;`）、読み取りタイムアウトをサーバーの 20 秒ハートビートより長くする
+- [ ] PRO などの保護環境で公開承認を有効にし、必要に応じてリリースウィンドウを設定する
+- [ ] Prometheus で `/metrics` を収集し、ロードバランサーのヘルスチェックに `/healthz` を使う
+- [ ] 高可用性が必要なら MySQL / PostgreSQL を使い、データベース自体もレプリケーションやマネージドサービスで冗長化する
+
+### コンソールの開発
+
+```bash
+./bin/dbollo -demo                 # バックエンドは :8080
+cd web && npm ci && npm run dev    # Vite 開発サーバー。/api と /v1 をプロキシ
+```
+
+## スクリーンショット
+
+| 設定の編集（下書き、差分、機密値のマスク） | 公開履歴（任意バージョンへのロールバック） |
+| --- | --- |
+| ![設定](docs/screenshots/03-namespace-items.png) | ![履歴](docs/screenshots/04-history.png) |
+
+| グレーリリース（割合 + ラベル） | オンラインのインスタンス |
+| --- | --- |
+| ![グレー](docs/screenshots/05-gray.png) | ![インスタンス](docs/screenshots/06-instances.png) |
+
+| 環境の比較と同期 | 公開承認 |
+| --- | --- |
+| ![比較](docs/screenshots/09-compare.png) | ![承認](docs/screenshots/08-requests.png) |
+
+その他は [docs/screenshots](docs/screenshots) にあります。スクリーンショットは v1.0.0 のもので、その後追加された公開ネームスペース、リリース管理、アカウント設定、Webhook 配信記録の画面は含まれていません。
+
+## 基本概念
+
+```
+アプリ (App)
+ └─ 環境 (Env)：DEV / FAT / UAT / PRO。追加可能、保護環境に設定可能
+     └─ クラスター (Cluster)：default、shanghai など。未公開なら default にフォールバック
+         └─ ネームスペース (Namespace)：application、risk-rules など
+             ├─ 下書き：いつでも編集でき、本番には影響しない
+             ├─ リリース：公開ごとに不変のバージョンを作成
+             ├─ グレー：本番バージョンと並存し、ルールに合う一部のインスタンスに適用
+             └─ 公開 / 関連付け：他のアプリが公開ネームスペースを関連付け、上書き分だけを持つ
+```
+
+典型的な変更の流れは **下書きを編集 → 差分を確認 → 公開（グレーや予約は任意）→ 観察 → 全体展開またはロールバック** です。承認が必要なネームスペースでは、公開が「申請 → 別のオーナーが承認」に変わります。リリースウィンドウや凍結が設定された環境では、ウィンドウ外や凍結中の公開（ロールバックやグレーの全体展開を含む）はブロックされますが、オーナーは理由を記入して緊急公開できます。
+
+### 公開ネームスペース
+
+アプリ A がネームスペースを公開に設定し（名前は全体で一意なので、`common.redis` のように接頭辞を付けることを推奨）、アプリ B がコンソールでそれを関連付けると：
+
+- B のクライアントはいつも通り `common.redis` を購読し、**公開設定に B の上書きをマージした結果**を受け取ります。SDK の変更は不要です。
+- マージのルール：properties はキー単位で上書き。JSON / YAML はオブジェクトを再帰的にマージし、配列とスカラーは丸ごと置き換え。text は上書きがあれば全文を置き換え。
+- A が `common.redis` を公開すると、関連付けたすべてのアプリのクライアントにプッシュされます。B が自分の上書きを公開しても影響は B だけです。
+- グレーリリースも有効です。A が公開設定をグレー公開すると、B のインスタンスは A のグレールールで判定されます。
+- 公開ネームスペースの JSON Schema はマージ後の結果も検証するため、B が規則に反する上書きを公開することはできません。
+- 関連付けが残っている公開ネームスペースは、削除することも通常のネームスペースに戻すこともできません。
+
+### リリース管理
+
+| 機能 | 説明 |
+| --- | --- |
+| 予約公開 | 10 秒後から 90 日以内の時刻を指定。公開されるのは予約時に確定した変更で、その後の下書き編集は影響しません。予定時刻より前に誰かが公開した場合、他人の変更を上書きしないよう予約は自動的に無効になります。承認が必要なネームスペースでは、承認後に申請した時刻で公開されます |
+| リリースウィンドウ | オーナーが環境ごとに、公開できる曜日と時間帯を設定。日をまたぐ設定（金曜 22:00〜土曜 02:00 など）とタイムゾーンに対応（デフォルトは `Asia/Shanghai`、`DBOLLO_TZ` で変更可能） |
+| 変更凍結 | オーナーは自分のアプリを凍結でき（環境の限定も可）、管理者は全体凍結を設定できます。凍結中は予約公開も実行されません |
+| 緊急公開 | ウィンドウ外やアプリの凍結中でも、オーナーは理由を記入すれば公開できます。全体凍結中に緊急公開できるのは管理者だけです。理由は公開メモと監査ログに残ります |
+| グレー中の全体公開 | グレー進行中に全体公開やロールバックをするとき、「グレーを終了」（全インスタンスに新しい内容）か「グレーを維持」（グレー対象はグレー版のまま）を選びます |
+
+コンソール左側の「リリース管理」ページにすべての凍結と予約公開がまとまっています。リリースウィンドウは「アプリ設定 → リリース管理」で設定します。
+
+## クライアント SDK
+
+| SDK | 実行環境 | インストール | 特長 | ドキュメント |
+| --- | --- | --- | --- | --- |
+| Go | Go 1.26+ | `go get` | 変更コールバック、ローカルキャッシュ、再接続待ちの上限設定 | 下記 |
+| Java | Java 17+ | ソースから `mvn install`（Maven Central には未公開） | 依存なし。SSE が通らなければロングポーリングへ自動切り替え | [sdk/java](sdk/java/README.md) |
+| Spring Boot | Spring Boot 3 / 4 | Java と同じ | `@Value` と `@ConfigurationProperties` のホットリロード | [sdk/java](sdk/java/README.md#spring-boot) |
+| Python | Python 3.10+ | `pip install ./sdk/python`（PyPI には未公開） | 同期 + asyncio、YAML / JSON の展開 | [sdk/python](sdk/python/README.md) |
+| Node.js | Node.js 20+ | `npm pack` で作ったパッケージをインストール（npm には未公開） | TypeScript、ESM + CommonJS、`for await` | [sdk/node](sdk/node/README.md) |
+
+すべての SDK が SSE プッシュ、変更コールバック、グレーラベル、アクセストークン、ローカルキャッシュによるフォールバックに対応しています。各 SDK の README は中国語です。
+
+### Go
+
+```bash
+go get github.com/Chenfyuan/dbollo/server/sdk/dbollo
+# リポジトリは非公開のため、先に GOPRIVATE=github.com/Chenfyuan/* を設定し、git の認証情報を用意すること
+```
+
+```go
+client, err := dbollo.New(dbollo.Options{
+    Server:     "http://dbollo.internal:8080",
+    App:        "order-service",
+    Env:        "PRO",
+    Namespaces: []string{"application", "risk-rules"},
+    Token:      os.Getenv("DBOLLO_TOKEN"), // 機密設定を読むとき、またはアプリがクライアント認証を必須にしているとき
+    Labels:     []string{"canary"},         // 任意。ラベルによるグレーリリースに参加
+    CacheDir:   "/var/cache/dbollo",        // サーバーに届かないときに使うローカルキャッシュ
+    MaxBackoff: 30 * time.Second,           // 再接続待ちの上限（デフォルト 30 秒）。接続できたらリセット
+})
+if err != nil {
+    log.Fatal(err)
+}
+defer client.Close()
+
+port := client.Get("application", "server.port")
+rules := client.Content("risk-rules") // json / yaml / text ネームスペースは原文を取得
+
+client.OnChange(func(e dbollo.ChangeEvent) {
+    log.Printf("ネームスペース %s が v%d に更新: %v", e.Namespace, e.Version, e.Changes)
+})
+```
+
+### Java
+
+純粋な Java クライアントでサードパーティ依存はありません。`sdk/java` で `mvn install` を実行するか、社内リポジトリにデプロイしてください。
+
+```java
+DbolloClient client = DbolloClient.start(DbolloOptions.builder()
+        .server("http://dbollo.internal:8080")
+        .app("order-service")
+        .env("PRO")
+        .namespaces("application", "risk-rules")
+        .token(System.getenv("DBOLLO_TOKEN"))
+        .cacheDir(Path.of("/var/cache/dbollo"))
+        .build());
+
+int poolSize = client.getInt("application", "pool.size", 10);
+String rules = client.getContent("risk-rules");
+client.addChangeListener(e -> log.info("{} が v{} に更新: {}", e.namespace(), e.version(), e.changedKeys()));
+```
+
+### Spring Boot
+
+`dbollo-spring-boot-starter` を追加し、数行設定するだけです。
+
+```yaml
+spring.application.name: order-service
+dbollo:
+  server: http://dbollo.internal:8080
+  env: PRO
+  namespaces: application, risk-rules   # YAML / JSON ネームスペースは risk.limits.qps のようなキーに展開される
+  token: ${DBOLLO_TOKEN:}
+```
+
+`@Value("${payment.timeout}")` のフィールドと setter、JavaBean 形式の `@ConfigurationProperties` は公開後に自動で更新され、業務側で受け取れる `DbolloConfigChangedEvent` が発行されます。コンストラクタで注入された値は起動時に一度だけ設定され、ホットリロードされません。
+
+### Python
+
+サードパーティ依存なし（PyYAML は任意）で、同期クライアントと asyncio クライアントの両方があります。
+
+```python
+from dbollo import DbolloClient
+
+client = DbolloClient.start(
+    server="http://dbollo.internal:8080",
+    app="order-service",
+    env="PRO",
+    namespaces=["application", "risk-rules"],
+    token=os.environ.get("DBOLLO_TOKEN"),
+    cache_dir="/var/cache/dbollo",
+)
+
+pool_size = client.get_int("application", "pool.size", 10)
+limits = client.flatten("risk-rules")       # YAML / JSON を {"limits.qps": "100"} に展開
+
+@client.on_change("application")
+def on_change(e):
+    log.info("%s が v%d に更新: %s", e.namespace, e.version, e.changed_keys)
+```
+
+### Node.js
+
+TypeScript で書かれ、ランタイム依存なし（組み込みの `fetch` を使用）。ESM と CommonJS の両方を提供します。
+
+```ts
+import { DbolloClient } from 'dbollo';
+
+const client = await DbolloClient.start({
+  server: 'http://dbollo.internal:8080',
+  app: 'order-service',
+  env: 'PRO',
+  namespaces: ['application', 'risk-rules'],
+  token: process.env.DBOLLO_TOKEN,
+  cacheDir: '/var/cache/dbollo',
+});
+
+const poolSize = client.getInt('application', 'pool.size', 10);
+client.onChange((e) => console.log(`${e.namespace} が v${e.version} に更新`, e.changedKeys));
+for await (const e of client.changes('risk-rules')) reloadRules(client.getDocument('risk-rules'));
+```
+
+### HTTP（任意の言語）
+
+```bash
+# 設定を JSON で取得。If-None-Match に対応
+curl -s http://localhost:8080/v1/configs/order-service/PRO/default/application
+
+# 原文を取得：properties / json / yaml / text
+curl -s http://localhost:8080/v1/configs/order-service/PRO/default/application/raw
+
+# SSE で購読（推奨）。ns は「名前:既知のリリース ID」、複数はカンマ区切り
+curl -N "http://localhost:8080/v1/watch?app=order-service&env=PRO&ns=application:0"
+
+# ロングポーリングで購読
+curl -s "http://localhost:8080/v1/notifications?app=order-service&env=PRO&ns=application:0&timeout=60"
+```
+
+クライアントはクエリパラメーター `instance`（インスタンス ID）、`ip`、`labels` でグレーリリースに参加します。トークンは `Authorization: Bearer dbk_...` または `?token=` で渡します。
+
+公開ネームスペースを関連付けている場合、返される `configurations` はすでにマージ済みです。`releaseId` は公開側と自アプリ側のバージョンから計算した複合 ID で、どちらかが公開すると変わります。さらに各層のバージョンを示す `layers` フィールドが付きます。`releaseId` の変化だけを見ているクライアントは変更不要です。
+
+### Open API（CI / スクリプト）
+
+「アプリ設定 → アクセストークン」で「Open API 読み書きと公開」の権限を持つトークンを作成します。
+
+```bash
+TOKEN=dbk_xxx
+BASE=http://localhost:8080/api/apps/order-service/envs/FAT/clusters/default/namespaces/application
+
+curl -X PUT  -H "Authorization: Bearer $TOKEN" -d '{"value":"200"}' $BASE/items/pool.size
+curl -X POST -H "Authorization: Bearer $TOKEN" -d '{"title":"CI による公開"}' $BASE/publish
+```
+
+API の一覧は[設計ドキュメント · API 一覧](docs/DESIGN.md#9-接口一览)（中国語）を参照してください。
+
+### Webhook
+
+公開、グレーリリース、ロールバックの後、Dbollo は設定された URL に JSON を POST します。予約公開が実行されなかった場合（凍結やウィンドウで止められた、内容が古くなった）は `release.schedule-failed` / `release.schedule-stale` を送ります。
+
+| ヘッダー | 説明 |
+| --- | --- |
+| `X-Dbollo-Event` | イベント名。ボディの `event` と同じ（例：`release.publish`） |
+| `X-Dbollo-Delivery` | この通知の一意な ID。リトライでも変わらないので、受信側の重複排除に使う |
+| `X-Dbollo-Signature` | シークレット設定時の `sha256=<hex>`。`HMAC-SHA256(secret, body)` で計算 |
+
+通知は変更と同じデータベーストランザクションで `webhook_deliveries` テーブルに書き込まれ、コミット後にいずれかのレプリカが配信します。変更を行ったレプリカが配信前にクラッシュしても、60 秒のリースが切れれば別のレプリカが引き継ぐので失われません。受信側が 2xx 以外を返すかタイムアウトすると、1 秒、5 秒、30 秒、2 分、10 分、30 分の間隔でリトライし、計 7 回（約 43 分）で失敗とします。配信は**少なくとも 1 回**なので `X-Dbollo-Delivery` で重複を排除してください。通知の到着順は保証されないため、ボディの `releaseId` を基準にしてください。
+
+「アプリ設定 → Webhook」の下にある配信記録（アプリのオーナーが閲覧可能）には、各配信の状態、試行回数、失敗理由、次回リトライ時刻が表示され、状態・URL・イベントで絞り込めます。行を開くと送信した内容全体を確認できます。失敗またはキャンセルされた配信は手動でリトライでき、同じ `X-Dbollo-Delivery` が使われます。完了した記録は 7 日間保持されます。API：`GET /api/apps/{app}/webhook-deliveries`、`POST /api/apps/{app}/webhook-deliveries/{id}/retry`。
+
+## 設定パラメーター
+
+| コマンドライン引数 | 環境変数 | デフォルト | 説明 |
+| --- | --- | --- | --- |
+| `-addr` | `DBOLLO_ADDR` | `:8080` | 待ち受けアドレス |
+| `-data` | `DBOLLO_DATA` | `./data` | `dbollo.db` と `master.key` を置くデータディレクトリ（SQLite 使用時） |
+| `-db` | `DBOLLO_DB` | 空（SQLite） | データベースの URL。空ならデータディレクトリの SQLite。`mysql://ユーザー:パスワード@ホスト:3306/DB名` または `postgres://ユーザー:パスワード@ホスト:5432/DB名` で複数レプリカモード |
+| `-master-key-file` | `DBOLLO_MASTER_KEY_FILE` | | マスターキー（16 進 64 文字）をファイルから読む。Kubernetes Secret のマウント向け |
+| `-node-id` | `DBOLLO_NODE_ID` | ホスト名 + ランダムな接尾辞 | `/api/cluster` と `/healthz` に表示されるレプリカ名 |
+| `-advertise` | `DBOLLO_ADVERTISE` | | このレプリカの外部アドレス（表示専用） |
+| `-demo` | | `false` | 空のデータベースにデモデータを投入 |
+| `-version` | | | バージョンを表示 |
+| | `DBOLLO_ADMIN_PASSWORD` | `admin123` | 初回起動時に作成される admin のパスワード |
+| | `DBOLLO_MASTER_KEY` | 自動生成 | 機密設定のマスターキー（16 進 64 文字）。設定すると `master.key` は読まない。MySQL / PostgreSQL では必須（または `-master-key-file`）。全レプリカで同一にする必要があり、異なるレプリカは起動を拒否する |
+| | `DBOLLO_EVENT_POLL` | `100ms` | 複数レプリカモードで他レプリカの変更イベントを読む間隔。レプリカ間プッシュ遅延の上限を決める |
+| | `DBOLLO_WEBHOOK_POLL` | `1s` | 他レプリカが残した、またはリトライ待ちの Webhook を確認する間隔。自レプリカの通知はコミット直後に送信 |
+| | `DBOLLO_TZ` | `Asia/Shanghai` | 新しいリリースウィンドウのデフォルトのタイムゾーン（ウィンドウごとに設定も可能） |
+
+> ⚠️ 本番環境では必ず `DBOLLO_ADMIN_PASSWORD` を設定し、`master.key` をバックアップしてください（または `DBOLLO_MASTER_KEY` を使用）。マスターキーを失うと、暗号化された機密設定は復号できません。
+
+## 運用
+
+- **ヘルスチェック**：`GET /healthz`。レプリカ名を `node` で返します。
+- **メトリクス**：`GET /metrics`（Prometheus 形式）。リクエスト数、設定取得数、304 の回数、公開回数、プッシュイベント数、現在の購読接続数、Webhook の成功 / 失敗 / 配信待ち数。複数レプリカ時は `dbollo_leader` と `dbollo_cluster_events_received_total` も出ます。
+- **クラスターの状態**：`GET /api/cluster`（管理者）で、レプリカ一覧、生存状態、現在のリーダー、購読接続数を確認できます。
+- **バックアップ**：SQLite はサーバーを止めてデータディレクトリをコピーするか、稼働中に `sqlite3 dbollo.db ".backup backup.db"` を実行します。MySQL / PostgreSQL はそれぞれのツールでバックアップし、マスターキーも保管してください。
+- **ローリングアップグレード**：複数レプリカモードではレプリカを 1 つずつ再起動します。マイグレーションは起動時にデータベースのロックを取って実行されるので、同時に起動しても 1 回だけです。
+- **グレースフルシャットダウン**：`SIGINT` / `SIGTERM` を受けるとプッシュ接続をすべて閉じ、クライアントは自動で再接続します。
+- **リバースプロキシ**：SSE にはバッファリングの無効化が必要です。Nginx なら `/v1/watch` に `proxy_buffering off;` と十分長い `proxy_read_timeout` を設定します。
+
+## パフォーマンス
+
+4 コアのクラウド VM 1 台で、サーバー、データベース、負荷生成ツールを同居させて計測しました（`make load`、`make load-cluster`）。2,000 の SSE 購読接続に対して 1 回公開し、全購読者にプッシュが届くまでの時間（公開 API 自体の時間を含む）を計測。取得は並行数 32 です。
+
+| 構成 | プッシュ p50 | プッシュ p99 | 設定取得 | 304 応答 |
+| --- | --- | --- | --- | --- |
+| SQLite シングルノード | 16.8 ms | 22.3 ms | 約 50,000 回/秒 | 約 61,000 回/秒 |
+| PostgreSQL 17、1 レプリカ | 40.4 ms | 46.3 ms | 約 46,000 回/秒 | 約 59,000 回/秒 |
+| PostgreSQL 17、3 レプリカ | 45.5 ms | 86.6 ms | 約 54,000 回/秒 | 約 64,000 回/秒 |
+| MySQL 8.4、1 レプリカ | 31.6 ms | 37.2 ms | 約 50,000 回/秒 | 約 60,000 回/秒 |
+| MySQL 8.4、3 レプリカ | 54.4 ms | 117.5 ms | 約 53,000 回/秒 | 約 60,000 回/秒 |
+
+- 3 レプリカでは購読者が均等に分散します。公開は 1 つのレプリカで処理され、残り 2 つは次のイベントポーリング（デフォルト 100 ms ごと）で変更を受け取ります。レプリカ間で購読者が起こされるまでの実測は約 30 ms です。
+- 3 つのレプリカとデータベースが同じ 4 コアのマシン、同じプロセスで動いたため、取得のスループットはレプリカ数に比例して増えていません。実際の配置では取得は各レプリカのメモリキャッシュから返るので、スループットはおおむねレプリカ数に比例して伸びるはずです。
+- 購読者 1 人へのプッシュ遅延は約 1 ms です。
+- フェイルオーバー（3 プロセス + ロードバランサーの自動テスト）：Go SDK の接続先レプリカを強制終了すると、SDK は約 1 秒で別のレプリカに再接続して次の公開を受け取りました。リーダーを強制終了すると、10 秒のリース内に別のレプリカが引き継ぎました。
+
+参考として、Apollo はデフォルトで 1 秒ごとにデータベースをスキャンして新しい公開を検出します。上記の数値は桁感を示すもので、実際の結果はハードウェアとネットワークに左右されます。2,000 接続を超える規模はまだ試していません。
+
+## Dbollo と Apollo の比較
+
+| 項目 | Apollo | Dbollo |
+| --- | --- | --- |
+| コンポーネント | Config Service、Admin Service、Meta Server、Eureka、Portal | 実行ファイル 1 つ |
+| 外部依存 | MySQL（環境ごとの ConfigDB + PortalDB）、JVM | なし（内蔵 SQLite）。高可用性には MySQL / PostgreSQL |
+| 複数環境 | 環境ごとにサービスとデータベースを用意 | 1 インスタンスで全環境 |
+| プッシュ | データベースの定期スキャン（デフォルト 1 秒）+ ロングポーリング | プロセス内イベント + SSE でミリ秒単位。ロングポーリングにも対応 |
+| 高可用性 | Config / Admin / Portal の複数レプリカ + Eureka。最低 3 種類のサービス | 同じバイナリの複数レプリカ + MySQL / PostgreSQL。レジストリ不要 |
+| グレールール | IP、ラベル、AppId の完全一致 | 割合（安定バケット）+ IP / CIDR + ラベル |
+| 公開時の検証 | 形式がパースできるか | 形式 + JSON Schema（型、範囲、必須） |
+| 機密設定 | 平文で保存・表示 | 暗号化保存、マスク表示、閲覧の監査、トークン認証 |
+| ロールバック | UI で 1 つ前のバージョンへ | 任意のバージョンへ。下書きも同時に復元可能 |
+| 承認 | 公開レビュー | 申請 + 自己承認の禁止 + 内容変更で自動失効 |
+| リリース管理 | 予約公開、リリースウィンドウ、変更凍結はなし | 予約公開、リリースウィンドウ、アプリ / 全体の凍結、記録が残る緊急公開 |
+| 公開ネームスペース | 関連付けと継承、properties はキー単位で上書き | 関連付けと上書き、JSON / YAML の深いマージ、マージ結果を公開側 Schema で検証 |
+| 環境の比較 / 同期 | 標準機能なし | キー単位の比較、選択的な同期 |
+| Webhook | あり | HMAC 署名、トランザクショナルアウトボックス、自動リトライ、配信記録と手動リトライ |
+| メトリクス | Spring Boot Actuator | 設定業務向けの Prometheus メトリクス |
+| コンソール | AngularJS 1.x | React 18 + TypeScript |
+| クライアントのエコシステム | 公式の Java（Spring 含む）と .NET、多数のコミュニティ SDK。成熟している | Go、Java（Spring Boot 含む）、Python、Node.js。その他の言語は HTTP |
+| 成熟度 | 長年の大規模な本番実績、大きなコミュニティ | 新しいプロジェクト。2026 年 12 月に 1.0 をリリース |
+
+## Apollo からの移行
+
+Dbollo にはまだ自動インポートツールが**ありません**。また、クライアント API が異なるため Apollo のクライアントは Dbollo に直接接続できません。概念はほぼ 1 対 1 で対応します。
+
+| Apollo | Dbollo |
+| --- | --- |
+| AppId | アプリ ID（英小文字、数字、`_ . -`、2〜64 文字） |
+| 環境（環境ごとにデプロイ） | 1 インスタンス内の環境 |
+| クラスター、ネームスペース | クラスター、ネームスペース（`default` へのフォールバックあり） |
+| 公開 Namespace と関連付け | 公開ネームスペースと関連付けによる上書き |
+| グレールール | グレーリリース（割合も指定可能） |
+| 公開レビュー | 公開承認 |
+| Portal / Open API トークン | コンソール / 「Open API 読み書きと公開」トークン |
+| Java クライアント、`@Value` のホットリロード | Java SDK、Spring Boot Starter |
+| `@ApolloConfigChangeListener` | `addChangeListener` / `DbolloConfigChangedEvent` |
+
+1. Dbollo でアプリ、環境、クラスター、ネームスペースを作成します。
+2. Apollo の Open API で設定をエクスポートし、Dbollo の Open API（`PUT .../items/{key}` または `PUT .../text`）で下書きに書き込んで公開します。
+3. 各アプリのクライアント依存を Dbollo SDK に切り替え、テスト環境でグレーリリースを使って確認してから、環境ごとに移行します。
+
+## テスト
+
+```bash
+make test           # go vet + レースディテクター付きの全 Go テスト + コンソールの型チェックと単体テスト
+make test-postgres  # PostgreSQL で全 Go テスト。クラスターとフェイルオーバーを含む（DB_POSTGRES で接続先を指定）
+make test-mysql     # MySQL で全 Go テスト（DB_MYSQL で接続先を指定）
+make test-java      # Java SDK の単体テスト + 実サーバーとの結合テスト（JDK 17+、Maven）
+make test-python    # Python SDK のテスト（Python 3.10+。先に pip install -e "sdk/python[test]"）
+make test-node      # Node.js SDK のテスト（Node.js 20+）
+make load           # ローカルの負荷テスト
+make load-cluster   # 3 レプリカの負荷テスト。DBOLLO_TEST_DB を設定
+```
+
+`main` への push ごとに GitHub Actions が 9 つのジョブを実行します。サーバーとコンソール、MySQL 8.4 と PostgreSQL 17 それぞれでの全 Go テスト（クラスターと 3 プロセスのフェイルオーバーを含む）、Java SDK（Java 17 + Spring Boot 3.5、Java 21 + Spring Boot 4.2）、Python SDK（3.10、3.13）、Node.js SDK（20、22）です。SDK の結合テストは、リポジトリのコードからビルドした実際のサーバーに接続します。
+
+| 領域 | 対象 |
+| --- | --- |
+| core | 公開と取得、Schema による阻止、機密値の暗号化 / マスク / 認証、任意バージョンへのロールバック、割合グレーの分布、承認フロー、権限とトークン、クラスターのフォールバック、比較と同期、検索、公開ネームスペースのマージとプッシュ、リリースウィンドウ、凍結、予約公開、グレー中の全体公開、マイグレーション、Webhook アウトボックスとクラッシュ時の引き継ぎ |
+| httpapi | コンソールの一連の操作、SSE とロングポーリングのプッシュ、Webhook 署名と配信 ID、凍結時の 409 と緊急公開、予約公開の実行、パスワード変更 |
+| クラスター | レプリカ間プッシュ、インスタンス一覧の共有、唯一のリーダーと引き継ぎ、予約公開が 1 回だけ実行されること、同時起動と同時公開、異なるマスターキーの拒否、3 プロセスのフェイルオーバー |
+| formats | properties の往復変換、各形式の検証、差分、JSON / YAML / text のマージ |
+| SDK | Go、Java（26 件）、Python（27 件）、Node.js（29 件）：グレープッシュ、機密設定とトークン、ロングポーリング、認証、サーバー停止中のキャッシュ起動と再接続、プッシュ遅延 |
+| web | パスのエスケープ、グレールールとリリースウィンドウの表示文言、時刻の書式、エラーオブジェクト |
+
+## ディレクトリ構成
+
+```
+dbollo/
+├── server/                    # Go サーバー（モジュール github.com/Chenfyuan/dbollo/server）
+│   ├── cmd/dbollo/            # エントリーポイント
+│   ├── internal/core/         # ドメイン：公開、グレー、承認、公開ネームスペース、リリース管理、権限、監査、Webhook
+│   ├── internal/formats/      # 各形式のパース、JSON Schema 検証、差分、マージ
+│   ├── internal/push/         # プロセス内プッシュハブ（レプリカ間は core のイベントテーブルで中継）
+│   ├── internal/secure/       # 暗号化、セッション、トークン
+│   ├── internal/httpapi/      # HTTP API とメトリクス
+│   ├── internal/webui/        # 内蔵するコンソールのビルド成果物
+│   └── sdk/dbollo/            # Go SDK
+├── sdk/java/                  # Java SDK と Spring Boot Starter（Maven）
+├── sdk/python/                # Python SDK（同期 + asyncio）
+├── sdk/node/                  # Node.js SDK（TypeScript、ESM + CommonJS）
+├── web/                       # React + TypeScript コンソール
+├── deploy/                    # docker-compose と Kubernetes の複数レプリカ構成例
+├── docs/                      # 設計ドキュメントとスクリーンショット
+├── scripts/dist.sh            # 複数プラットフォーム向けアーカイブのビルド
+├── Dockerfile
+└── Makefile
+```
+
+## よくある質問
+
+<details>
+<summary><b>Apollo のクライアントで Dbollo に接続できますか？</b></summary>
+
+できません。Dbollo のロングポーリングは Apollo の考え方を踏襲していますが、パスとパラメーターが異なります。Dbollo の SDK を使うか、HTTP API を直接呼んでください。[Apollo からの移行](#apollo-からの移行)も参照してください。
+</details>
+
+<details>
+<summary><b>SQLite のシングルノードを本番で使えますか？</b></summary>
+
+設定サーバーがしばらく止まっても許容できる環境なら使えます。SQLite モードには高可用性がなく、サーバー停止中は公開できませんが、動作中のアプリには影響せず、新しく起動するアプリは SDK のローカルキャッシュから起動します。高可用性が必要なら `DBOLLO_DB` に MySQL か PostgreSQL を指定し、複数レプリカで動かしてください。
+</details>
+
+<details>
+<summary><b>Dbollo が落ちたら業務アプリはどうなりますか？</b></summary>
+
+動作中のアプリはメモリ上の設定を使い続け、新しく起動するアプリはローカルキャッシュ（`CacheDir` / `cache_dir`）から前回の設定を読みます。SDK は自動で再接続し、復旧後に停止中の変更を取り込みます。Spring Boot Starter はサーバーとキャッシュのどちらからも設定を得られない場合、デフォルトで起動を止めます。`fail-fast: false` で無効にできます。
+</details>
+
+<details>
+<summary><b>マスターキーをなくしたらどうなりますか？</b></summary>
+
+暗号化された機密設定は復号できなくなり、入力し直すしかありません。`master.key` または `DBOLLO_MASTER_KEY` は、データベースのバックアップとは別の場所で安全に保管してください。
+</details>
+
+<details>
+<summary><b>なぜ WebSocket や gRPC ではなく SSE なのですか？</b></summary>
+
+SSE は普通の HTTP レスポンスなので、多くのプロキシやゲートウェイを通過でき、curl でデバッグでき、再接続の仕組みも備えています。注意点はリバースプロキシのバッファリングを無効にすることだけです。SSE が通らない環境では、Java、Python、Node.js の SDK はロングポーリングに自動で切り替わります。Go SDK は SSE のみを使い、切断時は自動で再接続します。
+</details>
+
+<details>
+<summary><b>1 インスタンスでどれくらいのクライアントを扱えますか？</b></summary>
+
+4 コアのマシンで同時購読 2,000 接続を計測し、プッシュの p99 は約 22 ms でした。それ以上の規模はまだ試していません。取得はメモリキャッシュから返すため、1 ノードで毎秒約 5 万回です。接続がさらに多い場合は複数レプリカで分散できます。
+</details>
+
+<details>
+<summary><b>複数レプリカで書き込みは競合しませんか？</b></summary>
+
+しません。書き込みトランザクションはデータベース内で直列に実行されるため、バージョン番号が重複することはありません。公開は頻度の低い操作で、テストでは 4 つのレプリカが同時に 40 回の編集と公開を行っても結果は完全で一貫していました。
+</details>
+
+<details>
+<summary><b>シングルサインオンに対応していますか？</b></summary>
+
+まだ対応していません。現在は独自のアカウント管理です。OIDC / LDAP はロードマップにあります。
+</details>
+
+## 現状とロードマップ
+
+Dbollo は新しいプロジェクトです。1.0.0 は 2026-12-18 にリリースし、その後の変更は [CHANGELOG](CHANGELOG.md)（中国語）の「未リリース」にまとめています。現状は次のとおりです。
+
+- サーバー、コンソール、4 つの SDK に自動テストがあり、CI は SQLite、MySQL、PostgreSQL のすべてで成功しています。
+- 3 レプリカの docker-compose 構成例は最後まで動作を確認済みです（PostgreSQL + 3 レプリカ + Nginx で、1 つのレプリカでの公開が別のレプリカの SSE 購読者に届いた）。
+- Kubernetes マニフェストはまだ実際のクラスターで動かしていません。
+- 1.0 以降に追加したコンソール画面（公開ネームスペース、リリース管理、アカウント設定、Webhook 配信記録）は、型チェック、単体テスト、ビルド、API のスモークテストは通っていますが、ブラウザで 1 画面ずつ目視確認はしていません。
+- Java、Python、Node.js の SDK はまだ Maven Central、PyPI、npm に公開しておらず、Docker イメージも公開していません。
+
+既知の制限：
+
+- SQLite モードには高可用性がなく、サーバーの短時間の停止はクライアント側のキャッシュでしのぎます。
+- 複数レプリカモードでは書き込みが直列に実行されます。データベース自体の高可用性は MySQL / PostgreSQL のレプリケーションやマネージドサービスに依存します。
+- 複数レプリカモードでは、他レプリカの変更は最大でイベントポーリング 1 回分（デフォルト 100 ms）遅れてプッシュされます。レプリカが強制終了されると、そこに接続していたクライアントは SDK の再接続（初回は約 1 秒）を待つことになります。
+- Webhook の配信は少なくとも 1 回なので、まれに重複することがあり、通知の到着順も保証されません。
+- 公開ネームスペースを公開したとき、Webhook が発火するのは所有アプリだけで、関連付けたアプリには届きません（クライアントへのプッシュには影響しません）。
+- JSON のマージ結果はキー順に並びます。上書きされた YAML ノードのコメントは保持されません。
+- 予約公開は 1 秒ごとに確認するため、実行時刻の精度は約 1 秒です。サーバー停止中に予定時刻を迎えた公開は起動後に実行されます（ウィンドウと凍結の確認は行われます）。
+- パスワードを変更すると、そのユーザーの他のログインはすべてのレプリカで即座に無効になります。アクセストークンには影響しないので、必要なら個別に失効させてください。
+
+ロードマップ：
+
+- [x] MySQL / PostgreSQL ストレージと複数レプリカ構成
+- [x] 公開ネームスペースと関連付けによる上書き
+- [x] Java SDK と Spring Boot 連携
+- [x] Python、Node.js SDK
+- [x] 予約公開、リリースウィンドウ、変更凍結
+- [x] 信頼性の高い Webhook 配信と配信記録
+- [x] コンソールでのパスワード変更
+- [ ] OIDC / LDAP シングルサインオン
+- [ ] SDK の Maven Central、PyPI、npm への公開と Docker イメージの公開
+- [ ] Apollo から設定をインポートするツール
+
+## コントリビュート
+
+Issue と Pull Request を歓迎します。開発環境、コード規約、手順は [CONTRIBUTING.md](CONTRIBUTING.md)（英語）を参照してください。提出前に `make test` を実行し、Go のコードは `gofmt` で整形してください。
+
+## セキュリティ
+
+セキュリティ上の問題は公開の Issue に書かず、[SECURITY.md](SECURITY.md) の方法で非公開で報告してください。
+
+## ライセンスと謝辞
+
+Dbollo は [Apache License 2.0](LICENSE) で公開しています。
+
+Dbollo のモデルと多くの設計は [Apollo](https://github.com/apolloconfig/apollo) に着想を得ています。Apollo のチームとコミュニティの長年の取り組みに感謝します。
