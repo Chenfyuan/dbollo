@@ -67,7 +67,7 @@ Dbollo（大菠萝）是一个面向微服务的配置中心。它沿用了 [Apo
 | 权限与令牌 | 管理员 + 负责人 / 编辑者 / 只读者；访问令牌分客户端、Open API 只读、Open API 读写三种权限，可限定环境 |
 | 审计与通知 | 所有写操作进审计日志；发布、灰度、回滚触发带 HMAC 签名的 Webhook |
 | 可观测 | `/metrics` 提供 Prometheus 指标，`/healthz` 健康检查；控制台显示在线实例和所用版本 |
-| Go / Java SDK | SSE 实时更新、变更回调、本地文件缓存兜底，服务端不可用时应用照常启动 |
+| Go / Java / Python / Node.js SDK | SSE 实时更新、变更回调、本地文件缓存兜底，服务端不可用时应用照常启动 |
 | Spring Boot 集成 | 作为 `PropertySource` 注入，`@Value` 与 `@ConfigurationProperties` 发布后热更新，支持 Spring Boot 3 / 4 |
 
 ## 与 Apollo 对比
@@ -86,7 +86,7 @@ Dbollo（大菠萝）是一个面向微服务的配置中心。它沿用了 [Apo
 | 环境对比 / 同步 | 无原生功能 | 逐 key 对比，选择性同步 |
 | 指标 | Spring Boot Actuator | 面向配置业务的 Prometheus 指标 |
 | 控制台 | AngularJS 1.x | React 18 + TypeScript |
-| 客户端生态 | Java（含 Spring）、.NET 官方，多语言社区 SDK | Go、Java（含 Spring Boot）SDK；其他语言用 HTTP + SSE / 长轮询 |
+| 客户端生态 | Java（含 Spring）、.NET 官方，多语言社区 SDK | Go、Java（含 Spring Boot）、Python、Node.js SDK；其他语言用 HTTP + SSE / 长轮询 |
 | 高可用 | 多副本 + 注册中心 | 单节点，客户端本地缓存兜底（见[已知限制](#已知限制与路线图)） |
 | 公共命名空间 | 支持关联与继承 | 暂不支持 |
 
@@ -226,6 +226,51 @@ dbollo:
 
 `@Value("${payment.timeout}")` 字段与 setter、JavaBean 风格的 `@ConfigurationProperties` 在发布后自动更新，并发布 `DbolloConfigChangedEvent` 供业务监听。
 
+### Python SDK
+
+零第三方依赖，Python 3.10+，同时提供同步和 asyncio 客户端。暂未发布到 PyPI，先 `pip install ./sdk/python` 或上传到内部私服，详见 [sdk/python/README.md](sdk/python/README.md)。
+
+```python
+from dbollo import DbolloClient
+
+client = DbolloClient.start(
+    server="http://dbollo.internal:8080",
+    app="order-service",
+    env="PRO",
+    namespaces=["application", "risk-rules"],
+    token=os.environ.get("DBOLLO_TOKEN"),
+    cache_dir="/var/cache/dbollo",
+)
+
+pool_size = client.get_int("application", "pool.size", 10)
+limits = client.flatten("risk-rules")       # YAML / JSON 展开成 {"limits.qps": "100"}
+
+@client.on_change("application")
+def on_change(e):
+    log.info("%s 更新到 v%d：%s", e.namespace, e.version, e.changed_keys)
+```
+
+### Node.js SDK
+
+TypeScript 编写，零运行时依赖（使用内置 `fetch`），Node.js 20+，同时提供 ESM 和 CommonJS。暂未发布到 npm，先在 `sdk/node` 下 `npm pack` 再安装生成的包，详见 [sdk/node/README.md](sdk/node/README.md)。
+
+```ts
+import { DbolloClient } from 'dbollo';
+
+const client = await DbolloClient.start({
+  server: 'http://dbollo.internal:8080',
+  app: 'order-service',
+  env: 'PRO',
+  namespaces: ['application', 'risk-rules'],
+  token: process.env.DBOLLO_TOKEN,
+  cacheDir: '/var/cache/dbollo',
+});
+
+const poolSize = client.getInt('application', 'pool.size', 10);
+client.onChange((e) => console.log(`${e.namespace} 更新到 v${e.version}`, e.changedKeys));
+for await (const e of client.changes('risk-rules')) reloadRules(client.getDocument('risk-rules'));
+```
+
 ### HTTP（任意语言）
 
 ```bash
@@ -302,6 +347,8 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -d '{"title":"CI 自动发布"}' 
 make test        # Go vet + 竞态检测下的全部 Go 测试 + 前端类型检查与单元测试
 make load        # 本地压测
 make test-java   # Java SDK 单元测试 + 对真实服务端的集成测试（需要 JDK 17+ 与 Maven）
+make test-python # Python SDK 单元测试 + 集成测试（需要 Python 3.10+，先 pip install -e "sdk/python[test]"）
+make test-node   # Node.js SDK 单元测试 + 集成测试（需要 Node.js 20+）
 ```
 
 测试覆盖：
@@ -315,6 +362,8 @@ make test-java   # Java SDK 单元测试 + 对真实服务端的集成测试（�
 | push | 路由与非阻塞发布 |
 | sdk | 通过标签灰度实时更新并触发回调、YAML 原文、服务端宕机时使用本地缓存启动 |
 | Java SDK | 26 个测试：客户端灰度推送、敏感配置与令牌、长轮询、鉴权、宕机从缓存启动后自动重连；Spring 中 `@Value` / `@ConfigurationProperties` 热更新、YAML/JSON 展开、`fail-fast`；在 Spring Boot 3.5 与 4.2 上各跑一遍，见 [sdk/java](sdk/java/README.md#测试) |
+| Python SDK | 27 个测试：同步与 asyncio 客户端、灰度推送、敏感配置与令牌、长轮询、鉴权、YAML/JSON 展开、宕机从缓存启动后自动重连、推送延迟；在 Python 3.10 与 3.13 上各跑一遍，见 [sdk/python](sdk/python/README.md#测试) |
+| Node.js SDK | 29 个测试：回调与异步迭代器、灰度推送、敏感配置与令牌、长轮询、鉴权、YAML/JSON 展开、宕机从缓存启动后自动重连、推送延迟；在 Node.js 20 与 22 上各跑一遍，见 [sdk/node](sdk/node/README.md#测试) |
 | web | 路径转义、灰度规则描述、时间格式化、错误对象 |
 
 ## 项目结构
@@ -331,6 +380,8 @@ dbollo/
 │   ├── internal/webui/        # 内嵌的前端构建产物
 │   └── sdk/dbollo/            # Go SDK
 ├── sdk/java/                  # Java SDK 与 Spring Boot Starter（Maven）
+├── sdk/python/                # Python SDK（同步 + asyncio）
+├── sdk/node/                  # Node.js SDK（TypeScript，ESM + CommonJS）
 ├── web/                       # React + TypeScript 控制台
 ├── docs/                      # 设计说明与截图
 ├── scripts/dist.sh            # 多平台发行包构建
@@ -345,7 +396,7 @@ dbollo/
 - 没有内置高可用，依靠客户端本地缓存保证服务端短暂不可用时业务不受影响；
 - 在线实例列表保存在内存中，重启后等客户端重连才会显示；
 - 暂不支持 Apollo 的公共命名空间 / 关联命名空间；
-- 官方 SDK 目前有 Go 和 Java（含 Spring Boot），Java SDK 还没有发布到 Maven Central；
+- 官方 SDK 目前有 Go、Java（含 Spring Boot）、Python 和 Node.js，Java、Python、Node.js SDK 还没有发布到 Maven Central / PyPI / npm；
 - 灰度进行中不能做全量发布，需要先全量或撤销灰度；
 - 控制台暂无“修改自己密码”页面（接口 `POST /api/me/password` 已提供）。
 
@@ -354,7 +405,7 @@ dbollo/
 - [ ] 存储层支持 MySQL / PostgreSQL，多副本部署
 - [ ] 公共命名空间与关联覆盖
 - [x] Java SDK 与 Spring Boot 集成
-- [ ] Python、Node.js SDK
+- [x] Python、Node.js SDK
 - [ ] 定时发布、发布窗口与变更冻结
 - [ ] OIDC / LDAP 单点登录
 

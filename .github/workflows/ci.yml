@@ -60,3 +60,55 @@ jobs:
           -Dspring-boot.version=${{ matrix.boot }}
           -Ddbollo.server.binary=$GITHUB_WORKSPACE/bin/dbollo
           -Ddbollo.it.required=true
+
+  python-sdk:
+    name: python-sdk (Python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Build server for integration tests
+        run: cd server && CGO_ENABLED=0 go build -o ../bin/dbollo ./cmd/dbollo
+      - name: Install Python SDK
+        run: cd sdk/python && python -m pip install -e ".[test]"
+      - name: Test Python SDK
+        env:
+          DBOLLO_SERVER_BINARY: ${{ github.workspace }}/bin/dbollo
+          DBOLLO_IT_REQUIRED: "1"
+        run: cd sdk/python && python -m pytest -v
+
+  node-sdk:
+    name: node-sdk (Node.js ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [20, 22]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+          cache-dependency-path: sdk/node/package-lock.json
+      - name: Build server for integration tests
+        run: cd server && CGO_ENABLED=0 go build -o ../bin/dbollo ./cmd/dbollo
+      - name: Test Node.js SDK
+        env:
+          DBOLLO_SERVER_BINARY: ${{ github.workspace }}/bin/dbollo
+          DBOLLO_IT_REQUIRED: "1"
+        run: cd sdk/node && npm ci && npm test

@@ -1,0 +1,54 @@
+{
+  "name": "dbollo",
+  "version": "1.0.0",
+  "description": "Node.js client for the Dbollo configuration center (大菠萝配置中心)",
+  "license": "Apache-2.0",
+  "author": "Chenfyuan",
+  "private": true,
+  "keywords": ["dbollo", "configuration", "config-center", "apollo", "sse"],
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "main": "./dist/cjs/index.js",
+  "module": "./dist/esm/index.js",
+  "types": "./dist/esm/index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/esm/index.d.ts",
+        "default": "./dist/esm/index.js"
+      },
+      "require": {
+        "types": "./dist/cjs/index.d.ts",
+        "default": "./dist/cjs/index.js"
+      }
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "sideEffects": false,
+  "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.esm.json && tsc -p tsconfig.cjs.json && node scripts/cjs-package.mjs",
+    "build:test": "rm -rf build-test && tsc -p tsconfig.test.json",
+    "test": "npm run build && npm run build:test && node --test --test-concurrency=1 build-test/test/*.test.js",
+    "typecheck": "tsc -p tsconfig.test.json --noEmit",
+    "prepare": "npm run build"
+  },
+  "peerDependencies": {
+    "yaml": "^2.0.0"
+  },
+  "peerDependenciesMeta": {
+    "yaml": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "typescript": "~5.9.3",
+    "yaml": "^2.9.1"
+  }
+}

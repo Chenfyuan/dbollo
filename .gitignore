@@ -23,3 +23,16 @@ master.key
 
 # Java SDK build output
 sdk/java/**/target/
+
+# Python SDK build output
+sdk/python/build/
+sdk/python/dist/
+sdk/python/**/*.egg-info/
+__pycache__/
+.pytest_cache/
+
+# Node.js SDK build output
+sdk/node/node_modules/
+sdk/node/dist/
+sdk/node/build-test/
+sdk/node/*.tgz

@@ -3,7 +3,7 @@ VERSION ?= $(shell git describe --tags --always 2>/dev/null || echo dev)
 BIN     ?= bin/dbollo
 LDFLAGS := -s -w -X main.version=$(VERSION)
 
-.PHONY: all web build run demo test test-go test-web test-java load dist docker clean
+.PHONY: all web build run demo test test-go test-web test-java test-python test-node load dist docker clean
 
 all: build
 
@@ -30,6 +30,14 @@ test-web:
 test-java:      ## Java SDK 测试（集成测试会启动 bin/dbollo，需要 JDK 17+ 与 Maven）
 	cd server && CGO_ENABLED=0 go build -o ../$(BIN) ./cmd/dbollo
 	cd sdk/java && mvn -B verify -Ddbollo.server.binary=$(CURDIR)/$(BIN) -Ddbollo.it.required=true
+
+test-python:    ## Python SDK 测试（集成测试会启动 bin/dbollo，需要 Python 3.10+，先 pip install -e "sdk/python[test]"）
+	cd server && CGO_ENABLED=0 go build -o ../$(BIN) ./cmd/dbollo
+	cd sdk/python && DBOLLO_SERVER_BINARY=$(CURDIR)/$(BIN) DBOLLO_IT_REQUIRED=1 python3 -m pytest
+
+test-node:      ## Node.js SDK 测试（集成测试会启动 bin/dbollo，需要 Node.js 20+）
+	cd server && CGO_ENABLED=0 go build -o ../$(BIN) ./cmd/dbollo
+	cd sdk/node && npm ci && DBOLLO_SERVER_BINARY=$(CURDIR)/$(BIN) DBOLLO_IT_REQUIRED=1 npm test
 
 load:           ## 本地压测：推送扇出与拉取吞吐
 	cd server && DBOLLO_LOAD=1 go test -count=1 -run TestLoad -v ./internal/httpapi/
