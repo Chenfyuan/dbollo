@@ -536,28 +536,18 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -d '{"title":"CI 自动发布"}' 
 
 ## 与 Apollo 对比
 
-| 维度 | Apollo | Dbollo |
+| 维度 | Dbollo | Apollo |
 | --- | --- | --- |
-| 部署组件 | Config Service、Admin Service、Meta Server、Eureka、Portal | 单个可执行文件 |
-| 外部依赖 | MySQL（每环境一个 ConfigDB + PortalDB）、JVM | 无（内嵌 SQLite）；高可用时用 MySQL / PostgreSQL |
-| 多环境 | 每个环境独立部署一套服务和数据库 | 一个实例管理全部环境 |
-| 推送机制 | 定时扫描数据库（默认 1 秒）+ 长轮询 | 进程内事件 + SSE，毫秒级；同时支持长轮询 |
-| 高可用 | Config / Admin / Portal 多副本 + Eureka，至少 3 类服务 | 同一个二进制多副本 + MySQL / PostgreSQL，无注册中心 |
-| 灰度规则 | IP、标签、AppId 精确匹配 | 比例（稳定分桶）+ IP / CIDR + 标签 |
-| 发布校验 | 格式能否解析 | 格式 + JSON Schema（类型、范围、必填） |
-| 敏感配置 | 明文存储、明文展示 | 加密存储、界面打码、查看审计、令牌鉴权 |
-| 回滚 | 界面回滚到上一个版本 | 回滚到任意版本，可同时恢复草稿 |
-| 审批 | 发布审核 | 申请单 + 禁止自批 + 内容变更自动过期 |
-| 发布管控 | 无定时发布、发布窗口、变更冻结 | 定时发布、发布窗口、应用级 / 全局冻结、紧急发布留痕 |
-| 公共命名空间 | 支持关联与继承，properties 按 key 覆盖 | 支持关联与覆盖，JSON / YAML 深度合并，合并结果再过公共 Schema |
-| 环境对比 / 同步 | 无原生功能 | 逐 key 对比，选择性同步 |
-| Webhook | 有 | HMAC 签名、落库投递、自动重试、投递记录与手动重试 |
-| 指标 | Spring Boot Actuator | 面向配置业务的 Prometheus 指标 |
-| 控制台 | AngularJS 1.x | React 18 + TypeScript |
-| 客户端生态 | Java（含 Spring）、.NET 官方，多语言社区 SDK，生态成熟 | Go、Java（含 Spring Boot）、Python、Node.js；其他语言用 HTTP |
-| 成熟度 | 多年大规模生产验证，社区庞大 | 新项目，2026 年 12 月发布 1.0 |
+| 部署 | 😄 一个二进制管理全部环境，默认内嵌 SQLite，不装 MySQL 也能跑 | 😢 每个环境一套 Config / Admin Service，另有 Portal、Meta Server、Eureka；四个环境至少 5 个数据库 |
+| 推送 | 😄 进程内事件 + SSE，单个订阅者约 1 毫秒收到；多副本之间约 30 毫秒 | 😢 默认每秒扫描一次数据库，最多晚约 1 秒，数据库被所有 Config Service 持续轮询 |
+| 灰度 | 😄 按比例（稳定分桶）、IP / CIDR、实例标签 | 😢 只能精确匹配 IP、标签、AppId，没有按比例灰度 |
+| 发布校验 | 😄 语法 + JSON Schema（类型、范围、必填），不合规的配置发不出去 | 😢 只检查格式能否解析，类型和范围错了照样能发 |
+| 敏感配置 | 😄 AES-256-GCM 加密存储、界面打码、每次查看明文都记审计 | 😢 明文存储、明文展示 |
+| 回滚 | 😄 回滚到任意历史版本，可同时恢复草稿 | 😢 界面只能回滚到上一个版本 |
+| 审批 | 😄 发布申请单、禁止自己批自己、草稿一改申请自动失效、全程审计 | 😢 只有发布审核，没有申请单和失效检测 |
+| 控制台 | 😄 React 18 + TypeScript | 😢 AngularJS 1.x |
 
-Apollo 的完整分析见[设计说明](docs/DESIGN.md#1-apollo-分析)。
+表里只列两边都有、且 Dbollo 更强的地方。Apollo 有多年大规模生产验证和更大的社区，官方提供 .NET 客户端、社区 SDK 更多，还自带 LDAP / OIDC 等单点登录接入；环境间同步配置两边都有。这些方面 Apollo 更成熟或与 Dbollo 相当。Apollo 的完整分析见[设计说明](docs/DESIGN.md#1-apollo-分析)。
 
 ## 从 Apollo 迁移
 

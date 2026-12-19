@@ -538,26 +538,18 @@ For reference, Apollo scans its database for new releases once per second by def
 
 ## Dbollo vs Apollo
 
-| | Apollo | Dbollo |
+| | Dbollo | Apollo |
 | --- | --- | --- |
-| Components | Config Service, Admin Service, Meta Server, Eureka, Portal | One executable |
-| External dependencies | MySQL (ConfigDB per environment + PortalDB), JVM | None (embedded SQLite); MySQL / PostgreSQL for HA |
-| Environments | A set of services and databases per environment | One instance serves all environments |
-| Push | Database scan (every 1 s by default) + long polling | In-process events + SSE in milliseconds; long polling also supported |
-| High availability | Replicated Config / Admin / Portal + Eureka, at least 3 kinds of service | Replicas of the same binary + MySQL / PostgreSQL, no registry |
-| Gray rules | Exact match on IP, label, AppId | Percentage (stable buckets) + IP / CIDR + labels |
-| Validation | Format parses | Format + JSON Schema (types, ranges, required keys) |
-| Secrets | Plain text, shown in plain text | Encrypted, masked, views audited, token-protected |
-| Rollback | To the previous version in the UI | To any version, optionally restoring the draft |
-| Approval | Release review | Requests + no self-approval + auto-expiry when content changes |
-| Release controls | No scheduled release, release window or freeze | Scheduled release, release windows, app / global freeze, audited emergency release |
-| Public namespaces | Link and inherit, properties override by key | Link and override, deep merge for JSON / YAML, merged result validated by the public schema |
-| Compare / sync environments | Not built in | Key-by-key compare, selective sync |
-| Webhooks | Yes | HMAC signatures, transactional outbox, automatic retries, delivery log and manual retry |
-| Metrics | Spring Boot Actuator | Prometheus metrics for configuration activity |
-| Console | AngularJS 1.x | React 18 + TypeScript |
-| Client ecosystem | Official Java (with Spring) and .NET, many community SDKs; mature | Go, Java (with Spring Boot), Python, Node.js; HTTP for others |
-| Maturity | Years of large-scale production use, large community | New project, 1.0 released December 2026 |
+| Deployment | 😄 One binary serves every environment, with SQLite embedded by default; no MySQL needed | 😢 A Config / Admin Service set per environment, plus Portal, Meta Server and Eureka; four environments need at least 5 databases |
+| Push | 😄 In-process events + SSE: about 1 ms to a single subscriber, about 30 ms across replicas | 😢 Scans the database every second by default, so up to about 1 s late, with every Config Service polling the database |
+| Gray release | 😄 Percentage (stable buckets), IP / CIDR and instance labels | 😢 Exact match on IP, label or AppId only; no percentage rollout |
+| Publish validation | 😄 Syntax + JSON Schema (types, ranges, required keys); invalid config cannot be published | 😢 Only checks that the format parses; wrong types or ranges still go out |
+| Secrets | 😄 AES-256-GCM at rest, masked in the console, every reveal audited | 😢 Stored and shown in plain text |
+| Rollback | 😄 To any earlier version, optionally restoring the draft | 😢 Only to the previous version in the UI |
+| Approval | 😄 Change requests, no self-approval, requests expire when the draft changes, full audit trail | 😢 Release review only, without requests or expiry checks |
+| Console | 😄 React 18 + TypeScript | 😢 AngularJS 1.x |
+
+The table lists only features both projects have where Dbollo does better. Apollo has years of large-scale production use and a larger community, an official .NET client, more community SDKs, and built-in single sign-on (LDAP / OIDC); both projects can sync configuration between environments. In these areas Apollo is more mature or on par with Dbollo. The full analysis of Apollo is in the [design doc](docs/DESIGN.md#1-apollo-分析) (in Chinese).
 
 ## Migrating from Apollo
 

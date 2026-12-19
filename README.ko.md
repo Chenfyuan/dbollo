@@ -538,26 +538,18 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -d '{"title":"CI 게시"}' $BASE/
 
 ## Dbollo vs Apollo
 
-| 항목 | Apollo | Dbollo |
+| 항목 | Dbollo | Apollo |
 | --- | --- | --- |
-| 구성 요소 | Config Service, Admin Service, Meta Server, Eureka, Portal | 실행 파일 하나 |
-| 외부 의존성 | MySQL(환경별 ConfigDB + PortalDB), JVM | 없음(내장 SQLite). 고가용성에는 MySQL / PostgreSQL |
-| 여러 환경 | 환경마다 서비스와 데이터베이스 | 인스턴스 하나로 모든 환경 |
-| 푸시 | 데이터베이스 주기적 스캔(기본 1초) + 롱 폴링 | 프로세스 내 이벤트 + SSE로 밀리초 단위. 롱 폴링도 지원 |
-| 고가용성 | Config / Admin / Portal 여러 레플리카 + Eureka. 최소 3종 서비스 | 같은 바이너리 여러 레플리카 + MySQL / PostgreSQL. 레지스트리 불필요 |
-| 그레이 규칙 | IP, 라벨, AppId 완전 일치 | 비율(안정 버킷) + IP / CIDR + 라벨 |
-| 게시 검증 | 형식이 파싱되는지 | 형식 + JSON Schema(타입, 범위, 필수) |
-| 민감한 설정 | 평문 저장과 표시 | 암호화 저장, 마스킹, 조회 감사, 토큰 인증 |
-| 롤백 | UI에서 직전 버전으로 | 임의 버전으로. 초안도 함께 복원 가능 |
-| 승인 | 게시 검토 | 신청 + 자기 승인 금지 + 내용 변경 시 자동 무효 |
-| 릴리스 관리 | 예약 게시, 릴리스 윈도, 변경 동결 없음 | 예약 게시, 릴리스 윈도, 앱 / 전체 동결, 기록이 남는 긴급 게시 |
-| 공개 네임스페이스 | 연결과 상속, properties는 키 단위 덮어쓰기 | 연결과 덮어쓰기, JSON / YAML 깊은 병합, 병합 결과를 공개 측 Schema로 검증 |
-| 환경 비교 / 동기화 | 기본 기능 없음 | 키 단위 비교, 선택적 동기화 |
-| Webhook | 있음 | HMAC 서명, 트랜잭셔널 아웃박스, 자동 재시도, 전송 기록과 수동 재시도 |
-| 메트릭 | Spring Boot Actuator | 설정 업무용 Prometheus 메트릭 |
-| 콘솔 | AngularJS 1.x | React 18 + TypeScript |
-| 클라이언트 생태계 | 공식 Java(Spring 포함)와 .NET, 많은 커뮤니티 SDK. 성숙함 | Go, Java(Spring Boot 포함), Python, Node.js. 다른 언어는 HTTP |
-| 성숙도 | 수년간의 대규모 운영 실적, 큰 커뮤니티 | 새 프로젝트. 2026년 12월 1.0 출시 |
+| 배포 | 😄 바이너리 하나로 모든 환경을 관리. SQLite 내장으로 MySQL 없이 실행 | 😢 환경마다 Config / Admin Service, 그 외 Portal, Meta Server, Eureka. 환경 4개면 데이터베이스 최소 5개 |
+| 푸시 | 😄 프로세스 내 이벤트 + SSE. 단일 구독자에게 약 1ms, 레플리카 간 약 30ms | 😢 기본적으로 매초 데이터베이스를 스캔하므로 최대 약 1초 지연, 모든 Config Service가 데이터베이스를 계속 폴링 |
+| 그레이 릴리스 | 😄 비율(안정적인 버킷), IP / CIDR, 인스턴스 라벨 | 😢 IP, 라벨, AppId 정확히 일치만 가능. 비율 지정 불가 |
+| 게시 전 검증 | 😄 문법 + JSON Schema(타입, 범위, 필수 키). 잘못된 설정은 게시할 수 없음 | 😢 형식이 파싱되는지만 확인. 타입이나 범위가 틀려도 게시됨 |
+| 민감 설정 | 😄 AES-256-GCM 암호화 저장, 콘솔에서 마스킹, 모든 조회를 감사 기록 | 😢 평문으로 저장하고 평문으로 표시 |
+| 롤백 | 😄 임의의 과거 버전으로. 초안도 함께 복원 가능 | 😢 UI에서는 직전 버전으로만 롤백 |
+| 승인 | 😄 변경 요청, 자기 승인 금지, 초안이 바뀌면 요청 자동 만료, 전체 감사 기록 | 😢 릴리스 검토만 있고 요청이나 만료 확인은 없음 |
+| 콘솔 | 😄 React 18 + TypeScript | 😢 AngularJS 1.x |
+
+이 표에는 두 프로젝트 모두에 있고 Dbollo가 더 나은 기능만 실었습니다. Apollo는 수년간의 대규모 운영 실적과 더 큰 커뮤니티, 공식 .NET 클라이언트, 더 많은 커뮤니티 SDK, 내장 싱글 사인온(LDAP / OIDC)을 갖추고 있습니다. 환경 간 설정 동기화는 양쪽 모두 있습니다. 이런 부분에서는 Apollo가 더 성숙하거나 Dbollo와 비슷합니다. Apollo에 대한 자세한 분석은 [설계 문서](docs/DESIGN.md#1-apollo-分析)(중국어)에 있습니다.
 
 ## Apollo에서 마이그레이션
 
