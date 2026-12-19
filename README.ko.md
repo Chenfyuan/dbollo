@@ -557,23 +557,82 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -d '{"title":"CI 게시"}' $BASE/
 
 ## Apollo에서 마이그레이션
 
-Dbollo에는 아직 자동 가져오기 도구가 **없습니다**. 또한 클라이언트 API가 달라서 Apollo 클라이언트는 Dbollo에 바로 연결할 수 없습니다. 개념은 거의 일대일로 대응합니다.
+`dbollo import-apollo` 명령 하나로 Apollo의 앱, 환경, 클러스터, 네임스페이스(공개 네임스페이스와 연결 포함)와 **게시된** 설정을 Dbollo로 가져올 수 있습니다. 가져오기 전에 미리 볼 수 있고, 여러 번 실행해도 됩니다. 다시 실행하면 지난번 이후 Apollo에서 바뀐 부분만 반영됩니다.
+
+### 설정 가져오기
+
+Apollo를 읽는 방법은 세 가지이며, 하나를 고릅니다.
+
+| 방법 | 옵션 | 알맞은 경우 |
+| --- | --- | --- |
+| ConfigDB 직접 읽기 | `--apollo-db 환경=DSN`(환경마다 하나) | Apollo 데이터베이스에 접속할 수 있다면 가장 좋습니다. 읽기 전용 계정이면 충분하고, 공개 네임스페이스가 어느 앱 소유인지도 정확히 압니다 |
+| Open API | `--apollo-portal URL --apollo-token TOKEN` | 데이터베이스 권한을 받을 수 없을 때. 토큰은 Apollo의 "开放平台授权管理"에서 만들고 가져올 앱에 권한을 줍니다 |
+| 스냅숏 파일 | `--snapshot FILE` | Apollo와 Dbollo가 서로 연결되지 않을 때. Apollo에 닿는 머신에서 `--export FILE`로 내보내고, 파일을 옮긴 뒤 가져옵니다 |
+
+```bash
+export DBOLLO_PASSWORD=...   # Dbollo 사용자 비밀번호. 기본 사용자는 admin(--user로 변경)
+
+# 1. 미리 보기: 비교만 하고 쓰지 않음
+dbollo import-apollo \
+  --apollo-db DEV=mysql://reader:***@10.0.0.5:3306/ApolloConfigDB \
+  --apollo-db PRO=mysql://reader:***@10.0.1.5:3306/ApolloConfigDB \
+  --server http://dbollo.internal:8080 --dry-run
+
+# 2. 문제가 없으면 --dry-run 없이 실행. 이후 언제든 다시 실행해 변경분을 반영할 수 있습니다
+```
+
+출력에는 만들 앱, 클러스터, 네임스페이스, 연결과 네임스페이스 인스턴스별 결과(게시 예정, 게시됨, 승인 대기, 변경 없음, 건너뜀, 실패)가 추가·변경·삭제된 key와 함께 나옵니다. 실패가 있으면 종료 코드는 1이고, `--report FILE`로 JSON 보고서도 저장할 수 있습니다.
+
+대응 관계:
 
 | Apollo | Dbollo |
 | --- | --- |
-| AppId | 앱 ID(영문 소문자, 숫자, `_ . -`, 2~64자) |
-| 환경(환경별 배포) | 인스턴스 하나 안의 환경 |
-| 클러스터, 네임스페이스 | 클러스터, 네임스페이스(`default` 대체 포함) |
-| 공개 Namespace와 연결 | 공개 네임스페이스와 연결 덮어쓰기 |
-| 그레이 규칙 | 그레이 릴리스(비율도 지정 가능) |
-| 게시 검토 | 게시 승인 |
+| AppId | 앱 ID. 기본적으로 소문자로 바꿉니다(`SampleApp` → `sampleapp`). `--app-map SampleApp=sample-app`으로 이름을 바꿀 수 있습니다 |
+| 환경 | 같은 이름의 환경. `--env-map PROD=PRO`로 대응시킵니다. Dbollo에 없는 환경은 오류가 나며, `--create-envs`를 붙이면 자동으로 만듭니다 |
+| 클러스터 | 같은 이름의 클러스터. 없으면 자동으로 만듭니다 |
+| 비공개 네임스페이스 | 같은 이름의 네임스페이스. 확장자는 그대로 둡니다(예: `datasource.json`). properties, json, yaml / yml은 형식을 유지하고, xml과 txt는 텍스트로 저장합니다 |
+| 공개 네임스페이스와 연결 | 공개 네임스페이스와 연결 덮어쓰기. Apollo 연결 쪽의 게시가 Dbollo의 덮어쓰기 층이 됩니다 |
+| 최신 유효 게시 | 초안에 쓴 뒤 새 버전으로 게시하고, 버전 설명에 Apollo의 게시 이름과 시간을 남깁니다 |
+| 설정 항목 주석 | 설정 항목 주석 |
+
+자주 쓰는 옵션: `--apps`, `--envs`로 일부만 가져옵니다. `--no-publish`는 초안만 쓰고 게시하지 않습니다. `--secret-keys default`는 비밀번호나 토큰 같은 key를 민감 설정으로 만듭니다. 민감 설정은 토큰이 있는 클라이언트만 읽을 수 있으니, 먼저 앱 토큰을 준비하세요. 모든 옵션은 `dbollo import-apollo -h`에서 볼 수 있습니다.
+
+가져오기를 안전하게 하는 장치:
+
+- Dbollo 관리 API로 쓰기 때문에 콘솔에서 작업할 때처럼 권한, 검증, 감사 로그, 푸시, Webhook이 모두 적용됩니다. 단일 노드든 여러 레플리카든 같습니다.
+- 네임스페이스마다 초안을 통째로 바꾼 뒤 게시합니다. Dbollo의 현재 버전과 같으면 새 버전을 만들지 않으므로, 다시 실행해도 버전이 늘지 않습니다.
+- Dbollo 쪽에 게시하지 않은 수정이 있는 네임스페이스는 건너뜁니다. 버려도 된다고 확인했다면 `--overwrite-drafts`를 붙입니다.
+- 게시 승인이 필요한 네임스페이스는 게시 요청을 올립니다. 릴리스 윈도나 변경 동결에 막힌 것은 실패로 보고하며, 초안은 이미 쓰인 상태입니다.
+- Apollo는 조회만 하고 바꾸지 않습니다. 스냅숏 파일에는 평문 설정이 들어 있어 권한 0600으로 저장합니다. 다 쓰면 지우세요.
+
+### 가져오지 않는 것과 달라지는 점
+
+- 그레이 브랜치와 게시하지 않은 수정: 최신 유효 게시만 가져오며, 두 경우 모두 보고서에 알려 줍니다.
+- 사용자, 권한, Open API 토큰, 게시 이력.
+- Dbollo가 저장할 수 없는 key(영문자, 숫자, `_ . - : [ ] / @`만 허용): 기본적으로 그 네임스페이스를 실패로 처리합니다. `--skip-invalid-keys`를 붙이면 그 key만 건너뜁니다.
+- Apollo에서는 연결 쪽에서 게시한 JSON / YAML이 공개 층을 통째로 대체하지만, Dbollo는 두 층을 깊게 병합하므로 공개 층에만 있는 필드가 남습니다. 보고서에서 확인하라고 알려 줍니다.
+- Apollo의 연결은 환경과 클러스터별로 적용되지만, Dbollo의 연결은 앱 단위라서 모든 환경이 공개 설정을 받습니다.
+- Apollo 2.5 이전의 Open API로는 공개 네임스페이스가 어느 앱 소유인지 읽을 수 없습니다. 앱 하나에만 있으면 그 앱을 소유자로 보고 경고를 냅니다. 여러 앱에 있으면 `--public-owner TEST1.redis=InfraCommon`으로 지정하거나 `--apollo-db`를 쓰세요.
+
+### 실제 Apollo로 검증
+
+[`deploy/apollo-e2e/run.sh`](deploy/apollo-e2e/)는 Docker로 DEV, PRO 두 환경이 있는 Apollo 2.4.0을 띄우고 앱 4개, 형식 6가지, 덮어쓰기가 있는 공개 네임스페이스, 추가 클러스터, 그레이 브랜치, 게시하지 않은 수정을 준비합니다. 그런 다음 Open API와 ConfigDB 양쪽에서 새 Dbollo 두 대로 가져오고, 클라이언트가 양쪽에서 받는 설정을 비교합니다. 네임스페이스 인스턴스 35개 중 33개는 완전히 같고, 나머지 2개는 위에서 말한 예상된 차이(건너뛴 key, YAML 연결의 깊은 병합)입니다. 두 번째 가져오기에서는 아무것도 바뀌지 않습니다. 검증한 것은 Apollo 2.4.0뿐입니다. ConfigDB를 읽을 때 쓰는 테이블과 열은 Apollo 1.x에도 있지만 검증하지는 않았습니다.
+
+### 클라이언트 전환
+
+Apollo 클라이언트는 클라이언트 API가 달라서 Dbollo에 바로 연결할 수 없으므로 Dbollo SDK로 바꿉니다.
+
+| Apollo | Dbollo |
+| --- | --- |
 | Portal / Open API 토큰 | 콘솔 / "Open API 읽기·쓰기와 게시" 토큰 |
 | Java 클라이언트, `@Value` 핫 리로드 | Java SDK, Spring Boot Starter |
 | `@ApolloConfigChangeListener` | `addChangeListener` / `DbolloConfigChangedEvent` |
+| 그레이 규칙 | 그레이 릴리스(비율도 지정 가능) |
+| 게시 검토 | 게시 승인 |
 
-1. Dbollo에서 앱, 환경, 클러스터, 네임스페이스를 만듭니다.
-2. Apollo의 Open API로 설정을 내보내고, Dbollo의 Open API(`PUT .../items/{key}` 또는 `PUT .../text`)로 초안에 쓴 뒤 게시합니다.
-3. 각 앱의 클라이언트 의존성을 Dbollo SDK로 바꾸고, 테스트 환경에서 그레이 릴리스로 확인한 뒤 환경별로 옮깁니다.
+1. `import-apollo`로 설정을 가져와 콘솔에서 확인합니다.
+2. 각 앱의 클라이언트 의존성을 Dbollo SDK로 바꾸고, 테스트 환경에서 그레이 릴리스로 확인한 뒤 환경별로 옮깁니다.
+3. 전환하는 동안에는 Apollo를 기준으로 삼고, Apollo에서 바꾼 내용은 가져오기를 다시 실행해 반영합니다. 모든 앱을 옮긴 뒤에는 Apollo에서 더 이상 바꾸지 않습니다.
 
 ## 테스트
 
@@ -611,13 +670,14 @@ dbollo/
 │   ├── internal/push/         # 프로세스 내 푸시 허브(레플리카 간은 core의 이벤트 테이블로 전달)
 │   ├── internal/secure/       # 암호화, 세션, 토큰
 │   ├── internal/httpapi/      # HTTP API와 메트릭
+│   ├── internal/apolloimport/ # dbollo import-apollo: Apollo에서 가져오기
 │   ├── internal/webui/        # 내장되는 콘솔 빌드 결과물
 │   └── sdk/dbollo/            # Go SDK
 ├── sdk/java/                  # Java SDK와 Spring Boot Starter(Maven)
 ├── sdk/python/                # Python SDK(동기 + asyncio)
 ├── sdk/node/                  # Node.js SDK(TypeScript, ESM + CommonJS)
 ├── web/                       # React + TypeScript 콘솔
-├── deploy/                    # docker-compose와 Kubernetes 여러 레플리카 예제
+├── deploy/                    # docker-compose와 Kubernetes 여러 레플리카 예제, Apollo 가져오기 실제 환경 테스트
 ├── docs/                      # 설계 문서와 스크린샷
 ├── scripts/dist.sh            # 여러 플랫폼용 아카이브 빌드
 ├── Dockerfile
@@ -629,7 +689,7 @@ dbollo/
 <details>
 <summary><b>Apollo 클라이언트로 Dbollo에 연결할 수 있나요?</b></summary>
 
-없습니다. Dbollo의 롱 폴링은 Apollo의 방식을 따르지만 경로와 파라미터가 다릅니다. Dbollo SDK를 쓰거나 HTTP API를 직접 호출하세요. [Apollo에서 마이그레이션](#apollo에서-마이그레이션)도 참고하세요.
+없습니다. Dbollo의 롱 폴링은 Apollo의 방식을 따르지만 경로와 파라미터가 다릅니다. Dbollo SDK를 쓰거나 HTTP API를 직접 호출하세요. 설정은 `dbollo import-apollo`로 한 번에 가져올 수 있습니다. [Apollo에서 마이그레이션](#apollo에서-마이그레이션)을 참고하세요.
 </details>
 
 <details>
@@ -704,9 +764,9 @@ Dbollo는 새 프로젝트입니다. 1.0.0은 2026-12-18에 출시했고, 이후
 - [x] 예약 게시, 릴리스 윈도, 변경 동결
 - [x] 신뢰할 수 있는 Webhook 전송과 전송 기록
 - [x] 콘솔에서 비밀번호 변경
+- [x] Apollo 설정 가져오기(`dbollo import-apollo`)
 - [ ] OIDC / LDAP 싱글 사인온
 - [ ] SDK를 Maven Central, PyPI, npm에 공개하고 Docker 이미지 공개
-- [ ] Apollo 설정 가져오기 도구
 
 ## 기여하기
 

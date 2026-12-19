@@ -296,6 +296,148 @@ func (s *Service) ReplaceText(p *Principal, sc Scope, text string) error {
 	return nil
 }
 
+// ReplaceItemsInput is the body for replacing a whole draft at once.
+type ReplaceItemsInput struct {
+	Items []ItemInput `json:"items"`
+	// DryRun only reports what would change.
+	DryRun bool `json:"dryRun"`
+}
+
+// ReplaceItemsResult lists the keys a bulk replace added, changed (value
+// or secret flag) and removed; Comments counts keys whose only change was
+// the comment, which never needs a release.
+type ReplaceItemsResult struct {
+	Added     []string `json:"added"`
+	Changed   []string `json:"changed"`
+	Removed   []string `json:"removed"`
+	Comments  int      `json:"comments"`
+	Unchanged int      `json:"unchanged"`
+}
+
+// Empty reports whether the replace changes nothing that matters to clients.
+func (r *ReplaceItemsResult) Empty() bool {
+	return len(r.Added) == 0 && len(r.Changed) == 0 && len(r.Removed) == 0
+}
+
+// ReplaceItems makes the draft exactly the given items in one transaction:
+// keys not listed are removed, comments and secret flags are set as given.
+// Document formats take a single item (the body); its key is ignored. Used
+// by importers and scripts that mirror configuration from elsewhere.
+func (s *Service) ReplaceItems(p *Principal, sc Scope, in ReplaceItemsInput) (*ReplaceItemsResult, error) {
+	ns, err := s.checkScope(p, sc, RoleEditor)
+	if err != nil {
+		return nil, err
+	}
+	want := map[string]ItemInput{}
+	if ns.Format != formats.Properties {
+		if len(in.Items) > 1 {
+			return nil, bad("%s 格式的命名空间只能有一项（整篇内容）", ns.Format)
+		}
+		for _, it := range in.Items {
+			it.Key, it.Secret = formats.ContentKey, false
+			want[it.Key] = it
+		}
+	} else {
+		var issues []formats.Issue
+		for _, it := range in.Items {
+			if !formats.ValidKey(it.Key) {
+				issues = append(issues, formats.Issue{Path: it.Key, Message: "key 只能包含字母、数字和 _ . - : [ ] / @，长度 1-256"})
+				continue
+			}
+			if _, dup := want[it.Key]; dup {
+				issues = append(issues, formats.Issue{Path: it.Key, Message: "key 重复"})
+				continue
+			}
+			want[it.Key] = it
+		}
+		if len(issues) > 0 {
+			return nil, &BadRequest{Msg: "配置项有误", Issues: issues}
+		}
+	}
+	for k, it := range want {
+		if it.Value == nil {
+			return nil, &BadRequest{Msg: "配置项有误", Issues: []formats.Issue{{Path: k, Message: "缺少 value"}}}
+		}
+	}
+	cur, err := s.draftItems(s.DB, sc)
+	if err != nil {
+		return nil, err
+	}
+	res := &ReplaceItemsResult{Added: []string{}, Changed: []string{}, Removed: []string{}}
+	type write struct {
+		key, stored, comment string
+		secret, exists       bool
+	}
+	var writes []write
+	have := map[string]bool{}
+	for _, old := range cur {
+		have[old.Key] = true
+		it, ok := want[old.Key]
+		if !ok {
+			res.Removed = append(res.Removed, old.Key)
+			continue
+		}
+		pv, err := s.Cipher.Decrypt(old.Value)
+		if err != nil {
+			return nil, err
+		}
+		switch {
+		case pv != *it.Value || old.Secret != it.Secret:
+			res.Changed = append(res.Changed, old.Key)
+		case old.Comment != it.Comment:
+			res.Comments++
+		default:
+			res.Unchanged++
+			continue
+		}
+		writes = append(writes, write{key: old.Key, stored: *it.Value, comment: it.Comment, secret: it.Secret, exists: true})
+	}
+	for k, it := range want {
+		if !have[k] {
+			res.Added = append(res.Added, k)
+			writes = append(writes, write{key: k, stored: *it.Value, comment: it.Comment, secret: it.Secret})
+		}
+	}
+	sort.Strings(res.Added)
+	if in.DryRun || (res.Empty() && res.Comments == 0) {
+		return res, nil
+	}
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	now := s.ts()
+	for _, k := range res.Removed {
+		if _, err := tx.Exec(`DELETE FROM items WHERE app_id = ? AND env = ? AND cluster = ? AND ns = ? AND key = ?`, sc.App, sc.Env, sc.Cluster, sc.NS, k); err != nil {
+			return nil, err
+		}
+	}
+	for _, w := range writes {
+		stored := w.stored
+		if w.secret {
+			if stored, err = s.Cipher.Encrypt(w.stored); err != nil {
+				return nil, err
+			}
+		}
+		if w.exists {
+			_, err = tx.Exec(`UPDATE items SET value = ?, comment = ?, secret = ?, updated_by = ?, updated_at = ? WHERE app_id = ? AND env = ? AND cluster = ? AND ns = ? AND key = ?`,
+				stored, w.comment, w.secret, p.Name(), now, sc.App, sc.Env, sc.Cluster, sc.NS, w.key)
+		} else {
+			_, err = tx.Exec(`INSERT INTO items(app_id, env, cluster, ns, key, value, comment, secret, updated_by, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)`,
+				sc.App, sc.Env, sc.Cluster, sc.NS, w.key, stored, w.comment, w.secret, p.Name(), now)
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	s.audit(p, "item.replace", sc, map[string]int{"added": len(res.Added), "changed": len(res.Changed), "removed": len(res.Removed), "comments": res.Comments})
+	return res, nil
+}
+
 // RevealItem returns the plain value of a secret item (editors only, audited).
 func (s *Service) RevealItem(p *Principal, sc Scope, key string) (string, error) {
 	if _, err := s.checkScope(p, sc, RoleEditor); err != nil {

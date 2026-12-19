@@ -557,23 +557,82 @@ The table lists only features both projects have where Dbollo does better. Apoll
 
 ## Migrating from Apollo
 
-Dbollo does **not** have an automatic importer yet, and Apollo clients cannot talk to Dbollo directly (the client APIs differ). The concepts map almost one to one:
+`dbollo import-apollo` copies Apollo's apps, environments, clusters, namespaces (public namespaces and their associations included) and **released** configuration into Dbollo in one command. You can preview before importing, and you can run it again and again: a re-run only carries over what changed in Apollo since.
+
+### Importing configuration
+
+There are three ways to read Apollo; pick one:
+
+| Source | Flags | When to use it |
+| --- | --- | --- |
+| ConfigDB | `--apollo-db ENV=DSN`, one per environment | The best choice when you can reach Apollo's databases. A read-only account is enough, and it knows exactly which app owns each public namespace |
+| Open API | `--apollo-portal URL --apollo-token TOKEN` | When you can't get database access. Create the token in Apollo's Open Platform authorization page and grant it the apps to import |
+| Snapshot file | `--snapshot FILE` | When Apollo and Dbollo can't reach each other. Export with `--export FILE` on a machine that reaches Apollo, copy the file over, then import |
+
+```bash
+export DBOLLO_PASSWORD=...   # password of the Dbollo user, admin by default (--user)
+
+# 1. Preview: compare only, write nothing
+dbollo import-apollo \
+  --apollo-db DEV=mysql://reader:***@10.0.0.5:3306/ApolloConfigDB \
+  --apollo-db PRO=mysql://reader:***@10.0.1.5:3306/ApolloConfigDB \
+  --server http://dbollo.internal:8080 --dry-run
+
+# 2. When it looks right, run again without --dry-run. Re-run any time to sync changes
+```
+
+The output lists the apps, clusters, namespaces and associations to create, and the result for each namespace instance: would publish, published, waiting for approval, unchanged, skipped or failed, with the keys added, changed and removed. The exit code is 1 when anything failed, and `--report FILE` also saves the report as JSON.
+
+How things map:
 
 | Apollo | Dbollo |
 | --- | --- |
-| AppId | App ID (lowercase letters, digits and `_ . -`, 2 to 64 characters) |
-| Environments (one deployment each) | Environments within one instance |
-| Clusters, namespaces | Clusters, namespaces (with fallback to `default`) |
-| Public namespace and association | Public namespace and linked overrides |
-| Gray rules | Gray release (percentage also supported) |
-| Release review | Release approval |
+| AppId | App ID, lower-cased by default (`SampleApp` → `sampleapp`); rename with `--app-map SampleApp=sample-app` |
+| Environment | Environment of the same name; map with `--env-map PROD=PRO`. Environments missing in Dbollo are an error unless you add `--create-envs` |
+| Cluster | Cluster of the same name, created when missing |
+| Private namespace | Namespace of the same name, suffix kept (e.g. `datasource.json`). properties, json and yaml / yml keep their format; xml and txt become text |
+| Public namespace and association | Public namespace and linked override; the association's release becomes the Dbollo override layer |
+| Latest active release | Written as the draft and published as a new release whose comment records Apollo's release name and time |
+| Item comments | Item comments |
+
+Useful flags: `--apps` and `--envs` import a subset; `--no-publish` only writes drafts; `--secret-keys default` marks password- and token-like keys as secrets. Secrets can only be read by clients with a token, so set up the app's tokens first. See `dbollo import-apollo -h` for every flag.
+
+What keeps an import safe:
+
+- It writes through Dbollo's management API, so permissions, validation, the audit log, push and webhooks all apply, on a single node or a cluster alike.
+- Each namespace's draft is replaced as a whole, then published. A namespace that already matches Dbollo's current release gets no new release, so re-runs don't pile up versions.
+- A namespace with unpublished edits in Dbollo is skipped; add `--overwrite-drafts` once you're sure they can go.
+- Namespaces that require approval get a release request. Releases blocked by a release window or a change freeze are reported as failed, with the draft already written.
+- Apollo is only queried, never changed. Snapshot files hold plaintext configuration; they are written with mode 0600, so delete them when you're done.
+
+### What is not imported, and what differs
+
+- Gray branches and unpublished edits: only the latest active release is imported, and the report points out both cases.
+- Users, permissions, Open API tokens and release history.
+- Keys Dbollo can't store (it allows letters, digits and `_ . - : [ ] / @`): the namespace fails by default; `--skip-invalid-keys` drops those keys instead.
+- When an Apollo association publishes JSON or YAML, it replaces the public document as a whole. Dbollo merges the two deeply, so fields only the public layer has are kept. The report asks you to check these.
+- Apollo associations apply per environment and cluster; Dbollo associations apply to the whole app, so every environment gets the public configuration.
+- Through the Open API of Apollo before 2.5, the owner of a public namespace can't be read. If only one app has it, that app is assumed to own it, with a warning. If several apps have it, name the owner with `--public-owner TEST1.redis=InfraCommon`, or use `--apollo-db`.
+
+### Tested against a real Apollo
+
+[`deploy/apollo-e2e/run.sh`](deploy/apollo-e2e/) starts Apollo 2.4.0 with two environments (DEV and PRO) in Docker, and seeds 4 apps, 6 formats, public namespaces with overrides, an extra cluster, a gray branch and an unpublished edit. It then imports into two fresh Dbollo instances, one through the Open API and one from the ConfigDBs, and compares what clients get from both sides. 33 of the 35 namespace instances match exactly; the other 2 are the expected differences listed above (a skipped key and a deep-merged YAML association). A second import changes nothing. Only Apollo 2.4.0 has been tested; the ConfigDB tables and columns the importer reads also exist in Apollo 1.x, but that hasn't been tested.
+
+### Switching clients
+
+Apollo clients can't talk to Dbollo directly (the client APIs differ), so apps move to a Dbollo SDK:
+
+| Apollo | Dbollo |
+| --- | --- |
 | Portal / Open API token | Console / "Open API read-write and publish" token |
 | Java client, `@Value` hot reload | Java SDK, Spring Boot starter |
 | `@ApolloConfigChangeListener` | `addChangeListener` / `DbolloConfigChangedEvent` |
+| Gray rules | Gray release (percentage also supported) |
+| Release review | Release approval |
 
-1. Create the apps, environments, clusters and namespaces in Dbollo.
-2. Export config with Apollo's Open API, write it into Dbollo drafts with Dbollo's Open API (`PUT .../items/{key}` or `PUT .../text`), and publish.
-3. Switch each app's client dependency to a Dbollo SDK, verify with a gray release in a test environment, then move environment by environment.
+1. Import the configuration with `import-apollo` and check it in the console.
+2. Switch each app's client dependency to a Dbollo SDK, verify with a gray release in a test environment, then move environment by environment.
+3. Treat Apollo as the source of truth during the switch: run the import again to bring over changes made in Apollo. Once every app has moved, stop making changes in Apollo.
 
 ## Testing
 
@@ -611,13 +670,14 @@ dbollo/
 │   ├── internal/push/         # in-process push hub (cross-replica relay lives in core's event table)
 │   ├── internal/secure/       # encryption, sessions, tokens
 │   ├── internal/httpapi/      # HTTP API and metrics
+│   ├── internal/apolloimport/ # dbollo import-apollo: importing from Apollo
 │   ├── internal/webui/        # embedded console build
 │   └── sdk/dbollo/            # Go SDK
 ├── sdk/java/                  # Java SDK and Spring Boot starter (Maven)
 ├── sdk/python/                # Python SDK (sync + asyncio)
 ├── sdk/node/                  # Node.js SDK (TypeScript, ESM + CommonJS)
 ├── web/                       # React + TypeScript console
-├── deploy/                    # docker-compose and Kubernetes multi-replica examples
+├── deploy/                    # docker-compose and Kubernetes multi-replica examples, Apollo import end-to-end test
 ├── docs/                      # design doc and screenshots
 ├── scripts/dist.sh            # multi-platform release archives
 ├── Dockerfile
@@ -629,7 +689,7 @@ dbollo/
 <details>
 <summary><b>Can Apollo clients connect to Dbollo?</b></summary>
 
-No. Dbollo's long polling follows Apollo's idea, but the paths and parameters differ. Use a Dbollo SDK or call the HTTP API directly. See [Migrating from Apollo](#migrating-from-apollo).
+No. Dbollo's long polling follows Apollo's idea, but the paths and parameters differ. Use a Dbollo SDK or call the HTTP API directly. Configuration can be imported in one go with `dbollo import-apollo`; see [Migrating from Apollo](#migrating-from-apollo).
 </details>
 
 <details>
@@ -704,9 +764,9 @@ Roadmap:
 - [x] Scheduled releases, release windows and change freezes
 - [x] Reliable webhook delivery and delivery log
 - [x] Password change in the console
+- [x] Import configuration from Apollo (`dbollo import-apollo`)
 - [ ] OIDC / LDAP single sign-on
 - [ ] Publish SDKs to Maven Central, PyPI and npm, and publish a Docker image
-- [ ] A tool to import configuration from Apollo
 
 ## Contributing
 

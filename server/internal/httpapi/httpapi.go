@@ -277,6 +277,14 @@ func (h *Server) routes() {
 		}
 		respond(w, map[string]bool{"ok": true}, h.S.ReplaceText(principal(r), scope(r), in.Text))
 	}))
+	m.HandleFunc("PUT "+base+"/items", a(func(w http.ResponseWriter, r *http.Request) {
+		var in core.ReplaceItemsInput
+		if !decode(w, r, &in) {
+			return
+		}
+		x, err := h.S.ReplaceItems(principal(r), scope(r), in)
+		respond(w, x, err)
+	}))
 	m.HandleFunc("POST "+base+"/discard", a(func(w http.ResponseWriter, r *http.Request) {
 		respond(w, map[string]bool{"ok": true}, h.S.DiscardDraft(principal(r), scope(r)))
 	}))

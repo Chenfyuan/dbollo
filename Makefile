@@ -3,7 +3,7 @@ VERSION ?= $(shell git describe --tags --always 2>/dev/null || echo dev)
 BIN     ?= bin/dbollo
 LDFLAGS := -s -w -X main.version=$(VERSION)
 
-.PHONY: all web build run demo test test-go test-web test-java test-python test-node test-mysql test-postgres load load-cluster bench dist docker clean
+.PHONY: all web build run demo test test-go test-web test-java test-python test-node test-mysql test-postgres load load-cluster bench apollo-e2e dist docker clean
 
 all: build
 
@@ -56,6 +56,9 @@ load-cluster:   ## 压测 3 副本集群（同一进程内），DBOLLO_TEST_DB �
 
 bench:          ## 完整压测（docs/BENCHMARK.md）：独立进程跑 SQLite 与 PostgreSQL / MySQL 单副本、三副本（需要 Docker），结果写到 bench/results/
 	./bench/run.sh
+
+apollo-e2e:     ## 用 Docker 起双环境 Apollo 2.4.0，实测 dbollo import-apollo（需要 Docker、jq、Python 3 + pyyaml）
+	./deploy/apollo-e2e/run.sh
 
 dist: web       ## 交叉编译 linux/darwin/windows 发行包到 dist/
 	./scripts/dist.sh $(VERSION)

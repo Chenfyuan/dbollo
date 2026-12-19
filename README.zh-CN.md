@@ -555,23 +555,82 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -d '{"title":"CI 自动发布"}' 
 
 ## 从 Apollo 迁移
 
-Dbollo 目前**没有**自动导入工具，Apollo 客户端也不能直接连 Dbollo（客户端接口不同）。概念基本一一对应，迁移思路如下：
+`dbollo import-apollo` 一条命令就能把 Apollo 的应用、环境、集群、命名空间（含公共命名空间和关联关系）和**已发布**的配置导进 Dbollo。可以先预览再导入，也可以重复执行：再跑一次只会同步 Apollo 那边新的变化。
+
+### 导入配置
+
+读取 Apollo 有三种方式，选一种：
+
+| 方式 | 参数 | 适合 |
+| --- | --- | --- |
+| 直接读 ConfigDB | `--apollo-db 环境=DSN`，每个环境一个 | 能连上 Apollo 数据库时首选。只需要只读账号，能准确认出公共命名空间属于哪个应用 |
+| Open API | `--apollo-portal URL --apollo-token TOKEN` | 拿不到数据库权限时。token 在 Apollo「开放平台授权管理」里创建，并授权给要导入的应用 |
+| 快照文件 | `--snapshot FILE` | Apollo 和 Dbollo 网络不通时。先在能连 Apollo 的机器上用 `--export FILE` 导出，再拷过去导入 |
+
+```bash
+export DBOLLO_PASSWORD=...   # Dbollo 用户的密码，默认用户 admin（--user 修改）
+
+# 1. 预览：只对比，不写入
+dbollo import-apollo \
+  --apollo-db DEV=mysql://reader:***@10.0.0.5:3306/ApolloConfigDB \
+  --apollo-db PRO=mysql://reader:***@10.0.1.5:3306/ApolloConfigDB \
+  --server http://dbollo.internal:8080 --dry-run
+
+# 2. 确认无误后去掉 --dry-run 正式导入。之后随时可以再跑，只会同步变化
+```
+
+输出会列出要创建的应用、集群、命名空间和关联，以及每个命名空间实例的结果：将发布、已发布、待审批、无变化、跳过或失败，并带上新增、修改、删除的 key。有失败时退出码为 1，`--report FILE` 可以另存一份 JSON 报告。
+
+对应关系：
 
 | Apollo | Dbollo |
 | --- | --- |
-| AppId | 应用 ID（小写字母、数字和 `_ . -`，2～64 个字符） |
-| 环境（每个环境一套服务） | 同一个实例里的环境 |
-| 集群、命名空间 | 集群、命名空间（含集群回退到 default） |
-| 公共 Namespace 与关联 | 公共命名空间与关联覆盖 |
-| 灰度规则 | 灰度（另外支持比例） |
-| 发布审核 | 发布审批 |
+| AppId | 应用 ID，默认转成小写（`SampleApp` → `sampleapp`），可用 `--app-map SampleApp=sample-app` 改名 |
+| 环境 | 同名环境，可用 `--env-map PROD=PRO` 对应。Dbollo 里没有的环境会报错，加 `--create-envs` 自动创建 |
+| 集群 | 同名集群，缺的自动创建 |
+| 私有命名空间 | 同名命名空间，保留后缀（如 `datasource.json`）。properties、json、yaml / yml 格式不变，xml 和 txt 按文本保存 |
+| 公共命名空间与关联 | 公共命名空间与关联覆盖，Apollo 关联层的发布成为 Dbollo 的覆盖层 |
+| 最新一次有效发布 | 写入草稿后发布为新版本，版本备注里记下 Apollo 的发布名和时间 |
+| 配置项注释 | 配置项注释 |
+
+常用参数：`--apps`、`--envs` 只导入一部分；`--no-publish` 只写草稿不发布；`--secret-keys default` 把密码、token 一类的 key 设为敏感配置。注意敏感配置只有带令牌的客户端才能读到，先给应用配好令牌再用。完整参数见 `dbollo import-apollo -h`。
+
+导入过程的保护：
+
+- 通过 Dbollo 的管理 API 写入，和在控制台操作一样经过权限、校验、审计、推送和 Webhook，单机和多副本都适用。
+- 每个命名空间先整体替换草稿再发布；和 Dbollo 当前版本一致的不会再发新版本，所以重复执行不会多出版本。
+- Dbollo 里有人改过但还没发布的命名空间会跳过，确认可以覆盖再加 `--overwrite-drafts`。
+- 开启了发布审批的命名空间会提交发布申请；被发布窗口或变更冻结拦下的报失败，草稿已经写入。
+- 读取 Apollo 只用查询，不会改动 Apollo。快照文件里是明文配置，权限设为 0600，用完请删除。
+
+### 不会导入或有差异的地方
+
+- 灰度分支和未发布的修改：只导入最新一次有效发布，结果里会提示这两种情况。
+- 用户、权限、Open API 令牌和发布历史。
+- Dbollo 存不了的 key（只允许字母、数字和 `_ . - : [ ] / @`）：默认让这个命名空间失败，加 `--skip-invalid-keys` 跳过这些 key。
+- Apollo 关联层发布的 JSON / YAML 会整篇替换公共层，Dbollo 会深度合并，公共层独有的字段会保留下来。结果里会提示核对。
+- Apollo 的关联按环境和集群生效，Dbollo 的关联按应用生效，所有环境都会拿到公共配置。
+- 用 Open API 读取 Apollo 2.5 以前的版本时，查不到公共命名空间属于哪个应用。只出现在一个应用里时按那个应用处理并提示；出现在多个应用里时用 `--public-owner TEST1.redis=InfraCommon` 指定，或者改用 `--apollo-db`。
+
+### 实测
+
+[`deploy/apollo-e2e/run.sh`](deploy/apollo-e2e/) 会用 Docker 起一套 DEV、PRO 两个环境的 Apollo 2.4.0，造好 4 个应用、6 种格式、公共命名空间和覆盖、额外集群、灰度分支和未发布的修改，然后分别用 Open API 和 ConfigDB 导入两个全新的 Dbollo，再逐个比较客户端从两边拿到的配置。35 个命名空间实例里 33 个完全一致，另外 2 个是上面列出的预期差异（跳过的 key、YAML 关联的深度合并）；第二次导入没有任何改动。目前只在 Apollo 2.4.0 上实测过；直读 ConfigDB 用到的表和字段在 Apollo 1.x 里也有，但没有实测。
+
+### 切换客户端
+
+Apollo 客户端不能直接连 Dbollo（接口不同），需要换成 Dbollo SDK：
+
+| Apollo | Dbollo |
+| --- | --- |
 | Portal / Open API Token | 控制台 / “Open API 读写与发布”令牌 |
 | Java 客户端、`@Value` 热更新 | Java SDK、Spring Boot Starter |
 | `@ApolloConfigChangeListener` | `addChangeListener` / `DbolloConfigChangedEvent` |
+| 灰度规则 | 灰度（另外支持比例） |
+| 发布审核 | 发布审批 |
 
-1. 在 Dbollo 中建好应用、环境、集群和命名空间。
-2. 用 Apollo Open API 导出配置，再用 Dbollo Open API（`PUT .../items/{key}` 或 `PUT .../text`）写入草稿并发布。
-3. 把应用的客户端依赖换成 Dbollo SDK，先在测试环境用灰度验证，再逐个环境切换。
+1. 用 `import-apollo` 导入配置，在控制台核对。
+2. 把应用的客户端依赖换成 Dbollo SDK，先在测试环境用灰度验证，再逐个环境切换。
+3. 切换期间以 Apollo 为准，Apollo 上的改动再跑一次导入就会同步过来。全部切换完成后，停掉 Apollo 上的修改。
 
 ## 测试与质量
 
@@ -609,13 +668,14 @@ dbollo/
 │   ├── internal/push/         # 进程内推送中心（跨副本由 core 的事件表转发）
 │   ├── internal/secure/       # 加密、会话、令牌
 │   ├── internal/httpapi/      # HTTP 接口与指标
+│   ├── internal/apolloimport/ # dbollo import-apollo：从 Apollo 导入
 │   ├── internal/webui/        # 内嵌的前端构建产物
 │   └── sdk/dbollo/            # Go SDK
 ├── sdk/java/                  # Java SDK 与 Spring Boot Starter（Maven）
 ├── sdk/python/                # Python SDK（同步 + asyncio）
 ├── sdk/node/                  # Node.js SDK（TypeScript，ESM + CommonJS）
 ├── web/                       # React + TypeScript 控制台
-├── deploy/                    # docker-compose 与 Kubernetes 多副本部署示例
+├── deploy/                    # docker-compose 与 Kubernetes 多副本部署示例，Apollo 导入实测脚本
 ├── docs/                      # 设计说明与截图
 ├── scripts/dist.sh            # 多平台发行包构建
 ├── Dockerfile
@@ -627,7 +687,7 @@ dbollo/
 <details>
 <summary><b>Apollo 的客户端能直接连 Dbollo 吗？</b></summary>
 
-不能。Dbollo 的长轮询沿用了 Apollo 的思路，但接口路径和参数不同。请使用 Dbollo 的 SDK，或直接调用 HTTP 接口。迁移方法见[从 Apollo 迁移](#从-apollo-迁移)。
+不能。Dbollo 的长轮询沿用了 Apollo 的思路，但接口路径和参数不同。请使用 Dbollo 的 SDK，或直接调用 HTTP 接口。配置可以用 `dbollo import-apollo` 一次导入，见[从 Apollo 迁移](#从-apollo-迁移)。
 </details>
 
 <details>
@@ -702,9 +762,9 @@ Dbollo 是一个新项目，1.0.0 于 2026-12-18 发布，之后的功能记在 
 - [x] 定时发布、发布窗口与变更冻结
 - [x] Webhook 可靠投递与投递记录
 - [x] 控制台修改密码
+- [x] 从 Apollo 导入配置（`dbollo import-apollo`）
 - [ ] OIDC / LDAP 单点登录
 - [ ] SDK 发布到 Maven Central、PyPI、npm，发布 Docker 镜像
-- [ ] 从 Apollo 导入配置的工具
 
 ## 参与贡献
 

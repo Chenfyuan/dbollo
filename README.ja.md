@@ -557,23 +557,82 @@ API の一覧は[設計ドキュメント · API 一覧](docs/DESIGN.md#9-接口
 
 ## Apollo からの移行
 
-Dbollo にはまだ自動インポートツールが**ありません**。また、クライアント API が異なるため Apollo のクライアントは Dbollo に直接接続できません。概念はほぼ 1 対 1 で対応します。
+`dbollo import-apollo` を使うと、Apollo のアプリ、環境、クラスター、ネームスペース（公開ネームスペースと関連付けを含む）と**公開済み**の設定を、コマンド 1 つで Dbollo にインポートできます。インポート前にプレビューでき、何度でも実行できます。再実行すると、前回以降に Apollo で変わった分だけが反映されます。
+
+### 設定のインポート
+
+Apollo の読み取り方法は 3 つあり、どれか 1 つを選びます。
+
+| 方法 | オプション | 向いている場面 |
+| --- | --- | --- |
+| ConfigDB を直接読む | `--apollo-db 環境=DSN`（環境ごとに 1 つ） | Apollo のデータベースに接続できるなら最適です。読み取り専用アカウントで十分で、公開ネームスペースの所有アプリも正確にわかります |
+| Open API | `--apollo-portal URL --apollo-token TOKEN` | データベースの権限がもらえないとき。トークンは Apollo の「開放平台授権管理」で作成し、インポートするアプリに権限を付けます |
+| スナップショットファイル | `--snapshot FILE` | Apollo と Dbollo のネットワークがつながっていないとき。Apollo に届くマシンで `--export FILE` で書き出し、ファイルを持ち込んでからインポートします |
+
+```bash
+export DBOLLO_PASSWORD=...   # Dbollo ユーザーのパスワード。既定のユーザーは admin（--user で変更）
+
+# 1. プレビュー：比較のみで書き込まない
+dbollo import-apollo \
+  --apollo-db DEV=mysql://reader:***@10.0.0.5:3306/ApolloConfigDB \
+  --apollo-db PRO=mysql://reader:***@10.0.1.5:3306/ApolloConfigDB \
+  --server http://dbollo.internal:8080 --dry-run
+
+# 2. 問題なければ --dry-run を外して実行。その後もいつでも再実行して差分を反映できます
+```
+
+出力には作成するアプリ、クラスター、ネームスペース、関連付けと、ネームスペースインスタンスごとの結果（公開予定、公開済み、承認待ち、変更なし、スキップ、失敗）が、追加・変更・削除された key とともに表示されます。失敗があると終了コードは 1 になり、`--report FILE` で JSON のレポートも保存できます。
+
+対応関係：
 
 | Apollo | Dbollo |
 | --- | --- |
-| AppId | アプリ ID（英小文字、数字、`_ . -`、2〜64 文字） |
-| 環境（環境ごとにデプロイ） | 1 インスタンス内の環境 |
-| クラスター、ネームスペース | クラスター、ネームスペース（`default` へのフォールバックあり） |
-| 公開 Namespace と関連付け | 公開ネームスペースと関連付けによる上書き |
-| グレールール | グレーリリース（割合も指定可能） |
-| 公開レビュー | 公開承認 |
+| AppId | アプリ ID。既定で小文字に変換します（`SampleApp` → `sampleapp`）。`--app-map SampleApp=sample-app` で名前を変えられます |
+| 環境 | 同名の環境。`--env-map PROD=PRO` で対応付けます。Dbollo にない環境はエラーになり、`--create-envs` を付けると自動で作成します |
+| クラスター | 同名のクラスター。足りないものは自動で作成します |
+| 非公開ネームスペース | 同名のネームスペース。拡張子は残します（例：`datasource.json`）。properties、json、yaml / yml は形式そのまま、xml と txt はテキストとして保存します |
+| 公開ネームスペースと関連付け | 公開ネームスペースと関連付けによる上書き。Apollo の関連付け側の公開が Dbollo の上書き層になります |
+| 最新の有効な公開 | 下書きに書き込んで新しいバージョンとして公開し、バージョンのコメントに Apollo の公開名と時刻を残します |
+| 設定項目のコメント | 設定項目のコメント |
+
+よく使うオプション：`--apps` と `--envs` で一部だけインポートします。`--no-publish` は下書きだけ書き込み、公開しません。`--secret-keys default` はパスワードやトークンのような key を機密設定にします。機密設定はトークンを持つクライアントしか読めないので、先にアプリのトークンを用意してください。すべてのオプションは `dbollo import-apollo -h` で確認できます。
+
+インポートを安全にする仕組み：
+
+- Dbollo の管理 API 経由で書き込むため、コンソールでの操作と同じく権限、検証、監査ログ、プッシュ、Webhook がすべて働きます。単一ノードでも複数レプリカでも同じです。
+- ネームスペースごとに下書きを丸ごと置き換えてから公開します。Dbollo の現在のバージョンと同じなら新しいバージョンは作らないので、再実行してもバージョンは増えません。
+- Dbollo 側に未公開の編集があるネームスペースはスキップします。破棄してよいと確認できたら `--overwrite-drafts` を付けます。
+- 公開承認が必要なネームスペースでは公開申請を出します。リリースウィンドウや変更凍結で止められたものは失敗として報告し、下書きは書き込まれた状態になります。
+- Apollo には参照だけで、変更はしません。スナップショットファイルには平文の設定が入るため、権限 0600 で書き出します。使い終わったら削除してください。
+
+### インポートされないもの・違いが出るところ
+
+- グレーブランチと未公開の編集：最新の有効な公開だけをインポートし、どちらの場合もレポートで知らせます。
+- ユーザー、権限、Open API トークン、公開履歴。
+- Dbollo が保存できない key（英字、数字、`_ . - : [ ] / @` のみ使えます）：既定ではそのネームスペースを失敗にします。`--skip-invalid-keys` を付けるとその key だけを飛ばします。
+- Apollo では関連付け側で公開した JSON / YAML が公開層を丸ごと置き換えますが、Dbollo は 2 つを深くマージするため、公開層にしかないフィールドが残ります。レポートで確認を促します。
+- Apollo の関連付けは環境とクラスターごとに効きますが、Dbollo の関連付けはアプリ単位なので、すべての環境に公開設定が届きます。
+- Apollo 2.5 より前の Open API では、公開ネームスペースの所有アプリが読めません。1 つのアプリにしかなければそのアプリが所有者とみなし、警告を出します。複数のアプリにあるときは `--public-owner TEST1.redis=InfraCommon` で指定するか、`--apollo-db` を使ってください。
+
+### 実際の Apollo での検証
+
+[`deploy/apollo-e2e/run.sh`](deploy/apollo-e2e/) は Docker で DEV と PRO の 2 環境を持つ Apollo 2.4.0 を起動し、4 つのアプリ、6 種類の形式、上書き付きの公開ネームスペース、追加のクラスター、グレーブランチ、未公開の編集を用意します。そのうえで Open API と ConfigDB の両方から新しい Dbollo 2 台にインポートし、クライアントが両方から受け取る設定を比べます。35 個のネームスペースインスタンスのうち 33 個は完全に一致し、残り 2 個は上で挙げた想定どおりの違い（スキップした key と、YAML の関連付けの深いマージ）です。2 回目のインポートでは何も変わりません。検証したのは Apollo 2.4.0 だけです。ConfigDB の読み取りで使うテーブルと列は Apollo 1.x にもありますが、検証はしていません。
+
+### クライアントの切り替え
+
+Apollo のクライアントはクライアント API が異なるため Dbollo に直接接続できません。Dbollo SDK に切り替えます。
+
+| Apollo | Dbollo |
+| --- | --- |
 | Portal / Open API トークン | コンソール / 「Open API 読み書きと公開」トークン |
 | Java クライアント、`@Value` のホットリロード | Java SDK、Spring Boot Starter |
 | `@ApolloConfigChangeListener` | `addChangeListener` / `DbolloConfigChangedEvent` |
+| グレールール | グレーリリース（割合も指定可能） |
+| 公開レビュー | 公開承認 |
 
-1. Dbollo でアプリ、環境、クラスター、ネームスペースを作成します。
-2. Apollo の Open API で設定をエクスポートし、Dbollo の Open API（`PUT .../items/{key}` または `PUT .../text`）で下書きに書き込んで公開します。
-3. 各アプリのクライアント依存を Dbollo SDK に切り替え、テスト環境でグレーリリースを使って確認してから、環境ごとに移行します。
+1. `import-apollo` で設定をインポートし、コンソールで確認します。
+2. 各アプリのクライアント依存を Dbollo SDK に切り替え、テスト環境でグレーリリースを使って確認してから、環境ごとに移行します。
+3. 切り替え中は Apollo を正とし、Apollo で変更したらインポートを再実行して反映します。すべてのアプリが移行したら、Apollo での変更をやめます。
 
 ## テスト
 
@@ -611,13 +670,14 @@ dbollo/
 │   ├── internal/push/         # プロセス内プッシュハブ（レプリカ間は core のイベントテーブルで中継）
 │   ├── internal/secure/       # 暗号化、セッション、トークン
 │   ├── internal/httpapi/      # HTTP API とメトリクス
+│   ├── internal/apolloimport/ # dbollo import-apollo：Apollo からのインポート
 │   ├── internal/webui/        # 内蔵するコンソールのビルド成果物
 │   └── sdk/dbollo/            # Go SDK
 ├── sdk/java/                  # Java SDK と Spring Boot Starter（Maven）
 ├── sdk/python/                # Python SDK（同期 + asyncio）
 ├── sdk/node/                  # Node.js SDK（TypeScript、ESM + CommonJS）
 ├── web/                       # React + TypeScript コンソール
-├── deploy/                    # docker-compose と Kubernetes の複数レプリカ構成例
+├── deploy/                    # docker-compose と Kubernetes の複数レプリカ構成例、Apollo インポートの実環境テスト
 ├── docs/                      # 設計ドキュメントとスクリーンショット
 ├── scripts/dist.sh            # 複数プラットフォーム向けアーカイブのビルド
 ├── Dockerfile
@@ -629,7 +689,7 @@ dbollo/
 <details>
 <summary><b>Apollo のクライアントで Dbollo に接続できますか？</b></summary>
 
-できません。Dbollo のロングポーリングは Apollo の考え方を踏襲していますが、パスとパラメーターが異なります。Dbollo の SDK を使うか、HTTP API を直接呼んでください。[Apollo からの移行](#apollo-からの移行)も参照してください。
+できません。Dbollo のロングポーリングは Apollo の考え方を踏襲していますが、パスとパラメーターが異なります。Dbollo の SDK を使うか、HTTP API を直接呼んでください。設定は `dbollo import-apollo` で一度にインポートできます。[Apollo からの移行](#apollo-からの移行)を参照してください。
 </details>
 
 <details>
@@ -704,9 +764,9 @@ Dbollo は新しいプロジェクトです。1.0.0 は 2026-12-18 にリリー�
 - [x] 予約公開、リリースウィンドウ、変更凍結
 - [x] 信頼性の高い Webhook 配信と配信記録
 - [x] コンソールでのパスワード変更
+- [x] Apollo からの設定のインポート（`dbollo import-apollo`）
 - [ ] OIDC / LDAP シングルサインオン
 - [ ] SDK の Maven Central、PyPI、npm への公開と Docker イメージの公開
-- [ ] Apollo から設定をインポートするツール
 
 ## コントリビュート
 

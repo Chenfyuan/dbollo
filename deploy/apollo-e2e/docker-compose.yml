@@ -1,0 +1,49 @@
+# Two-environment Apollo (DEV + PRO) for testing `dbollo import-apollo`.
+services:
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_ROOT_PASSWORD: apollo
+    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_unicode_ci"]
+    volumes:
+      - ./sql:/docker-entrypoint-initdb.d:ro
+    ports: ["13306:3306"]
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-papollo"]
+      interval: 3s
+      retries: 60
+  apollo-config-dev:
+    image: apolloconfig/apollo-configservice:2.4.0
+    depends_on: {mysql: {condition: service_healthy}}
+    environment: &cfgdev
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/ApolloConfigDB?characterEncoding=utf8
+      SPRING_DATASOURCE_USERNAME: apollo
+      SPRING_DATASOURCE_PASSWORD: apollo
+    ports: ["18080:8080"]
+  apollo-admin-dev:
+    image: apolloconfig/apollo-adminservice:2.4.0
+    depends_on: {apollo-config-dev: {condition: service_started}}
+    environment: *cfgdev
+  apollo-config-pro:
+    image: apolloconfig/apollo-configservice:2.4.0
+    depends_on: {mysql: {condition: service_healthy}}
+    environment: &cfgpro
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/ApolloConfigDBPro?characterEncoding=utf8
+      SPRING_DATASOURCE_USERNAME: apollo
+      SPRING_DATASOURCE_PASSWORD: apollo
+    ports: ["18081:8080"]
+  apollo-admin-pro:
+    image: apolloconfig/apollo-adminservice:2.4.0
+    depends_on: {apollo-config-pro: {condition: service_started}}
+    environment: *cfgpro
+  apollo-portal:
+    image: apolloconfig/apollo-portal:2.4.0
+    depends_on: {mysql: {condition: service_healthy}}
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/ApolloPortalDB?characterEncoding=utf8
+      SPRING_DATASOURCE_USERNAME: apollo
+      SPRING_DATASOURCE_PASSWORD: apollo
+      APOLLO_PORTAL_ENVS: dev,pro
+      DEV_META: http://apollo-config-dev:8080
+      PRO_META: http://apollo-config-pro:8080
+    ports: ["18070:8070"]

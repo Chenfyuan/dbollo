@@ -6,6 +6,9 @@
 
 ### 新增
 
+- 从 Apollo 导入：新命令 `dbollo import-apollo`，把 Apollo 的应用、环境、集群、命名空间（含公共命名空间与关联）和最新有效发布导入 Dbollo，配置项注释一起带过来。可通过 Open API、直读各环境 ConfigDB（只读账号即可）或快照文件读取 Apollo；支持 `--dry-run` 预览、重复执行只同步变化、`--apps` / `--envs` 部分导入、`--app-map` / `--env-map` 改名、`--secret-keys` 设为敏感配置、`--export` 导出快照、`--report` 输出 JSON 报告。Dbollo 里有未发布草稿的命名空间默认跳过，开启审批的命名空间提交发布申请
+- 新接口 `PUT /api/apps/{app}/envs/{env}/clusters/{cluster}/namespaces/{ns}/items`：在一个事务里把草稿整体替换为给定的配置项（含注释和敏感标记），`dryRun` 只返回新增 / 修改 / 删除的 key；审计记为 `item.replace`
+- `deploy/apollo-e2e/run.sh`：用 Docker 起双环境 Apollo 2.4.0、造数据、两种方式导入并逐个比对客户端拿到的配置
 - 压测报告 [docs/BENCHMARK.md](docs/BENCHMARK.md)（英文版 `docs/BENCHMARK.en.md`）与可复现的压测工具 `bench/`（`make bench`）：拉取吞吐与延迟、最多 1.5 万个 SSE 长连接的推送延迟 / 内存 / goroutine / 空闲 CPU / GC 停顿、发布吞吐、三副本跨副本推送，以及裸 `net/http` 对照组
 - `/metrics` 新增 Go 运行时指标：`go_goroutines`、`go_memstats_heap_inuse_bytes`、`go_memstats_sys_bytes`、`go_gc_cycles_total`、`go_gc_pause_seconds_total`、`go_gc_pause_max_recent_seconds`
 - 高可用：存储层支持 MySQL 8 与 PostgreSQL 13+（`-db` / `DBOLLO_DB`），同一个二进制可多副本部署在负载均衡后面；不设置时仍为 SQLite 单机，行为不变

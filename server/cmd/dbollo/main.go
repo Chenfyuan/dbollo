@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Chenfyuan/dbollo/server/internal/apolloimport"
 	"github.com/Chenfyuan/dbollo/server/internal/core"
 	"github.com/Chenfyuan/dbollo/server/internal/httpapi"
 	"github.com/Chenfyuan/dbollo/server/internal/secure"
@@ -26,6 +27,9 @@ import (
 var version = "dev"
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "import-apollo" {
+		os.Exit(apolloimport.Run(os.Args[2:], os.Stdout, os.Stderr))
+	}
 	addr := flag.String("addr", envOr("DBOLLO_ADDR", ":8080"), "listen address")
 	data := flag.String("data", envOr("DBOLLO_DATA", "./data"), "data directory (database and master key)")
 	dsn := flag.String("db", envOr("DBOLLO_DB", ""), "database: empty for SQLite in -data, or mysql://user:pass@host:3306/db, postgres://user:pass@host:5432/db")

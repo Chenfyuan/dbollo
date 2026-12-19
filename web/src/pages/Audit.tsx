@@ -7,7 +7,7 @@ import { Empty, fmtTime, useLoad } from '../ui'
 const names: Record<string, string> = {
   'app.create': '创建了应用', 'app.update': '修改了应用', 'app.delete': '删除了应用', 'cluster.create': '创建了集群',
   'namespace.create': '创建了命名空间', 'namespace.update': '修改了命名空间设置', 'namespace.delete': '删除了命名空间',
-  'item.set': '修改了配置', 'item.delete': '删除了配置', 'item.text': '以文本方式编辑了配置', 'item.reveal': '查看了敏感配置',
+  'item.set': '修改了配置', 'item.delete': '删除了配置', 'item.text': '以文本方式编辑了配置', 'item.replace': '整体替换了配置（导入）', 'item.reveal': '查看了敏感配置',
   'draft.discard': '放弃了草稿', 'draft.sync': '同步了配置到', 'release.publish': '发布了', 'release.gray': '灰度发布了',
   'release.rollback': '回滚了', 'release.promote': '全量了灰度', 'gray.rules': '调整了灰度规则', 'gray.promote': '全量了灰度', 'gray.abort': '撤销了灰度',
   'request.open': '提交了发布申请', 'request.approve': '批准了发布申请', 'request.rejected': '驳回了发布申请', 'request.closed': '撤回了发布申请', 'request.stale': '发布申请已失效',

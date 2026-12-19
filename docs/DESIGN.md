@@ -12,6 +12,8 @@
 - [8. 安全设计](#8-安全设计)
 - [9. 接口一览](#9-接口一览)
 - [10. 取舍与后续规划](#10-取舍与后续规划)
+- [11. 高可用](#11-高可用)
+- [12. 从 Apollo 导入](#12-从-apollo-导入)
 
 ---
 
@@ -391,6 +393,7 @@ order-service / PRO / default / common.redis  ← 关联层（只存 order-servi
 | GET | `` | 命名空间状态：草稿、待发布改动、校验结果、灰度、待审批申请 |
 | PUT / DELETE | `/items/{key}` | 新增或修改 / 删除一个配置项 |
 | PUT | `/text` | 以文本方式整体保存草稿 |
+| PUT | `/items` | 把草稿整体替换为给定的配置项，可 `dryRun` 只看差异（见 12.4） |
 | POST | `/discard` | 放弃草稿改动 |
 | POST | `/publish` | 发布（开启审批时为提交申请；可带灰度规则） |
 | GET | `/releases`、`/releases/{id}` | 发布历史与版本详情 |
@@ -445,7 +448,8 @@ order-service / PRO / default / common.redis  ← 关联层（只存 order-servi
 2. ~~公共命名空间与关联覆盖~~（已完成）。
 3. ~~Java（含 Spring 集成）、Python、Node.js SDK~~（已完成）。
 4. ~~定时发布、发布窗口与变更冻结~~（已完成）。
-5. 对接企业 SSO（OIDC / LDAP）。
+5. ~~从 Apollo 导入~~（已完成，见第 12 节）。
+6. 对接企业 SSO（OIDC / LDAP）。
 
 ---
 
@@ -518,3 +522,82 @@ Webhook 用事务发件箱（outbox）实现，单机和多副本走同一套逻
 
 不同通知可能由不同副本并行投递，重试也会让后发生的通知先到，所以不保证顺序；接收方应以请求体里的 `releaseId` 和时间为准。
 
+---
+
+## 12. 从 Apollo 导入
+
+`dbollo import-apollo` 是同一个二进制的子命令，代码在 `server/internal/apolloimport`。用法见 README 的“从 Apollo 迁移”，这里记录设计。
+
+### 12.1 两步走：快照 + 对比写入
+
+```mermaid
+flowchart LR
+  subgraph 读取[读取 Apollo（三选一）]
+    O[Open API<br/>Portal + token]
+    C[(各环境 ConfigDB<br/>只读查询)]
+    F[快照文件]
+  end
+  S[Snapshot<br/>纯 JSON]
+  I[importer<br/>对比 + 计划]
+  D[Dbollo 管理 API<br/>/api/*]
+  O --> S
+  C --> S
+  F --> S
+  S -. "--export 另存" .-> F
+  S --> I --> D
+```
+
+1. **读取**：Source 把 Apollo 读成一个 `Snapshot`：应用、每个应用自己定义的命名空间（AppNamespace）、每个环境的集群、每个命名空间实例的**最新有效发布**、工作区里的注释，以及全部公共命名空间和它们的所属应用。快照是纯 JSON，可以保存（`--export`）、审阅、拷到另一个网络再导入。
+2. **写入**：importer 通过 Dbollo 的管理 API 对比快照和 Dbollo 的现状，只做有差异的部分。走 HTTP 而不是直接写库，是为了复用权限、校验、审计、推送、Webhook 和多副本事件，导入和在控制台手工操作没有区别。
+
+### 12.2 读取 Apollo
+
+| | Open API | ConfigDB |
+| --- | --- | --- |
+| 应用 | `GET /apps/authorized`（或 `--apps`） | `App` |
+| 环境、集群 | `GET /apps/{app}/envclusters` | 每个环境一个库；`Cluster` 中 `ParentClusterId = 0` 的是主集群，其余是灰度分支 |
+| 命名空间实例 | `GET .../clusters/{c}/namespaces`（含工作区配置项） | `Namespace`、`Item` |
+| 最新有效发布 | `GET .../namespaces/{ns}/releases/latest` | `Release` 中 `IsAbandoned = 0 AND IsDeleted = 0` 的最大 `Id`（与 Apollo 的 `findLatestActiveRelease` 一致；回滚会把被回滚的版本标记为 abandoned） |
+| 灰度分支 | `GET .../namespaces/{ns}/branches` | 灰度分支集群下的 `Namespace` |
+| 公共命名空间归属 | Apollo 2.5+：`GET /apps/{app}/appnamespaces`；更早的版本查不到 | `AppNamespace.IsPublic` |
+
+“未发布的修改”的判断：工作区配置项（去掉空行和注释行）和最新发布的内容不一致。
+
+Apollo 2.5 以前的 Open API 只告诉我们一个命名空间是公共的，不告诉它是本应用的还是关联来的。处理方式：`--public-owner` 指定的优先；只出现在一个被读取的应用里时，假定该应用是所属应用并给出警告；出现在多个应用里时不猜，该公共命名空间相关的命名空间实例都报失败，提示用 `--public-owner` 或改用 `--apollo-db`。
+
+ConfigDB 读取在每个库上开一个只读、可重复读的事务，所有查询看到同一个时间点的数据。
+
+### 12.3 写入 Dbollo
+
+按顺序：
+
+1. **环境**：Apollo 环境按 `--env-map` 或原名对应；Dbollo 没有的环境默认报错并跳过，`--create-envs` 时创建（需要管理员）。
+2. **应用、集群、自有命名空间**：不存在的创建。AppId 默认转小写，冲突（两个 Apollo 应用落到同一个 Dbollo ID）或不合法时报错，用 `--app-map` 解决。已存在的命名空间只检查格式是否一致，不修改其设置。
+3. **关联**：在 Apollo 里出现在某个应用的集群中、但不是它自己定义的命名空间，是关联来的公共命名空间，在 Dbollo 里建立应用级关联。所属应用必须在本次导入里或已经在 Dbollo 里。
+4. **配置**：先导入所有公共命名空间，再导入其他命名空间，这样关联层发布时按新的公共层做合并后校验。每个命名空间实例：
+   - Apollo 里从未发布（包括没有覆盖项的关联）：不做任何事；
+   - Dbollo 草稿有未发布改动：默认跳过（`--overwrite-drafts` 覆盖）；
+   - 用 `PUT .../items` 把草稿整体替换成 Apollo 最新发布的内容，接口返回新增、修改、删除的 key；
+   - 草稿和线上版本一致（替换没有改动且已有线上版本）：记为“无变化”，不发版本；否则发布，标题“从 Apollo 导入”，备注记录 Apollo 的发布名和时间。开启审批的命名空间会得到发布申请。
+
+`--dry-run` 走同样的流程，`PUT .../items` 带 `dryRun: true` 只返回差异，其余写操作全部跳过。
+
+### 12.4 整体替换草稿的接口
+
+`PUT /api/apps/{app}/envs/{env}/clusters/{cluster}/namespaces/{ns}/items`，请求体 `{"items": [{"key","value","comment","secret"}], "dryRun": false}`：
+
+- 在一个事务里把草稿变成给定的配置项：没列出的 key 删除，注释和敏感标记按请求设置；
+- properties 校验每个 key，任何一个不合法整体拒绝（400，`issues` 列出问题 key）；文档格式只接受一项（整篇内容），key 被忽略；
+- 返回 `added`、`changed`（值或敏感标记变化）、`removed`、`comments`（只有注释变化，不需要发布）、`unchanged`；
+- 需要编辑者权限，写审计 `item.replace`。
+
+这个接口不只是给导入用，任何“把配置镜像到 Dbollo”的脚本都可以用它，比逐个 `PUT .../items/{key}` 更快，也不会留下半更新的草稿。
+
+### 12.5 不导入的内容
+
+灰度分支和灰度规则、未发布的修改、用户和权限、Open API 令牌、发布历史。Apollo 关联层的 JSON / YAML 在 Apollo 里整篇替换公共层，在 Dbollo 里深度合并（见 6A.2），两边结果可能不同，导入结果里会提示。
+
+### 12.6 测试
+
+- `apolloimport` 单元测试用一个模拟的 Apollo Open API 和进程内的 Dbollo，覆盖首次导入、预览、重复导入无变化、Apollo 变化后的增量同步、草稿保护、审批、公共命名空间归属的三种情况、应用和环境的改名映射；直读 ConfigDB 的测试在 MySQL 上用 Apollo 官方建表语句（`testdata/apollo_configdb.sql`）建库后运行，CI 的 MySQL 任务会跑。
+- `deploy/apollo-e2e/run.sh` 用 Docker 起真实的 Apollo 2.4.0（DEV + PRO 两个环境），造数据后用两种方式导入，再逐个比较 Apollo 配置服务和 Dbollo 客户端接口返回的配置。
