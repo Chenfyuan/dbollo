@@ -1,0 +1,21 @@
+date:     2026-12-19T02:56:49Z
+commit:   706758d
+cpu:      Intel(R) Xeon(R) Processor @ 2.10GHz x 4
+memory:   15Gi
+kernel:   6.18.44-fc-v3140
+go:       go1.27.5
+settings: WATCHERS=1000,5000,10000,15000 ROUNDS=5 IDLE=45s PULL_CONC=32,256 PULL_DUR=10s PUB_CONC=1,8 PUB_DUR=10s
+date:     2026-12-19T03:01:32Z
+commit:   706758d
+cpu:      Intel(R) Xeon(R) Processor @ 2.10GHz x 4
+memory:   15Gi
+kernel:   6.18.44-fc-v3140
+go:       go1.27.5
+settings: WATCHERS=1000,5000,10000 ROUNDS=5 IDLE=45s PULL_CONC=32,256 PULL_DUR=10s PUB_CONC=1,8 PUB_DUR=10s
+date:     2026-12-19T03:18:56Z
+commit:   706758d
+cpu:      Intel(R) Xeon(R) Processor @ 2.10GHz x 4
+memory:   15Gi
+kernel:   6.18.44-fc-v3140
+go:       go1.27.5
+settings: WATCHERS=1000,5000,10000 ROUNDS=5 IDLE=45s PULL_CONC=32,256 PULL_DUR=10s PUB_CONC=1,8 PUB_DUR=10s

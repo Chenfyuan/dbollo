@@ -217,7 +217,7 @@ sequenceDiagram
 
 单个订阅者的推送延迟（自动化测试）约 1 ms。三副本的数字来自同一进程内的 3 个副本，共用 4 个核，所以拉取吞吐没有随副本数增加。
 
-数据只说明数量级，实际结果取决于硬件和网络。
+数据只说明数量级，实际结果取决于硬件和网络。独立进程、最多 1.5 万个长连接、内存与 GC 停顿、裸 `net/http` 对照和拉取接口 CPU 剖析，见 [压测报告](BENCHMARK.md)。
 
 ---
 
@@ -423,7 +423,7 @@ order-service / PRO / default / common.redis  ← 关联层（只存 order-servi
 | --- | --- |
 | `/healthz` | 健康检查，返回本副本名称 |
 | `/api/cluster` | 管理员：存储类型、各副本存活状态、主节点、订阅连接数 |
-| `/metrics` | Prometheus 指标：`dbollo_http_requests_total`、`dbollo_config_fetches_total`、`dbollo_config_not_modified_total`、`dbollo_releases_total`、`dbollo_push_events_total`、`dbollo_watchers`、`dbollo_webhooks_sent_total`、`dbollo_webhook_errors_total`、`dbollo_webhooks_pending`；多副本时另有 `dbollo_leader`、`dbollo_cluster_events_received_total` |
+| `/metrics` | Prometheus 指标：`dbollo_http_requests_total`、`dbollo_config_fetches_total`、`dbollo_config_not_modified_total`、`dbollo_releases_total`、`dbollo_push_events_total`、`dbollo_watchers`、`dbollo_webhooks_sent_total`、`dbollo_webhook_errors_total`、`dbollo_webhooks_pending`；多副本时另有 `dbollo_leader`、`dbollo_cluster_events_received_total`；Go 运行时：`go_goroutines`、`go_memstats_heap_inuse_bytes`、`go_memstats_sys_bytes`、`go_gc_cycles_total`、`go_gc_pause_seconds_total`、`go_gc_pause_max_recent_seconds`（最近 256 次 GC 的最长停顿） |
 
 ---
 

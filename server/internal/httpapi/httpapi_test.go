@@ -188,7 +188,7 @@ func TestConsoleFlowOverHTTP(t *testing.T) {
 		t.Fatalf("audit %d", len(audit))
 	}
 	m := string(e.doRaw("GET", "/metrics", nil, "", 200))
-	if !strings.Contains(m, "dbollo_releases_total 3") {
+	if !strings.Contains(m, "dbollo_releases_total 3") || !strings.Contains(m, "go_goroutines ") || !strings.Contains(m, "go_gc_pause_max_recent_seconds ") {
 		t.Fatalf("metrics: %s", m)
 	}
 	e.do("GET", "/healthz", nil, 200)

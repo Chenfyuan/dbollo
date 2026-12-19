@@ -6,6 +6,8 @@
 
 ### 新增
 
+- 压测报告 [docs/BENCHMARK.md](docs/BENCHMARK.md)（英文版 `docs/BENCHMARK.en.md`）与可复现的压测工具 `bench/`（`make bench`）：拉取吞吐与延迟、最多 1.5 万个 SSE 长连接的推送延迟 / 内存 / goroutine / 空闲 CPU / GC 停顿、发布吞吐、三副本跨副本推送，以及裸 `net/http` 对照组
+- `/metrics` 新增 Go 运行时指标：`go_goroutines`、`go_memstats_heap_inuse_bytes`、`go_memstats_sys_bytes`、`go_gc_cycles_total`、`go_gc_pause_seconds_total`、`go_gc_pause_max_recent_seconds`
 - 高可用：存储层支持 MySQL 8 与 PostgreSQL 13+（`-db` / `DBOLLO_DB`），同一个二进制可多副本部署在负载均衡后面；不设置时仍为 SQLite 单机，行为不变
 - 跨副本推送：发布、回滚、灰度、公共命名空间和应用设置的变更通过数据库事件表通知其他副本，实测跨副本唤醒约 30 ms（`DBOLLO_EVENT_POLL` 调整轮询间隔）
 - 主节点租约：定时发布与数据清理只在一个副本上执行，主节点退出约 2 秒、被强杀 10 秒内由其他副本接管；崩溃时执行到一半的定时发布会被重新执行

@@ -12,6 +12,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -592,6 +593,26 @@ func (h *Server) metrics(w http.ResponseWriter, r *http.Request) {
 	}
 	fmt.Fprintf(w, "# TYPE dbollo_leader gauge\ndbollo_leader %d\n", leader)
 	fmt.Fprintf(w, "# TYPE dbollo_cluster_events_received_total counter\ndbollo_cluster_events_received_total %d\n", h.S.EventsReceived())
+	writeRuntimeMetrics(w)
+}
+
+// writeRuntimeMetrics adds the Go runtime figures that capacity planning
+// and the benchmark in bench/ need: goroutines, memory and GC pauses.
+func writeRuntimeMetrics(w io.Writer) {
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	var maxPause uint64
+	n := min(ms.NumGC, uint32(len(ms.PauseNs)))
+	for i := uint32(0); i < n; i++ {
+		maxPause = max(maxPause, ms.PauseNs[i])
+	}
+	fmt.Fprintf(w, "# TYPE go_goroutines gauge\ngo_goroutines %d\n", runtime.NumGoroutine())
+	fmt.Fprintf(w, "# TYPE go_memstats_heap_inuse_bytes gauge\ngo_memstats_heap_inuse_bytes %d\n", ms.HeapInuse)
+	fmt.Fprintf(w, "# TYPE go_memstats_sys_bytes gauge\ngo_memstats_sys_bytes %d\n", ms.Sys)
+	fmt.Fprintf(w, "# TYPE go_gc_cycles_total counter\ngo_gc_cycles_total %d\n", ms.NumGC)
+	fmt.Fprintf(w, "# TYPE go_gc_pause_seconds_total counter\ngo_gc_pause_seconds_total %g\n", float64(ms.PauseTotalNs)/1e9)
+	fmt.Fprintf(w, "# HELP go_gc_pause_max_recent_seconds longest stop-the-world pause among the last 256 GC cycles\n")
+	fmt.Fprintf(w, "# TYPE go_gc_pause_max_recent_seconds gauge\ngo_gc_pause_max_recent_seconds %g\n", float64(maxPause)/1e9)
 }
 
 // ---------- helpers ----------

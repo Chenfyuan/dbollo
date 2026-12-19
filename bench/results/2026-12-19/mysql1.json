@@ -1,0 +1,443 @@
+{
+  "label": "mysql1",
+  "started": "2026-12-19T03:09:24Z",
+  "replicas": 1,
+  "client": "linux/amd64, 2 CPUs visible, GOMAXPROCS 2",
+  "keys": 50,
+  "pull": [
+    {
+      "concurrency": 32,
+      "etag": false,
+      "seconds": 10,
+      "requests": 231531,
+      "errors": 0,
+      "perSecond": 23151,
+      "latency": {
+        "n": 231531,
+        "p50Ms": 0.966,
+        "p90Ms": 3.108,
+        "p99Ms": 5.458,
+        "p999Ms": 7.702,
+        "maxMs": 50.03
+      },
+      "serverCpuCores": [
+        1.79
+      ],
+      "servers": [
+        {
+          "url": "http://127.0.0.1:18080",
+          "watchers": 0,
+          "goroutines": 62,
+          "heapInuseMb": 4.595712,
+          "goSysMb": 17.930504,
+          "rssMb": 19.63671875,
+          "gcCycles": 2116,
+          "gcPauseMaxRecentMs": 1.153661,
+          "gcPauseMeanMs": 0.17261645510396975
+        }
+      ]
+    },
+    {
+      "concurrency": 32,
+      "etag": true,
+      "seconds": 10,
+      "requests": 315159,
+      "errors": 0,
+      "perSecond": 31514,
+      "latency": {
+        "n": 315159,
+        "p50Ms": 0.689,
+        "p90Ms": 2.302,
+        "p99Ms": 4.265,
+        "p999Ms": 6.655,
+        "maxMs": 12.489
+      },
+      "serverCpuCores": [
+        1.68
+      ],
+      "servers": [
+        {
+          "url": "http://127.0.0.1:18080",
+          "watchers": 0,
+          "goroutines": 62,
+          "heapInuseMb": 4.472832,
+          "goSysMb": 17.930504,
+          "rssMb": 19.08984375,
+          "gcCycles": 4893,
+          "gcPauseMaxRecentMs": 0.939704,
+          "gcPauseMeanMs": 0.17504329572859187
+        }
+      ]
+    },
+    {
+      "concurrency": 256,
+      "etag": false,
+      "seconds": 10.01,
+      "requests": 281458,
+      "errors": 0,
+      "perSecond": 28114,
+      "latency": {
+        "n": 281458,
+        "p50Ms": 8.496,
+        "p90Ms": 16.534,
+        "p99Ms": 29.537,
+        "p999Ms": 44.143,
+        "maxMs": 71.214
+      },
+      "serverCpuCores": [
+        1.9
+      ],
+      "servers": [
+        {
+          "url": "http://127.0.0.1:18080",
+          "watchers": 0,
+          "goroutines": 287,
+          "heapInuseMb": 8.339456,
+          "goSysMb": 35.232008,
+          "rssMb": 29.671875,
+          "gcCycles": 5919,
+          "gcPauseMaxRecentMs": 2.616672,
+          "gcPauseMeanMs": 0.17859440226389595
+        }
+      ]
+    },
+    {
+      "concurrency": 256,
+      "etag": true,
+      "seconds": 10.01,
+      "requests": 423989,
+      "errors": 0,
+      "perSecond": 42376,
+      "latency": {
+        "n": 423989,
+        "p50Ms": 5.212,
+        "p90Ms": 11.605,
+        "p99Ms": 21.256,
+        "p999Ms": 30.249,
+        "maxMs": 52.495
+      },
+      "serverCpuCores": [
+        1.84
+      ],
+      "servers": [
+        {
+          "url": "http://127.0.0.1:18080",
+          "watchers": 0,
+          "goroutines": 286,
+          "heapInuseMb": 9.650176,
+          "goSysMb": 35.232008,
+          "rssMb": 26.9765625,
+          "gcCycles": 7489,
+          "gcPauseMaxRecentMs": 2.880499,
+          "gcPauseMeanMs": 0.18232924823073843
+        }
+      ]
+    }
+  ],
+  "publish": [
+    {
+      "concurrency": 1,
+      "seconds": 10,
+      "publishes": 1445,
+      "errors": 0,
+      "perSecond": 144.49,
+      "publishLatency": {
+        "n": 1445,
+        "p50Ms": 4.317,
+        "p90Ms": 5.661,
+        "p99Ms": 8.608,
+        "p999Ms": 12.575,
+        "maxMs": 14.745
+      },
+      "editAndPublishLatency": {
+        "n": 1445,
+        "p50Ms": 6.601,
+        "p90Ms": 8.515,
+        "p99Ms": 12.023,
+        "p999Ms": 15.526,
+        "maxMs": 20.313
+      },
+      "serverCpuCores": [
+        0.35
+      ]
+    },
+    {
+      "concurrency": 8,
+      "seconds": 10.03,
+      "publishes": 2006,
+      "errors": 0,
+      "perSecond": 200.09,
+      "publishLatency": {
+        "n": 2006,
+        "p50Ms": 32.411,
+        "p90Ms": 51.996,
+        "p99Ms": 68.123,
+        "p999Ms": 77.248,
+        "maxMs": 81.629
+      },
+      "editAndPublishLatency": {
+        "n": 2006,
+        "p50Ms": 40.426,
+        "p90Ms": 60.651,
+        "p99Ms": 78.983,
+        "p999Ms": 90.052,
+        "maxMs": 101.547
+      },
+      "serverCpuCores": [
+        0.37
+      ]
+    }
+  ],
+  "watch": [
+    {
+      "watchers": 1000,
+      "connectSeconds": 0.1,
+      "rounds": [
+        {
+          "n": 1000,
+          "p50Ms": 14.818,
+          "p90Ms": 17.831,
+          "p99Ms": 18.52,
+          "p999Ms": 18.582,
+          "maxMs": 18.6
+        },
+        {
+          "n": 1000,
+          "p50Ms": 15.644,
+          "p90Ms": 19.5,
+          "p99Ms": 20.45,
+          "p999Ms": 20.538,
+          "maxMs": 20.56
+        },
+        {
+          "n": 1000,
+          "p50Ms": 17.355,
+          "p90Ms": 20.762,
+          "p99Ms": 21.35,
+          "p999Ms": 21.71,
+          "maxMs": 21.717
+        },
+        {
+          "n": 1000,
+          "p50Ms": 21.641,
+          "p90Ms": 25.878,
+          "p99Ms": 26.728,
+          "p999Ms": 26.907,
+          "maxMs": 26.916
+        },
+        {
+          "n": 1000,
+          "p50Ms": 17.423,
+          "p90Ms": 20.884,
+          "p99Ms": 21.88,
+          "p999Ms": 22.074,
+          "maxMs": 22.096
+        }
+      ],
+      "all": {
+        "n": 5000,
+        "p50Ms": 16.727,
+        "p90Ms": 21.761,
+        "p99Ms": 26.358,
+        "p999Ms": 26.847,
+        "maxMs": 26.916
+      },
+      "publishCallMs": [
+        6.351,
+        9.05,
+        7.915,
+        8.663,
+        8.603
+      ],
+      "idleSeconds": 45,
+      "idleCpuCores": [
+        0.01
+      ],
+      "servers": [
+        {
+          "url": "http://127.0.0.1:18080",
+          "watchers": 1000,
+          "goroutines": 2037,
+          "heapInuseMb": 42.92608,
+          "goSysMb": 69.839128,
+          "rssMb": 68.93359375,
+          "gcCycles": 7589,
+          "gcPauseMaxRecentMs": 2.880499,
+          "gcPauseMeanMs": 0.18115568362103043
+        }
+      ],
+      "clientRssMb": 45.19921875
+    },
+    {
+      "watchers": 5000,
+      "connectSeconds": 0.37,
+      "rounds": [
+        {
+          "n": 5000,
+          "p50Ms": 41.44,
+          "p90Ms": 57.764,
+          "p99Ms": 61.421,
+          "p999Ms": 61.822,
+          "maxMs": 61.833
+        },
+        {
+          "n": 5000,
+          "p50Ms": 50.974,
+          "p90Ms": 66.63,
+          "p99Ms": 70.008,
+          "p999Ms": 70.608,
+          "maxMs": 70.777
+        },
+        {
+          "n": 5000,
+          "p50Ms": 40.452,
+          "p90Ms": 56.587,
+          "p99Ms": 60.992,
+          "p999Ms": 62.109,
+          "maxMs": 62.131
+        },
+        {
+          "n": 5000,
+          "p50Ms": 45.938,
+          "p90Ms": 57.376,
+          "p99Ms": 61.302,
+          "p999Ms": 61.629,
+          "maxMs": 61.648
+        },
+        {
+          "n": 5000,
+          "p50Ms": 42.212,
+          "p90Ms": 59.158,
+          "p99Ms": 62.938,
+          "p999Ms": 63.294,
+          "maxMs": 63.332
+        }
+      ],
+      "all": {
+        "n": 25000,
+        "p50Ms": 44.416,
+        "p90Ms": 59.678,
+        "p99Ms": 68.555,
+        "p999Ms": 70.309,
+        "maxMs": 70.777
+      },
+      "publishCallMs": [
+        14.298,
+        12.835,
+        11.449,
+        15.182,
+        10.712
+      ],
+      "idleSeconds": 45,
+      "idleCpuCores": [
+        0.01
+      ],
+      "servers": [
+        {
+          "url": "http://127.0.0.1:18080",
+          "watchers": 5000,
+          "goroutines": 10037,
+          "heapInuseMb": 154.484736,
+          "goSysMb": 251.013432,
+          "rssMb": 233.328125,
+          "gcCycles": 7593,
+          "gcPauseMaxRecentMs": 2.880499,
+          "gcPauseMeanMs": 0.1811259870933755
+        }
+      ],
+      "clientRssMb": 180.9453125
+    },
+    {
+      "watchers": 10000,
+      "connectSeconds": 0.46,
+      "rounds": [
+        {
+          "n": 10000,
+          "p50Ms": 54.237,
+          "p90Ms": 87.208,
+          "p99Ms": 94.707,
+          "p999Ms": 95.394,
+          "maxMs": 95.471
+        },
+        {
+          "n": 10000,
+          "p50Ms": 77.609,
+          "p90Ms": 112.57,
+          "p99Ms": 119.917,
+          "p999Ms": 120.667,
+          "maxMs": 122.682
+        },
+        {
+          "n": 10000,
+          "p50Ms": 71.877,
+          "p90Ms": 102.042,
+          "p99Ms": 108.765,
+          "p999Ms": 109.366,
+          "maxMs": 109.449
+        },
+        {
+          "n": 10000,
+          "p50Ms": 55.541,
+          "p90Ms": 90.407,
+          "p99Ms": 97.244,
+          "p999Ms": 97.875,
+          "maxMs": 98.001
+        },
+        {
+          "n": 10000,
+          "p50Ms": 75.473,
+          "p90Ms": 110.186,
+          "p99Ms": 118.658,
+          "p999Ms": 119.605,
+          "maxMs": 119.929
+        }
+      ],
+      "all": {
+        "n": 50000,
+        "p50Ms": 66.824,
+        "p90Ms": 102.411,
+        "p99Ms": 118.082,
+        "p999Ms": 120.3,
+        "maxMs": 122.682
+      },
+      "publishCallMs": [
+        13.459,
+        27.371,
+        16.804,
+        77.612,
+        29.689
+      ],
+      "idleSeconds": 45,
+      "idleCpuCores": [
+        0.02
+      ],
+      "servers": [
+        {
+          "url": "http://127.0.0.1:18080",
+          "watchers": 10000,
+          "goroutines": 20037,
+          "heapInuseMb": 264.626176,
+          "goSysMb": 501.340536,
+          "rssMb": 454.109375,
+          "gcCycles": 7595,
+          "gcPauseMaxRecentMs": 2.880499,
+          "gcPauseMeanMs": 0.18138153719552338
+        }
+      ],
+      "clientRssMb": 348.79296875
+    }
+  ],
+  "serversAtEnd": [
+    {
+      "url": "http://127.0.0.1:18080",
+      "watchers": 10000,
+      "goroutines": 20037,
+      "heapInuseMb": 341.254144,
+      "goSysMb": 501.60268,
+      "rssMb": 463.5703125,
+      "gcCycles": 7595,
+      "gcPauseMaxRecentMs": 2.880499,
+      "gcPauseMeanMs": 0.18138153719552338
+    }
+  ]
+}

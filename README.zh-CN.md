@@ -508,7 +508,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -d '{"title":"CI 自动发布"}' 
 ## 运维
 
 - **健康检查**：`GET /healthz`，返回中带副本名称 `node`
-- **指标**：`GET /metrics`（Prometheus 格式），包括请求数、配置拉取数、304 次数、发布次数、推送事件数、当前订阅连接数、Webhook 成功 / 失败 / 待投递数；多副本时另有 `dbollo_leader` 和 `dbollo_cluster_events_received_total`
+- **指标**：`GET /metrics`（Prometheus 格式），包括请求数、配置拉取数、304 次数、发布次数、推送事件数、当前订阅连接数、Webhook 成功 / 失败 / 待投递数；多副本时另有 `dbollo_leader` 和 `dbollo_cluster_events_received_total`；Go 运行时指标 `go_goroutines`、`go_memstats_heap_inuse_bytes`、`go_memstats_sys_bytes`、`go_gc_cycles_total`、`go_gc_pause_seconds_total`、`go_gc_pause_max_recent_seconds`
 - **集群状态**：`GET /api/cluster`（管理员），列出各副本、存活状态、当前主节点和订阅连接数
 - **备份**：SQLite 停机后复制整个数据目录即可，不停机时可用 `sqlite3 dbollo.db ".backup backup.db"`；MySQL / PostgreSQL 用各自的备份工具，同时保管好主密钥
 - **滚动升级**：多副本模式下逐个重启副本即可，数据库迁移在启动时加锁执行，多个副本同时启动也只执行一次
@@ -516,6 +516,10 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -d '{"title":"CI 自动发布"}' 
 - **反向代理**：SSE 需要关闭代理缓冲，例如 Nginx 中为 `/v1/watch` 设置 `proxy_buffering off;` 和足够长的 `proxy_read_timeout`
 
 ## 性能
+
+更完整、可复现的压测见 **[压测报告](docs/BENCHMARK.md)**：独立进程、最多 1.5 万个 SSE 长连接、裸 `net/http` 对照组和 CPU 剖析，脚本在 [`bench/`](bench/)。Dbollo 只用 2 个 CPU 核时，一次发布推到 1 万个订阅者的 P99 为 83–113 ms，每个连接约 40 KB，1 万个空闲连接只用 0.01–0.02 核，GC 最长停顿不到 3 ms。
+
+下表是早期的进程内测试（`make load`）。
 
 在一台 4 核云主机上，服务端、数据库与压测程序同机运行（`make load`、`make load-cluster`）。2000 个 SSE 订阅连接，发布一次，统计所有订阅者收到推送的耗时（含发布接口本身耗时）；拉取为 32 并发：
 
@@ -532,7 +536,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -d '{"title":"CI 自动发布"}' 
 - 单个订阅者的推送延迟约 1 ms。
 - 故障切换（3 个进程 + 负载均衡的自动化测试）：强杀 Go SDK 正在连接的副本后，SDK 约 1 秒后重连到其他副本并收到新发布；主节点被杀后由其他副本在 10 秒租约内接管。
 
-作为参照，Apollo 默认每 1 秒扫描一次数据库发现新发布。以上数据只说明数量级，实际结果取决于硬件和网络；2000 个连接以上的规模还没有测过。
+作为参照，Apollo 默认每 1 秒扫描一次数据库发现新发布。以上数据只说明数量级，实际结果取决于硬件和网络；更大规模见[压测报告](docs/BENCHMARK.md)。
 
 ## 与 Apollo 对比
 
@@ -580,6 +584,7 @@ make test-python    # Python SDK 测试（Python 3.10+，先 pip install -e "sdk
 make test-node      # Node.js SDK 测试（Node.js 20+）
 make load           # 本地压测
 make load-cluster   # 三副本压测，需设置 DBOLLO_TEST_DB
+make bench          # 完整压测（docs/BENCHMARK.md），独立进程，PostgreSQL / MySQL 用 Docker
 ```
 
 每次推送到 main，GitHub Actions 会跑 9 个任务：服务端与控制台、MySQL 8.4 与 PostgreSQL 17 上的全部 Go 测试（含集群与 3 进程故障切换）、Java SDK（Java 17 + Spring Boot 3.5、Java 21 + Spring Boot 4.2）、Python SDK（3.10、3.13）、Node.js SDK（20、22）。SDK 的集成测试都连接用仓库代码构建的真实服务端。
@@ -652,7 +657,7 @@ SSE 就是普通的 HTTP 响应，能穿过大多数代理和网关，用 curl �
 <details>
 <summary><b>一个实例能撑多少客户端？</b></summary>
 
-在 4 核机器上测过 2000 个同时订阅的 SSE 连接，推送 p99 约 22 ms，更大规模还没有测。拉取请求由内存缓存直接返回，单机每秒约 5 万次。连接数更多时可以用多副本分摊。
+Dbollo 只用 2 个 CPU 核时，1 万个同时订阅的 SSE 连接推送 P99 为 83–113 ms，内存约 0.4 GB；SQLite 单机 1.5 万连接 P99 为 131 ms，详见[压测报告](docs/BENCHMARK.md)。拉取请求由内存缓存直接返回，每个 CPU 核每秒约 1.5 万次。连接数更多时可以用多副本分摊。
 </details>
 
 <details>

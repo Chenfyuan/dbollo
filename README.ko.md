@@ -510,7 +510,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -d '{"title":"CI 게시"}' $BASE/
 ## 운영
 
 - **헬스 체크**: `GET /healthz`. 레플리카 이름을 `node`로 반환합니다.
-- **메트릭**: `GET /metrics`(Prometheus 형식). 요청 수, 설정 조회 수, 304 횟수, 게시 횟수, 푸시 이벤트 수, 현재 구독 연결 수, Webhook 성공 / 실패 / 대기 수. 여러 레플리카일 때는 `dbollo_leader`와 `dbollo_cluster_events_received_total`도 있습니다.
+- **메트릭**: `GET /metrics`(Prometheus 형식). 요청 수, 설정 조회 수, 304 횟수, 게시 횟수, 푸시 이벤트 수, 현재 구독 연결 수, Webhook 성공 / 실패 / 대기 수. 여러 레플리카일 때는 `dbollo_leader`와 `dbollo_cluster_events_received_total`도 있습니다. Go 런타임 지표: `go_goroutines`, `go_memstats_heap_inuse_bytes`, `go_memstats_sys_bytes`, `go_gc_cycles_total`, `go_gc_pause_seconds_total`, `go_gc_pause_max_recent_seconds`.
 - **클러스터 상태**: `GET /api/cluster`(관리자)로 레플리카 목록, 생존 여부, 현재 리더, 구독 연결 수를 봅니다.
 - **백업**: SQLite는 서버를 멈추고 데이터 디렉터리를 복사하거나, 실행 중에 `sqlite3 dbollo.db ".backup backup.db"`를 실행합니다. MySQL / PostgreSQL은 각자의 도구로 백업하고, 마스터 키도 보관하세요.
 - **롤링 업그레이드**: 여러 레플리카 모드에서는 레플리카를 하나씩 재시작합니다. 마이그레이션은 시작할 때 데이터베이스 잠금을 잡고 실행되므로 동시에 시작해도 한 번만 실행됩니다.
@@ -518,6 +518,10 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -d '{"title":"CI 게시"}' $BASE/
 - **리버스 프록시**: SSE에는 버퍼링을 꺼야 합니다. Nginx라면 `/v1/watch`에 `proxy_buffering off;`와 충분히 긴 `proxy_read_timeout`을 설정하세요.
 
 ## 성능
+
+더 자세하고 재현 가능한 벤치마크는 **[벤치마크 보고서(영문)](docs/BENCHMARK.en.md)**([중국어판](docs/BENCHMARK.md))에 있습니다. 독립 프로세스, 최대 15,000개 SSE 연결, 기본 `net/http`와의 비교, CPU 프로파일을 포함하며 스크립트는 [`bench/`](bench/)에 있습니다. Dbollo를 CPU 2코어로 제한했을 때 한 번의 게시가 구독자 10,000명에게 도달하는 p99는 83–113 ms, 연결당 약 40 KB, 유휴 연결 10,000개에 0.01–0.02코어, GC 최장 정지는 3 ms 미만이었습니다.
+
+아래 표는 이전의 프로세스 내 테스트(`make load`)입니다.
 
 4코어 클라우드 VM 한 대에서 서버, 데이터베이스, 부하 생성기를 함께 돌려 측정했습니다(`make load`, `make load-cluster`). SSE 구독 연결 2,000개를 두고 한 번 게시해, 모든 구독자에게 푸시가 도착하기까지의 시간(게시 API 자체 시간 포함)을 쟀습니다. 조회는 동시성 32입니다.
 
@@ -534,7 +538,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -d '{"title":"CI 게시"}' $BASE/
 - 구독자 1명에게 푸시하는 지연은 약 1 ms입니다.
 - 장애 조치(프로세스 3개 + 로드 밸런서 자동 테스트): Go SDK가 연결된 레플리카를 강제 종료하자, SDK는 약 1초 만에 다른 레플리카에 다시 연결해 다음 게시를 받았습니다. 리더를 강제 종료하자 10초 리스 안에 다른 레플리카가 이어받았습니다.
 
-참고로 Apollo는 기본적으로 1초마다 데이터베이스를 스캔해 새 게시를 찾습니다. 위 수치는 규모를 가늠하기 위한 것이며, 실제 결과는 하드웨어와 네트워크에 따라 다릅니다. 2,000개 연결을 넘는 규모는 아직 시험하지 않았습니다.
+참고로 Apollo는 기본적으로 1초마다 데이터베이스를 스캔해 새 게시를 찾습니다. 위 수치는 규모를 가늠하기 위한 것이며, 실제 결과는 하드웨어와 네트워크에 따라 다릅니다. 더 큰 규모는 [벤치마크 보고서](docs/BENCHMARK.en.md)를 참고하세요.
 
 ## Dbollo vs Apollo
 
@@ -582,6 +586,7 @@ make test-python    # Python SDK 테스트(Python 3.10+, 먼저 pip install -e "
 make test-node      # Node.js SDK 테스트(Node.js 20+)
 make load           # 로컬 부하 테스트
 make load-cluster   # 레플리카 3개 부하 테스트. DBOLLO_TEST_DB 설정 필요
+make bench          # 전체 벤치마크(docs/BENCHMARK.en.md). 독립 프로세스, PostgreSQL / MySQL은 Docker
 ```
 
 `main`에 push할 때마다 GitHub Actions가 9개의 작업을 실행합니다. 서버와 콘솔, MySQL 8.4와 PostgreSQL 17 각각에서의 전체 Go 테스트(클러스터와 프로세스 3개 장애 조치 포함), Java SDK(Java 17 + Spring Boot 3.5, Java 21 + Spring Boot 4.2), Python SDK(3.10, 3.13), Node.js SDK(20, 22)입니다. SDK 통합 테스트는 저장소 코드로 빌드한 실제 서버에 연결합니다.
@@ -654,7 +659,7 @@ SSE는 일반 HTTP 응답이라 대부분의 프록시와 게이트웨이를 통
 <details>
 <summary><b>인스턴스 하나로 클라이언트를 얼마나 감당할 수 있나요?</b></summary>
 
-4코어 머신에서 동시 구독 2,000개 연결을 측정했고 푸시 p99는 약 22 ms였습니다. 그 이상의 규모는 아직 시험하지 않았습니다. 조회는 메모리 캐시에서 나가므로 노드 하나에서 초당 약 5만 회입니다. 연결이 더 많다면 여러 레플리카로 나눌 수 있습니다.
+Dbollo를 CPU 2코어로 제한했을 때 동시 구독 10,000개 연결의 푸시 p99는 83–113 ms, 메모리는 약 0.4 GB였고, SQLite에서 15,000개 연결의 p99는 131 ms였습니다([벤치마크 보고서](docs/BENCHMARK.en.md)). 조회는 메모리 캐시에서 나가며 CPU 1코어당 초당 약 15,000회입니다. 연결이 더 많다면 여러 레플리카로 나눌 수 있습니다.
 </details>
 
 <details>

@@ -510,7 +510,7 @@ The delivery log under App settings → Webhooks (visible to app owners) shows e
 ## Operations
 
 - **Health check:** `GET /healthz`, including the replica name in `node`.
-- **Metrics:** `GET /metrics` in Prometheus format: requests, config fetches, 304s, releases, push events, current subscribers, and sent / failed / pending webhooks. Multi-replica mode adds `dbollo_leader` and `dbollo_cluster_events_received_total`.
+- **Metrics:** `GET /metrics` in Prometheus format: requests, config fetches, 304s, releases, push events, current subscribers, and sent / failed / pending webhooks. Multi-replica mode adds `dbollo_leader` and `dbollo_cluster_events_received_total`. Go runtime gauges: `go_goroutines`, `go_memstats_heap_inuse_bytes`, `go_memstats_sys_bytes`, `go_gc_cycles_total`, `go_gc_pause_seconds_total`, `go_gc_pause_max_recent_seconds`.
 - **Cluster status:** `GET /api/cluster` (admins) lists replicas, liveness, the current leader and subscriber counts.
 - **Backup:** for SQLite, stop the server and copy the data directory, or run `sqlite3 dbollo.db ".backup backup.db"` while it runs. For MySQL / PostgreSQL use their own tools, and keep the master key safe.
 - **Rolling upgrades:** restart replicas one at a time. Migrations run under a database lock at startup, so they run once even if replicas start together.
@@ -518,6 +518,10 @@ The delivery log under App settings → Webhooks (visible to app owners) shows e
 - **Reverse proxies:** SSE needs buffering off, e.g. `proxy_buffering off;` and a long enough `proxy_read_timeout` for `/v1/watch` in Nginx.
 
 ## Performance
+
+A fuller, reproducible benchmark is in the **[benchmark report](docs/BENCHMARK.en.md)**: separate processes, up to 15,000 SSE connections, a bare `net/http` baseline and a CPU profile, with scripts in [`bench/`](bench/). With Dbollo limited to 2 CPU cores, one publish reached 10,000 subscribers with p99 83–113 ms, each connection used about 40 KB, 10,000 idle connections used 0.01–0.02 cores and the longest GC pause was under 3 ms.
+
+The table below is the older in-process test (`make load`).
 
 Measured on one 4-core cloud VM with the server, the database and the load generator on the same machine (`make load`, `make load-cluster`). 2,000 SSE subscribers, one publish, time until every subscriber has the push (including the publish call itself). Fetches use 32 concurrent workers.
 
@@ -534,7 +538,7 @@ Measured on one 4-core cloud VM with the server, the database and the load gener
 - Push latency to a single subscriber is about 1 ms.
 - Failover (automated test with 3 processes behind a load balancer): after killing the replica the Go SDK was connected to, the SDK reconnected to another replica in about 1 second and received the next publish. After killing the leader, another replica took over within the 10-second lease.
 
-For reference, Apollo scans its database for new releases once per second by default. These numbers show orders of magnitude only; real results depend on hardware and network. Scales above 2,000 connections have not been tested.
+For reference, Apollo scans its database for new releases once per second by default. These numbers show orders of magnitude only; real results depend on hardware and network. Larger scales are covered in the [benchmark report](docs/BENCHMARK.en.md).
 
 ## Dbollo vs Apollo
 
@@ -582,6 +586,7 @@ make test-python    # Python SDK tests (Python 3.10+; pip install -e "sdk/python
 make test-node      # Node.js SDK tests (Node.js 20+)
 make load           # local load test
 make load-cluster   # three-replica load test; set DBOLLO_TEST_DB
+make bench          # full benchmark in docs/BENCHMARK.en.md (separate processes, Docker for PostgreSQL / MySQL)
 ```
 
 Every push to `main` runs 9 GitHub Actions jobs: server and console; all Go tests on MySQL 8.4 and on PostgreSQL 17 (including cluster and 3-process failover tests); the Java SDK (Java 17 + Spring Boot 3.5, Java 21 + Spring Boot 4.2); the Python SDK (3.10, 3.13); and the Node.js SDK (20, 22). SDK integration tests run against a real server built from the repository.
@@ -654,7 +659,7 @@ SSE is a plain HTTP response: it passes through most proxies and gateways, works
 <details>
 <summary><b>How many clients can one instance handle?</b></summary>
 
-2,000 concurrent SSE subscribers on a 4-core machine were measured at about 22 ms p99 push latency; larger numbers have not been tested. Fetches are served from memory at about 50,000 per second on one node. Run several replicas to spread more connections.
+With Dbollo limited to 2 CPU cores, 10,000 concurrent SSE subscribers were measured at 83–113 ms p99 push latency and about 0.4 GB of memory, and 15,000 on SQLite at 131 ms p99; see the [benchmark report](docs/BENCHMARK.en.md). Fetches are served from memory at roughly 15,000 per CPU core per second. Run several replicas to spread more connections.
 </details>
 
 <details>

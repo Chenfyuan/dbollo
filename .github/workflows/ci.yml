@@ -28,6 +28,14 @@ jobs:
         run: cd server && go vet ./... && go test -race -count=1 ./...
       - name: Build binary
         run: cd server && CGO_ENABLED=0 go build -trimpath -o ../bin/dbollo ./cmd/dbollo && ../bin/dbollo -version
+      - name: Benchmark tool smoke run
+        run: |
+          cd bench && go vet ./... && go build -o ../bin/dbollo-bench . && go build -o ../bin/baseline ./baseline && cd ..
+          ./bin/dbollo -addr 127.0.0.1:18080 -data "$RUNNER_TEMP/bench-data" > "$RUNNER_TEMP/bench-server.log" 2>&1 &
+          for i in $(seq 1 30); do curl -fs http://127.0.0.1:18080/healthz >/dev/null && break; sleep 0.5; done
+          ./bin/dbollo-bench -urls http://127.0.0.1:18080 -pids $! -run pull,publish,watch \
+            -pull-conc 8 -pull-dur 1s -pub-conc 2 -pub-dur 1s -watchers 200 -rounds 2 -idle 1s
+          python3 -I bench/summarize.py bench/results/2026-12-19 > /dev/null
 
   server-db:
     name: server on ${{ matrix.db }}

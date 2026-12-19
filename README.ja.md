@@ -510,7 +510,7 @@ API の一覧は[設計ドキュメント · API 一覧](docs/DESIGN.md#9-接口
 ## 運用
 
 - **ヘルスチェック**：`GET /healthz`。レプリカ名を `node` で返します。
-- **メトリクス**：`GET /metrics`（Prometheus 形式）。リクエスト数、設定取得数、304 の回数、公開回数、プッシュイベント数、現在の購読接続数、Webhook の成功 / 失敗 / 配信待ち数。複数レプリカ時は `dbollo_leader` と `dbollo_cluster_events_received_total` も出ます。
+- **メトリクス**：`GET /metrics`（Prometheus 形式）。リクエスト数、設定取得数、304 の回数、公開回数、プッシュイベント数、現在の購読接続数、Webhook の成功 / 失敗 / 配信待ち数。複数レプリカ時は `dbollo_leader` と `dbollo_cluster_events_received_total` も出ます。Go ランタイム指標：`go_goroutines`、`go_memstats_heap_inuse_bytes`、`go_memstats_sys_bytes`、`go_gc_cycles_total`、`go_gc_pause_seconds_total`、`go_gc_pause_max_recent_seconds`。
 - **クラスターの状態**：`GET /api/cluster`（管理者）で、レプリカ一覧、生存状態、現在のリーダー、購読接続数を確認できます。
 - **バックアップ**：SQLite はサーバーを止めてデータディレクトリをコピーするか、稼働中に `sqlite3 dbollo.db ".backup backup.db"` を実行します。MySQL / PostgreSQL はそれぞれのツールでバックアップし、マスターキーも保管してください。
 - **ローリングアップグレード**：複数レプリカモードではレプリカを 1 つずつ再起動します。マイグレーションは起動時にデータベースのロックを取って実行されるので、同時に起動しても 1 回だけです。
@@ -518,6 +518,10 @@ API の一覧は[設計ドキュメント · API 一覧](docs/DESIGN.md#9-接口
 - **リバースプロキシ**：SSE にはバッファリングの無効化が必要です。Nginx なら `/v1/watch` に `proxy_buffering off;` と十分長い `proxy_read_timeout` を設定します。
 
 ## パフォーマンス
+
+より詳しく再現可能なベンチマークは **[ベンチマークレポート（英語）](docs/BENCHMARK.en.md)**（[中国語版](docs/BENCHMARK.md)）にあります。独立プロセス、最大 15,000 の SSE 接続、素の `net/http` との比較、CPU プロファイルを含み、スクリプトは [`bench/`](bench/) にあります。Dbollo を 2 CPU コアに制限した状態で、1 回の公開が 10,000 購読者に届くまでの p99 は 83–113 ms、1 接続あたり約 40 KB、10,000 のアイドル接続で 0.01–0.02 コア、GC の最長停止は 3 ms 未満でした。
+
+下の表は以前のプロセス内テスト（`make load`）です。
 
 4 コアのクラウド VM 1 台で、サーバー、データベース、負荷生成ツールを同居させて計測しました（`make load`、`make load-cluster`）。2,000 の SSE 購読接続に対して 1 回公開し、全購読者にプッシュが届くまでの時間（公開 API 自体の時間を含む）を計測。取得は並行数 32 です。
 
@@ -534,7 +538,7 @@ API の一覧は[設計ドキュメント · API 一覧](docs/DESIGN.md#9-接口
 - 購読者 1 人へのプッシュ遅延は約 1 ms です。
 - フェイルオーバー（3 プロセス + ロードバランサーの自動テスト）：Go SDK の接続先レプリカを強制終了すると、SDK は約 1 秒で別のレプリカに再接続して次の公開を受け取りました。リーダーを強制終了すると、10 秒のリース内に別のレプリカが引き継ぎました。
 
-参考として、Apollo はデフォルトで 1 秒ごとにデータベースをスキャンして新しい公開を検出します。上記の数値は桁感を示すもので、実際の結果はハードウェアとネットワークに左右されます。2,000 接続を超える規模はまだ試していません。
+参考として、Apollo はデフォルトで 1 秒ごとにデータベースをスキャンして新しい公開を検出します。上記の数値は桁感を示すもので、実際の結果はハードウェアとネットワークに左右されます。より大きな規模は[ベンチマークレポート](docs/BENCHMARK.en.md)を参照してください。
 
 ## Dbollo と Apollo の比較
 
@@ -582,6 +586,7 @@ make test-python    # Python SDK のテスト（Python 3.10+。先に pip instal
 make test-node      # Node.js SDK のテスト（Node.js 20+）
 make load           # ローカルの負荷テスト
 make load-cluster   # 3 レプリカの負荷テスト。DBOLLO_TEST_DB を設定
+make bench          # 完全なベンチマーク（docs/BENCHMARK.en.md）。独立プロセス、PostgreSQL / MySQL は Docker
 ```
 
 `main` への push ごとに GitHub Actions が 9 つのジョブを実行します。サーバーとコンソール、MySQL 8.4 と PostgreSQL 17 それぞれでの全 Go テスト（クラスターと 3 プロセスのフェイルオーバーを含む）、Java SDK（Java 17 + Spring Boot 3.5、Java 21 + Spring Boot 4.2）、Python SDK（3.10、3.13）、Node.js SDK（20、22）です。SDK の結合テストは、リポジトリのコードからビルドした実際のサーバーに接続します。
@@ -654,7 +659,7 @@ SSE は普通の HTTP レスポンスなので、多くのプロキシやゲー�
 <details>
 <summary><b>1 インスタンスでどれくらいのクライアントを扱えますか？</b></summary>
 
-4 コアのマシンで同時購読 2,000 接続を計測し、プッシュの p99 は約 22 ms でした。それ以上の規模はまだ試していません。取得はメモリキャッシュから返すため、1 ノードで毎秒約 5 万回です。接続がさらに多い場合は複数レプリカで分散できます。
+Dbollo を 2 CPU コアに制限した状態で、同時購読 10,000 接続のプッシュ p99 は 83–113 ms、メモリは約 0.4 GB、SQLite で 15,000 接続の p99 は 131 ms でした（[ベンチマークレポート](docs/BENCHMARK.en.md)）。取得はメモリキャッシュから返し、CPU 1 コアあたり毎秒約 15,000 回です。接続がさらに多い場合は複数レプリカで分散できます。
 </details>
 
 <details>
