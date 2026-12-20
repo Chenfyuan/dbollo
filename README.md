@@ -719,7 +719,7 @@ SSE is a plain HTTP response: it passes through most proxies and gateways, works
 <details>
 <summary><b>How many clients can one instance handle?</b></summary>
 
-With Dbollo limited to 2 CPU cores, 10,000 concurrent SSE subscribers were measured at 83–113 ms p99 push latency and about 0.4 GB of memory, and 15,000 on SQLite at 131 ms p99; see the [benchmark report](docs/BENCHMARK.en.md). Fetches are served from memory at roughly 15,000 per CPU core per second. Run several replicas to spread more connections.
+With Dbollo limited to 2 CPU cores, 10,000 concurrent SSE subscribers were measured at 83–113 ms p99 push latency and about 0.4 GB of memory, and 15,000 on SQLite at 131 ms p99; see the [benchmark report](docs/BENCHMARK.en.md). Fetches are served from memory, with the encoded response cached per release, at roughly 50,000–60,000 per CPU core per second. Run several replicas to spread more connections.
 </details>
 
 <details>

@@ -6,6 +6,7 @@
 
 ### 新增
 
+- 拉取性能：`/v1/configs/...`（含 `/raw`）按发布版本缓存编码好的响应和 ETag，不再每次请求都重新合并公共层、解密和 JSON 编码；304 也不再先合并再比较。发布、回滚、灰度变化等让命名空间缓存失效的操作会一起丢弃这些响应，多副本下随事件表同步失效。同一台机器上每次拉取的服务端 CPU 从约 60 µs 降到约 20 µs，接近裸 `net/http`（见 [docs/BENCHMARK.md](docs/BENCHMARK.md) 3.3 节）；返回内容逐字节不变。新增 `go test -bench Fetch` 基准
 - 从 Apollo 导入：新命令 `dbollo import-apollo`，把 Apollo 的应用、环境、集群、命名空间（含公共命名空间与关联）和最新有效发布导入 Dbollo，配置项注释一起带过来。可通过 Open API、直读各环境 ConfigDB（只读账号即可）或快照文件读取 Apollo；支持 `--dry-run` 预览、重复执行只同步变化、`--apps` / `--envs` 部分导入、`--app-map` / `--env-map` 改名、`--secret-keys` 设为敏感配置、`--export` 导出快照、`--report` 输出 JSON 报告。Dbollo 里有未发布草稿的命名空间默认跳过，开启审批的命名空间提交发布申请
 - 新接口 `PUT /api/apps/{app}/envs/{env}/clusters/{cluster}/namespaces/{ns}/items`：在一个事务里把草稿整体替换为给定的配置项（含注释和敏感标记），`dryRun` 只返回新增 / 修改 / 删除的 key；审计记为 `item.replace`
 - `deploy/apollo-e2e/run.sh`：用 Docker 起双环境 Apollo 2.4.0、造数据、两种方式导入并逐个比对客户端拿到的配置

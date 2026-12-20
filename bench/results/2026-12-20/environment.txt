@@ -1,0 +1,12 @@
+date:     2026-12-20T03:03Z–03:23Z
+commit:   4f0b78a (before/) and 4f0b78a + fetch response cache (top level and one-core/after.json)
+cpu:      Intel(R) Xeon(R) Processor @ 2.30GHz x 4
+memory:   15Gi
+kernel:   6.18.44-fc-v3140
+go:       go1.27.5
+database: SQLite (built in); PostgreSQL 16.16 installed on the host (no Docker on this machine), default settings
+scenario: pull only, 50 keys, PULL_CONC=32,256 PULL_DUR=10s (pg3: 256 only)
+pinning:  single replica on CPU 0-1, dbollo-bench on CPU 2-3; one-core/: dbollo (or baseline) on CPU 0 only, conc 32;
+          pg3: 3 replicas, PostgreSQL and dbollo-bench share all 4 CPUs unpinned
+note:     JSON labels say *-before / *-after; summarize.py prints "PostgreSQL 17" for pg1/pg3, these runs used 16.16
+go-benchmark.txt: go test -run '^$' -bench Fetch -benchmem -count 3 -cpu 2 ./internal/httpapi/ (handler only, no network)

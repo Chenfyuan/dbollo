@@ -271,6 +271,9 @@ type resolved struct {
 	Link        string
 	pub, own    *Release
 	Layers      []Layer
+	// home is the cached state of the scope that was asked for; encoded
+	// fetch responses for it are kept there
+	home *nsCache
 }
 
 // compositeID identifies a pair of layer releases. It sets bit 52 so it
@@ -297,7 +300,7 @@ func (s *Service) resolve(sc Scope, ci ClientInfo) (*resolved, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := &resolved{own: own, Served: served, Format: format, Link: c.link}
+	out := &resolved{own: own, Served: served, Format: format, Link: c.link, home: c}
 	if own != nil {
 		out.Layers = append(out.Layers, Layer{App: sc.App, Cluster: served, ReleaseID: own.ID, Version: own.Version, Gray: og})
 	}

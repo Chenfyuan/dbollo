@@ -50,34 +50,38 @@ func (h *Server) fetch(raw bool) http.HandlerFunc {
 			writeErr(w, err)
 			return
 		}
-		cfg, err := h.S.FetchConfig(sc, clientInfo(r), authorized)
+		f, err := h.S.Fetch(sc, clientInfo(r), authorized)
 		if err != nil {
 			writeErr(w, err)
 			return
 		}
-		etag := fmt.Sprintf(`"%d-%s"`, cfg.ReleaseID, cfg.Checksum)
-		if authorized {
-			etag = fmt.Sprintf(`"%d-%s-a"`, cfg.ReleaseID, cfg.Checksum)
-		}
-		w.Header().Set("ETag", etag)
-		w.Header().Set("X-Dbollo-Version", strconv.FormatInt(cfg.Version, 10))
-		w.Header().Set("X-Dbollo-Release", strconv.FormatInt(cfg.ReleaseID, 10))
-		if r.Header.Get("If-None-Match") == etag {
+		hd := w.Header()
+		hd.Set("ETag", f.ETag)
+		hd.Set("X-Dbollo-Version", strconv.FormatInt(f.Version, 10))
+		hd.Set("X-Dbollo-Release", strconv.FormatInt(f.ReleaseID, 10))
+		if r.Header.Get("If-None-Match") == f.ETag {
 			h.S.Metrics.NotModified.Add(1)
 			w.WriteHeader(http.StatusNotModified)
 			return
 		}
 		if raw {
-			ct := map[string]string{formats.JSON: "application/json", formats.YAML: "application/yaml"}[cfg.Format]
+			ct := rawTypes[f.Format]
 			if ct == "" {
-				ct = "text/plain"
+				ct = "text/plain; charset=utf-8"
 			}
-			w.Header().Set("Content-Type", ct+"; charset=utf-8")
-			_, _ = w.Write([]byte(formats.Render(cfg.Format, cfg.Configurations)))
+			hd.Set("Content-Type", ct)
+			_, _ = w.Write(f.Raw)
 			return
 		}
-		writeJSON(w, 200, cfg)
+		hd.Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(200)
+		_, _ = w.Write(f.JSON)
 	}
+}
+
+var rawTypes = map[string]string{
+	formats.JSON: "application/json; charset=utf-8",
+	formats.YAML: "application/yaml; charset=utf-8",
 }
 
 // parseKnown reads ns=application:12,db:7 (namespace:releaseId).

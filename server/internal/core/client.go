@@ -1,13 +1,16 @@
 package core
 
 import (
+	"encoding/json"
 	"errors"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/Chenfyuan/dbollo/server/internal/formats"
 	"github.com/Chenfyuan/dbollo/server/internal/push"
 )
 
@@ -26,6 +29,27 @@ type nsCache struct {
 	grayRel *Release
 
 	loadedAt time.Time
+
+	// fetches holds encoded fetch responses for this namespace's clients
+	// by fetchKey. It is dropped together with the entry, so a publish,
+	// rollback, gray change or anything else that invalidates the
+	// namespace starts it over; in cluster mode the entry is also re-read
+	// every clusterCacheTTL.
+	fetches  sync.Map
+	nFetches atomic.Int32
+}
+
+// maxFetches bounds the responses kept per namespace. Keys normally number
+// a handful (head or gray, with or without a token); an associated public
+// namespace adds one per public release seen since the last change here.
+const maxFetches = 64
+
+func (c *nsCache) storeFetch(k fetchKey, f *Fetched) {
+	if c.nFetches.Add(1) > maxFetches {
+		c.fetches.Clear()
+		c.nFetches.Store(1)
+	}
+	c.fetches.Store(k, f)
 }
 
 func (s *Service) loadCache(sc Scope) (*nsCache, error) {
@@ -161,6 +185,15 @@ func (s *Service) FetchConfig(sc Scope, ci ClientInfo, authorized bool) (*Client
 	if r.ID == 0 {
 		return nil, ErrNotFound
 	}
+	out, err := s.clientConfig(sc, r, authorized)
+	if err != nil {
+		return nil, err
+	}
+	s.touchLayers(sc, ci, r, false)
+	return out, nil
+}
+
+func (s *Service) clientConfig(sc Scope, r *resolved, authorized bool) (*ClientConfig, error) {
 	cfg, redacted, checksum, err := s.content(r, authorized)
 	if err != nil {
 		return nil, err
@@ -170,8 +203,100 @@ func (s *Service) FetchConfig(sc Scope, ci ClientInfo, authorized bool) (*Client
 	if r.Link != "" {
 		out.Layers = r.Layers
 	}
-	s.touchLayers(sc, ci, r, false)
 	return out, nil
+}
+
+// Fetched is a client fetch ready to send. Clients that resolve to the same
+// releases share one Fetched, so callers must not modify it.
+type Fetched struct {
+	ReleaseID int64
+	Version   int64
+	Format    string
+	Checksum  string
+	// ETag tells releases, and a token holder's decrypted view from the
+	// redacted one, apart.
+	ETag string
+	// JSON is the ClientConfig encoded as by json.Encoder (with its
+	// trailing newline); Raw is the configuration in its own format.
+	JSON []byte
+	Raw  []byte
+}
+
+// layerKey and fetchKey hold everything that shapes a fetch response
+// besides the scope itself. A release never changes once written and the
+// master key is fixed for the life of the process, so equal keys mean
+// byte-identical responses, on every replica.
+type layerKey struct {
+	cluster       string
+	id, version   int64
+	gray, present bool
+}
+
+type fetchKey struct {
+	served, format, link string
+	pub, own             layerKey
+	gray, authorized     bool
+}
+
+func (r *resolved) fetchKey(authorized bool) fetchKey {
+	k := fetchKey{served: r.Served, format: r.Format, link: r.Link, gray: r.Gray, authorized: authorized}
+	layer := func(l Layer) layerKey {
+		return layerKey{cluster: l.Cluster, id: l.ReleaseID, version: l.Version, gray: l.Gray, present: true}
+	}
+	i := 0
+	if r.pub != nil {
+		k.pub = layer(r.Layers[0])
+		i = 1
+	}
+	if r.own != nil {
+		k.own = layer(r.Layers[i])
+	}
+	return k
+}
+
+// Fetch is FetchConfig for the HTTP API: it resolves the namespace for one
+// client, records the instance and returns the response already encoded.
+// The merge, decryption and encoding run once per distinct response and
+// are reused until the namespace changes.
+func (s *Service) Fetch(sc Scope, ci ClientInfo, authorized bool) (*Fetched, error) {
+	s.Metrics.Fetches.Add(1)
+	r, err := s.resolve(sc, ci)
+	if err != nil {
+		return nil, err
+	}
+	if r.ID == 0 {
+		return nil, ErrNotFound
+	}
+	k := r.fetchKey(authorized)
+	var f *Fetched
+	if v, ok := r.home.fetches.Load(k); ok {
+		f = v.(*Fetched)
+	} else {
+		cfg, err := s.clientConfig(sc, r, authorized)
+		if err != nil {
+			return nil, err
+		}
+		if f, err = encodeFetch(cfg, authorized); err != nil {
+			return nil, err
+		}
+		r.home.storeFetch(k, f)
+	}
+	s.touchLayers(sc, ci, r, false)
+	return f, nil
+}
+
+func encodeFetch(cfg *ClientConfig, authorized bool) (*Fetched, error) {
+	b, err := json.Marshal(cfg)
+	if err != nil {
+		return nil, err
+	}
+	etag := `"` + strconv.FormatInt(cfg.ReleaseID, 10) + "-" + cfg.Checksum
+	if authorized {
+		etag += "-a"
+	}
+	etag += `"`
+	return &Fetched{ReleaseID: cfg.ReleaseID, Version: cfg.Version, Format: cfg.Format, Checksum: cfg.Checksum,
+		ETag: etag, JSON: append(b, '\n'), Raw: []byte(formats.Render(cfg.Format, cfg.Configurations))}, nil
 }
 
 // touchLayers records the instance under its own namespace and, for an

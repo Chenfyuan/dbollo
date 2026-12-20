@@ -1,0 +1,121 @@
+{
+  "label": "pg3-before",
+  "started": "2026-12-20T03:21:50Z",
+  "replicas": 3,
+  "client": "linux/amd64, 4 CPUs visible, GOMAXPROCS 4",
+  "keys": 50,
+  "pull": [
+    {
+      "concurrency": 256,
+      "etag": false,
+      "seconds": 10.01,
+      "requests": 353048,
+      "errors": 0,
+      "perSecond": 35281,
+      "latency": {
+        "n": 353048,
+        "p50Ms": 4.834,
+        "p90Ms": 17.365,
+        "p99Ms": 29.036,
+        "p999Ms": 39.332,
+        "maxMs": 60.291
+      },
+      "serverCpuCores": [
+        0.88,
+        0.87,
+        0.88
+      ],
+      "servers": [
+        {
+          "url": "http://127.0.0.1:18080",
+          "watchers": 0,
+          "goroutines": 100,
+          "heapInuseMb": 6.447104,
+          "goSysMb": 26.59764,
+          "rssMb": 25.81640625,
+          "gcCycles": 535,
+          "gcPauseMaxRecentMs": 11.339111,
+          "gcPauseMeanMs": 2.9158830373831774
+        },
+        {
+          "url": "http://127.0.0.1:18081",
+          "watchers": 0,
+          "goroutines": 99,
+          "heapInuseMb": 7.380992,
+          "goSysMb": 27.121928,
+          "rssMb": 27.65625,
+          "gcCycles": 528,
+          "gcPauseMaxRecentMs": 11.268991000000002,
+          "gcPauseMeanMs": 3.0465349715909085
+        },
+        {
+          "url": "http://127.0.0.1:18082",
+          "watchers": 0,
+          "goroutines": 99,
+          "heapInuseMb": 7.380992,
+          "goSysMb": 31.054088,
+          "rssMb": 27.69140625,
+          "gcCycles": 464,
+          "gcPauseMaxRecentMs": 14.912786,
+          "gcPauseMeanMs": 2.964424219827586
+        }
+      ]
+    },
+    {
+      "concurrency": 256,
+      "etag": true,
+      "seconds": 10.01,
+      "requests": 444010,
+      "errors": 0,
+      "perSecond": 44376,
+      "latency": {
+        "n": 444010,
+        "p50Ms": 3.788,
+        "p90Ms": 13.948,
+        "p99Ms": 23.983,
+        "p999Ms": 30.968,
+        "maxMs": 48.115
+      },
+      "serverCpuCores": [
+        0.77,
+        0.76,
+        0.79
+      ],
+      "servers": [
+        {
+          "url": "http://127.0.0.1:18080",
+          "watchers": 0,
+          "goroutines": 101,
+          "heapInuseMb": 7.29088,
+          "goSysMb": 30.791944,
+          "rssMb": 26.078125,
+          "gcCycles": 1182,
+          "gcPauseMaxRecentMs": 11.964720999999999,
+          "gcPauseMeanMs": 2.6364425219966163
+        },
+        {
+          "url": "http://127.0.0.1:18081",
+          "watchers": 0,
+          "goroutines": 102,
+          "heapInuseMb": 7.241728,
+          "goSysMb": 27.121928,
+          "rssMb": 27.15625,
+          "gcCycles": 1163,
+          "gcPauseMaxRecentMs": 10.849832000000001,
+          "gcPauseMeanMs": 2.6933392828890796
+        },
+        {
+          "url": "http://127.0.0.1:18082",
+          "watchers": 0,
+          "goroutines": 101,
+          "heapInuseMb": 7.53664,
+          "goSysMb": 31.054088,
+          "rssMb": 26.0546875,
+          "gcCycles": 1040,
+          "gcPauseMaxRecentMs": 8.258075,
+          "gcPauseMeanMs": 2.583155342307692
+        }
+      ]
+    }
+  ]
+}

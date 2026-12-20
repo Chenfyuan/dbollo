@@ -717,7 +717,7 @@ SSE 就是普通的 HTTP 响应，能穿过大多数代理和网关，用 curl �
 <details>
 <summary><b>一个实例能撑多少客户端？</b></summary>
 
-Dbollo 只用 2 个 CPU 核时，1 万个同时订阅的 SSE 连接推送 P99 为 83–113 ms，内存约 0.4 GB；SQLite 单机 1.5 万连接 P99 为 131 ms，详见[压测报告](docs/BENCHMARK.md)。拉取请求由内存缓存直接返回，每个 CPU 核每秒约 1.5 万次。连接数更多时可以用多副本分摊。
+Dbollo 只用 2 个 CPU 核时，1 万个同时订阅的 SSE 连接推送 P99 为 83–113 ms，内存约 0.4 GB；SQLite 单机 1.5 万连接 P99 为 131 ms，详见[压测报告](docs/BENCHMARK.md)。拉取请求由内存缓存直接返回（按发布版本缓存编码好的响应），每个 CPU 核每秒约 5–6 万次。连接数更多时可以用多副本分摊。
 </details>
 
 <details>

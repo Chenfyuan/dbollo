@@ -1,0 +1,6 @@
+BenchmarkFetch/200-2         	  181292	      6361 ns/op	   10600 B/op	      39 allocs/op
+BenchmarkFetch/200-2         	  185299	      6494 ns/op	   10600 B/op	      39 allocs/op
+BenchmarkFetch/200-2         	  168006	      6187 ns/op	   10600 B/op	      39 allocs/op
+BenchmarkFetch/304-2         	  236329	      5328 ns/op	    8248 B/op	      39 allocs/op
+BenchmarkFetch/304-2         	  240244	      5145 ns/op	    8248 B/op	      39 allocs/op
+BenchmarkFetch/304-2         	  221524	      5355 ns/op	    8248 B/op	      39 allocs/op

@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -325,5 +326,56 @@ func TestWebhookSigned(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("webhook not delivered")
+	}
+}
+
+// Fetch responses are reused per release: a publish or rollback must turn
+// an old ETag into a full 200 with the new content, on both endpoints.
+func TestFetchFollowsPublishAndRollback(t *testing.T) {
+	e := setup(t)
+	e.do("POST", "/api/login", map[string]string{"username": "admin", "password": "admin123"}, 200)
+	e.do("POST", "/api/apps", map[string]string{"id": "demo"}, 200)
+	get := func(path, etag string) (*http.Response, string) {
+		t.Helper()
+		req, _ := http.NewRequest("GET", e.srv.URL+path, nil)
+		if etag != "" {
+			req.Header.Set("If-None-Match", etag)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		return resp, string(b)
+	}
+	const cfg = "/v1/configs/demo/DEV/default/application"
+	var etags []string
+	var rels []int64
+	for _, v := range []string{"one", "two"} {
+		e.do("PUT", ns+"/items/k", map[string]any{"value": v}, 200)
+		rel := e.do("POST", ns+"/publish", nil, 200)["release"].(map[string]any)
+		rels = append(rels, int64(rel["id"].(float64)))
+		resp, body := get(cfg, "")
+		if resp.StatusCode != 200 || !strings.Contains(body, `"k":"`+v+`"`) || resp.Header.Get("Content-Type") != "application/json; charset=utf-8" {
+			t.Fatalf("fetch after publish %q: %d %s %s", v, resp.StatusCode, resp.Header.Get("Content-Type"), body)
+		}
+		if resp.Header.Get("X-Dbollo-Release") != strconv.FormatInt(rels[len(rels)-1], 10) {
+			t.Fatalf("release header %s", resp.Header.Get("X-Dbollo-Release"))
+		}
+		if r, _ := get(cfg, resp.Header.Get("ETag")); r.StatusCode != 304 {
+			t.Fatalf("same release should be 304, got %d", r.StatusCode)
+		}
+		if _, raw := get(cfg+"/raw", ""); raw != "k = "+v+"\n" {
+			t.Fatalf("raw after publish %q: %q", v, raw)
+		}
+		etags = append(etags, resp.Header.Get("ETag"))
+	}
+	if r, body := get(cfg, etags[0]); r.StatusCode != 200 || !strings.Contains(body, `"k":"two"`) {
+		t.Fatalf("old ETag after publish: %d %s", r.StatusCode, body)
+	}
+	e.do("POST", ns+"/rollback", map[string]any{"releaseId": rels[0]}, 200)
+	if r, body := get(cfg, etags[1]); r.StatusCode != 200 || !strings.Contains(body, `"k":"one"`) {
+		t.Fatalf("ETag after rollback: %d %s", r.StatusCode, body)
 	}
 }

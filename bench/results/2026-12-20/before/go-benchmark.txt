@@ -1,0 +1,9 @@
+2026/12/20 03:05:24 created default admin user 'admin' (set DBOLLO_ADMIN_PASSWORD to choose the password)
+BenchmarkFetch/200-2         	   48117	     24076 ns/op	   23471 B/op	     117 allocs/op
+BenchmarkFetch/200-2         	   49056	     24997 ns/op	   23468 B/op	     117 allocs/op
+BenchmarkFetch/200-2         	   51811	     26133 ns/op	   23469 B/op	     117 allocs/op
+BenchmarkFetch/304-2         	   77790	     16425 ns/op	   20267 B/op	      65 allocs/op
+BenchmarkFetch/304-2         	   70476	     16415 ns/op	   20267 B/op	      65 allocs/op
+BenchmarkFetch/304-2         	   75942	     15983 ns/op	   20267 B/op	      65 allocs/op
+PASS
+ok  	github.com/Chenfyuan/dbollo/server/internal/httpapi	8.812s

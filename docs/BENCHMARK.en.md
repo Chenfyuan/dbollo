@@ -3,6 +3,8 @@
 English · [简体中文](BENCHMARK.md)
 
 > Date: 2026-12-19 · Code: `main` (706758d plus the `/metrics` runtime gauges added with this report) · Raw data: [`bench/results/2026-12-19/`](../bench/results/2026-12-19/) · Tooling: [`bench/`](../bench/)
+>
+> Update 2026-12-20: fetches now reuse the encoded response per release. The fetch scenario was re-run before and after the change, see [3.3](#33-after-caching-responses-per-release-2026-12-20); raw data in [`bench/results/2026-12-20/`](../bench/results/2026-12-20/). The push, memory and publish paths did not change and their numbers are still from 12-19.
 
 This report answers one question: is Dbollo, written in Go, fast enough, and where are its bottlenecks? Every number comes from the load generator in this repository, and `bench/run.sh` reproduces them on any Linux machine.
 
@@ -17,7 +19,7 @@ All single-replica numbers below were measured with **Dbollo limited to 2 CPU co
 | Memory per connection | about 37–44 KB; 0.4–0.46 GB for 10,000 connections |
 | CPU with 10,000 idle connections | 0.01–0.02 cores |
 | Go GC pauses | max 1.6–2.9 ms, mean about 0.2 ms |
-| Config fetches (50 keys, 32 concurrent) | 23,000–29,000 req/s, p99 about 5 ms; 31,000–38,000 req/s with ETag (304) |
+| Config fetches (50 keys, 32 concurrent) | 12-19: 23,000–29,000 req/s, p99 about 5 ms; 31,000–38,000 req/s with ETag (304). 12-20 with the response cache (a slightly faster machine): 58,000–71,000 req/s, p99 2.4–2.7 ms, with Dbollo using only 1.2–1.3 cores; the load generator is now the limit (see [3.3](#33-after-caching-responses-per-release-2026-12-20)) |
 | Publish throughput | SQLite about 700–780/s, PostgreSQL about 700/s, MySQL 150–300/s |
 | Cross-replica push | replica that took the publish p50 8–24 ms; other replicas p50 50–96 ms (bounded by the 100 ms event poll) |
 
@@ -27,7 +29,7 @@ Takeaways:
 2. **Push latency grows linearly with subscribers**, about 4–7 ms per 1,000 subscribers on 2 cores, because the CPU writes to each connection in turn. More cores or more replicas split that work; the language does not change it.
 3. **The tens of milliseconds across replicas come from the design**: each replica reads the event table every 100 ms. Any language would wait the same. Lowering `DBOLLO_EVENT_POLL` or moving to database notifications would change it.
 4. **Go's GC is not a problem**: with 15,000 connections and a 0.4 GB heap the longest pause was 1.6 ms.
-5. **The real optimization target is Dbollo's own code, not the language.** On the same machine, a bare Go `net/http` server returning the same bytes answers about 57,000 requests per core per second; Dbollo answers about 15,000. CPU profiling shows the gap is Dbollo re-merging and re-encoding the configuration on every fetch (section 3.2). Caching the encoded response per release should bring it close to that ceiling, far more than a rewrite would.
+5. **The real optimization target is Dbollo's own code, not the language.** On the same machine, a bare Go `net/http` server returning the same bytes answers about 57,000 requests per core per second; Dbollo answers about 15,000. CPU profiling shows the gap is Dbollo re-merging and re-encoding the configuration on every fetch (section 3.2). Since 12-20 the encoded response is cached per release: server CPU per fetch went from about 60 µs to about 17–21 µs, level with the bare `net/http` server's 17 µs (section 3.3).
 
 ## 2. Environment and method
 
@@ -87,6 +89,63 @@ A CPU profile of Dbollo's fetch handler puts nearly all of Dbollo's own time in 
 - **JSON encoding** (`writeJSON`): every request encodes the same configuration again.
 
 Both only change on publish. Caching the encoded response per release (and authorization) removes most of that cost. A Rust rewrite that still re-merged and re-encoded per request would pay the same kind of cost.
+
+### 3.3 After caching responses per release (2026-12-20)
+
+**What changed**: the fetch endpoints (`/v1/configs/...` and `.../raw`) no longer merge, decrypt and encode on every request. The encoded response, the raw rendering and the ETag are kept on the namespace's in-memory cache entry, keyed by everything that shapes the response: the release id, version and serving cluster (including the fallback to `default`) of the app layer and of the public layer, whether the client matched a gray release, the format, the associated public namespace, and whether the client holds a valid token (which decides whether secrets are decrypted or redacted). Releases are never modified once written and the master key is fixed for the life of the process, so equal keys give byte-identical responses.
+
+**When it is dropped**: the responses live on the namespace's cache entry, so anything that invalidates that entry drops them too: publish, rollback, starting, changing, promoting or aborting a gray release, association changes, and so on. Other replicas drop it when they read the change from the event table, and in cluster mode the whole entry is re-read every 30 seconds. Changes that do not touch this entry, such as a publish on the `default` cluster it falls back to or on the public layer, change a release id inside the key, so they never hit an old response. Each namespace keeps at most 64 responses. Instance tracking, the fetch counter and gray hit counts still run on every request.
+
+**Setup**: the same kind of cloud VM as on 12-19 (4 vCPU, this time Intel Xeon @ 2.30GHz, slightly faster than 2.10GHz), so both versions were measured again on this machine and should not be compared with the 12-19 tables directly. There is no Docker on this machine; PostgreSQL is 16.16 installed on the host with default settings. Only the fetch scenario was run, with the same parameters (50 keys, 10 seconds).
+
+**Dbollo on 2 cores** (pinned to CPUs 0–1, load generator on CPUs 2–3):
+
+| Deployment | Conc. | Status | req/s before | req/s after | p99 before | p99 after | Server CPU before → after (cores) | CPU per request before → after |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| SQLite, 1 node | 32 | 200 | 29,456 | 58,492 | 4.11 ms | 2.71 ms | 1.82 → 1.22 | 62 µs → 21 µs |
+| SQLite, 1 node | 32 | 304 | 39,585 | 57,736 | 3.26 ms | 2.69 ms | 1.75 → 1.20 | 44 µs → 21 µs |
+| SQLite, 1 node | 256 | 200 | 30,562 | 59,194 | 28.34 ms | 13.42 ms | 1.91 → 1.30 | 62 µs → 22 µs |
+| SQLite, 1 node | 256 | 304 | 50,176 | 65,750 | 18.09 ms | 12.08 ms | 1.84 → 1.24 | 37 µs → 19 µs |
+| PostgreSQL 16, 1 replica | 32 | 200 | 30,113 | 65,538 | 4.84 ms | 2.69 ms | 1.76 → 1.30 | 58 µs → 20 µs |
+| PostgreSQL 16, 1 replica | 32 | 304 | 38,373 | 67,153 | 4.08 ms | 2.57 ms | 1.65 → 1.23 | 43 µs → 18 µs |
+| PostgreSQL 16, 1 replica | 256 | 200 | 33,771 | 67,393 | 22.77 ms | 13.23 ms | 1.90 → 1.29 | 56 µs → 19 µs |
+| PostgreSQL 16, 1 replica | 256 | 304 | 47,600 | 77,421 | 18.19 ms | 11.55 ms | 1.81 → 1.37 | 38 µs → 18 µs |
+| PostgreSQL 16, 3 replicas (unpinned) | 256 | 200 | 35,281 | 62,889 | 29.04 ms | 17.17 ms | 2.63 → 1.65 (total) | 75 µs → 26 µs |
+| PostgreSQL 16, 3 replicas (unpinned) | 256 | 304 | 44,376 | 64,197 | 23.98 ms | 16.58 ms | 2.32 → 1.66 (total) | 52 µs → 26 µs |
+| Bare net/http baseline | 32 | 200 | — | 67,148 | — | 2.22 ms | 1.12 | 17 µs |
+| Bare net/http baseline | 32 | 304 | — | 68,655 | — | 2.23 ms | 1.11 | 16 µs |
+
+"CPU per request" is server cores divided by requests per second.
+
+- **After the change Dbollo no longer fills its 2 cores**: it uses 1.2–1.4 cores and throughput stops at 60,000–70,000 req/s, set by the 2-core load generator, exactly like the bare `net/http` baseline. The "after" req/s is the load generator's limit, not Dbollo's, so compare CPU per request.
+- **CPU per request fell from about 60 µs to about 20 µs** for 200 and from about 40 µs to about 19 µs for 304, a few microseconds above bare `net/http` at 16–17 µs. What is left is HTTP handling, parsing the client's parameters and recording the instance.
+- A second run of the same SQLite setup after the change gave 71,234 req/s for 200 (1.2 server cores, about 17 µs each), so the load generator itself varies by about ±10% on this machine (raw data `sqlite-run2.json`).
+- With three replicas, the database and the load generator sharing 4 cores, the replicas used only 1.65 cores in total after the change; total throughput is again capped by the load generator.
+- Responses before and after the change are byte-identical (compared on the same namespace).
+
+**Dbollo on 1 core** (pinned to CPU 0, load generator on CPUs 2–3, 32 concurrent):
+
+| Server | 200 req/s | 304 req/s | Server CPU (cores) | CPU per request (200 / 304) |
+| --- | --- | --- | --- | --- |
+| Before | 22,192 | 34,766 | 1.00 / 0.98 | 45 µs / 28 µs |
+| After | 59,656 | 58,599 | 0.88 / 0.87 | 15 µs / 15 µs |
+| Bare net/http baseline | 62,820 | 63,911 | 0.87 / 0.84 | 14 µs / 13 µs |
+
+Before the change one core was saturated; after it, even one core is not, and the load generator is the limit again. From CPU per request, **one core now serves about 67,000 fetches per second, against about 22,000 before** (with 2 cores the cross-core overhead is higher: about 16,000 per core before, 48,000–60,000 after).
+
+**The handler alone** (the new `go test -bench Fetch`, calling the handler directly with no network, 2 goroutines in parallel):
+
+| | Before | After |
+| --- | --- | --- |
+| 200 | 24–26 µs/op, 117 allocations, 23.5 KB | 6.2–6.5 µs/op, 39 allocations, 10.6 KB |
+| 304 | 16.0–16.4 µs/op, 65 allocations, 20.3 KB | 5.1–5.4 µs/op, 39 allocations, 8.2 KB |
+
+Reproduce:
+
+```bash
+cd server && go test -run '^$' -bench Fetch -benchmem ./internal/httpapi/
+bench/run.sh sqlite          # or just fetches: dbollo-bench -run pull, see bench/README.md
+```
 
 ## 4. Long-lived connections and push
 
@@ -150,7 +209,7 @@ Publishing is bound by database commits: server CPU was 0.35–0.9 cores on Post
 | --- | --- | --- |
 | Cross-replica wait | 0–100 ms, set by the event poll interval | No. Change the interval or use database notifications |
 | Publish throughput | database commit; server CPU far from busy | No |
-| Fetch CPU | about 4× a bare HTTP server, from re-merging and re-encoding per request | Mostly fixed by caching the encoded response, in Go |
+| Fetch CPU | on 12-19 about 4× a bare HTTP server, from re-merging and re-encoding per request; since 12-20 about 20 µs per fetch with the response cache, level with the bare server's 17 µs | Already solved in Go; a rewrite could only save the remaining few microseconds |
 | Push fan-out | 4–7 ms per 1,000 subscribers on 2 cores | Not measured. The main cost is one syscall per connection, which a rewrite keeps; more cores or replicas help directly |
 | Memory per connection | 37–44 KB; 0.4–0.46 GB for 10,000 | **Yes.** This is where Rust would most likely help (async runtimes usually have a much smaller per-connection footprint; not measured here). Smaller connection buffers would also reduce it in Go |
 | GC pauses | max 1.6–2.9 ms | Would disappear, with no noticeable effect on config push |
@@ -162,6 +221,7 @@ For reference, etcd and Consul are written in Go, Apollo and Nacos in Java, and 
 - One machine, loopback network: no real network round trips, TLS or load balancer.
 - Three replicas only validated behaviour and cross-replica latency; throughput scaling across machines was not measured.
 - At most 15,000 connections because of the 20,000 open-files hard limit. At about 40 KB each, 100,000 connections would need about 4 GB, and fan-out CPU grows with them; spread them over replicas.
+- The 12-20 cache change only re-ran fetches: the push, memory and publish paths did not change and were not re-measured. 12-20 used a slightly faster machine, PostgreSQL 16.16 on the host instead of 17 in Docker, and no MySQL.
 - Only SSE was tested: long polling, the SDKs, gray-release matching, public namespace merging, secret decryption and token-authenticated requests were not benchmarked separately.
 - One 50-key namespace per subscriber; larger configurations are slower to fetch and push.
 - PostgreSQL and MySQL ran with Docker defaults, untuned.
