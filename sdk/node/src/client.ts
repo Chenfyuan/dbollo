@@ -14,7 +14,7 @@ import {
   type Transport,
 } from './types.js';
 
-export const VERSION = '1.0.0';
+export const VERSION = '1.2.0';
 
 /** Called after a namespace changed. May return a promise; listeners run one at a time, in order. */
 export type ChangeListener = (event: ConfigChangeEvent) => unknown;

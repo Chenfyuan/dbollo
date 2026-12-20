@@ -6,7 +6,7 @@
 
   <groupId>io.github.chenfyuan.dbollo</groupId>
   <artifactId>dbollo-java-parent</artifactId>
-  <version>1.0.0</version>
+  <version>1.2.0</version>
   <packaging>pom</packaging>
 
   <name>Dbollo Java SDK</name>
@@ -19,6 +19,25 @@
       <url>https://www.apache.org/licenses/LICENSE-2.0</url>
     </license>
   </licenses>
+
+  <developers>
+    <developer>
+      <id>Chenfyuan</id>
+      <name>Chenfyuan</name>
+      <url>https://github.com/Chenfyuan</url>
+    </developer>
+  </developers>
+
+  <scm>
+    <connection>scm:git:https://github.com/Chenfyuan/dbollo.git</connection>
+    <developerConnection>scm:git:https://github.com/Chenfyuan/dbollo.git</developerConnection>
+    <url>https://github.com/Chenfyuan/dbollo/tree/main/sdk/java</url>
+  </scm>
+
+  <issueManagement>
+    <system>GitHub</system>
+    <url>https://github.com/Chenfyuan/dbollo/issues</url>
+  </issueManagement>
 
   <modules>
     <module>dbollo-client</module>
@@ -128,8 +147,16 @@
           <groupId>org.apache.maven.plugins</groupId>
           <artifactId>maven-deploy-plugin</artifactId>
           <version>3.1.4</version>
-          <!-- Not published to any public repository; deploy to your own
-               Nexus / Artifactory by adding a distributionManagement section. -->
+        </plugin>
+        <plugin>
+          <groupId>org.apache.maven.plugins</groupId>
+          <artifactId>maven-javadoc-plugin</artifactId>
+          <version>3.11.2</version>
+        </plugin>
+        <plugin>
+          <groupId>org.apache.maven.plugins</groupId>
+          <artifactId>maven-gpg-plugin</artifactId>
+          <version>3.2.7</version>
         </plugin>
       </plugins>
     </pluginManagement>
@@ -148,4 +175,69 @@
       </plugin>
     </plugins>
   </build>
+
+  <profiles>
+    <!--
+      Publishing to Maven Central (the publish workflow runs this on a v* tag):
+        mvn -P release deploy
+      It adds javadoc jars and GPG signatures and uploads through the Central
+      Portal. Credentials come from the "central" server in settings.xml (a
+      Portal user token); the GPG key comes from the gpg agent, and its
+      passphrase from MAVEN_GPG_PASSPHRASE. Build the bundle without uploading:
+        mvn -P release -DskipUpload=true deploy
+    -->
+    <profile>
+      <id>release</id>
+      <build>
+        <plugins>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-javadoc-plugin</artifactId>
+            <executions>
+              <execution>
+                <id>attach-javadocs</id>
+                <goals>
+                  <goal>jar</goal>
+                </goals>
+              </execution>
+            </executions>
+            <configuration>
+              <doclint>all,-missing</doclint>
+              <quiet>true</quiet>
+            </configuration>
+          </plugin>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-gpg-plugin</artifactId>
+            <executions>
+              <execution>
+                <id>sign-artifacts</id>
+                <phase>verify</phase>
+                <goals>
+                  <goal>sign</goal>
+                </goals>
+                <configuration>
+                  <bestPractices>true</bestPractices>
+                </configuration>
+              </execution>
+            </executions>
+          </plugin>
+          <plugin>
+            <groupId>org.sonatype.central</groupId>
+            <artifactId>central-publishing-maven-plugin</artifactId>
+            <version>0.12.0</version>
+            <extensions>true</extensions>
+            <configuration>
+              <publishingServerId>central</publishingServerId>
+              <autoPublish>true</autoPublish>
+              <waitUntil>published</waitUntil>
+              <!-- Central 偶尔要半小时以上才同步完；超时只是不再等，发布本身会继续 -->
+              <waitMaxTime>3600</waitMaxTime>
+              <deploymentName>dbollo-java ${project.version}</deploymentName>
+            </configuration>
+          </plugin>
+        </plugins>
+      </build>
+    </profile>
+  </profiles>
 </project>

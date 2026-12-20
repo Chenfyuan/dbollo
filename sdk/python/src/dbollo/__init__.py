@@ -7,7 +7,7 @@ labels and access tokens. No third-party dependencies; YAML namespaces can
 be parsed and flattened when PyYAML is installed.
 """
 
-__version__ = "1.0.0"
+__version__ = "1.2.0"
 
 from ._types import (  # noqa: E402
     CONTENT_KEY,

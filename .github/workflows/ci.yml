@@ -5,12 +5,25 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  # 发布工作流（publish.yml）在上传之前调用这里，跑一遍完整测试
+  workflow_call:
+    inputs:
+      ref:
+        description: "要测试的提交或标签，留空则用触发事件的提交"
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: read
 
 jobs:
   test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -69,6 +82,8 @@ jobs:
           --health-timeout 5s --health-retries 60
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
       - uses: actions/setup-go@v5
         with:
           go-version-file: server/go.mod
@@ -91,6 +106,8 @@ jobs:
             boot: 4.2.1
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
       - uses: actions/setup-go@v5
         with:
           go-version-file: server/go.mod
@@ -119,6 +136,8 @@ jobs:
         python: ["3.10", "3.13"]
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
       - uses: actions/setup-go@v5
         with:
           go-version-file: server/go.mod
@@ -145,6 +164,8 @@ jobs:
         node: [20, 22]
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
       - uses: actions/setup-go@v5
         with:
           go-version-file: server/go.mod

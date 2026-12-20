@@ -1,0 +1,329 @@
+name: Publish
+
+# 把 SDK 和 Docker 镜像发到公开仓库：
+# - Java SDK     → Maven Central：io.github.chenfyuan.dbollo:dbollo-client / dbollo-spring-boot-starter
+# - Python SDK   → PyPI：dbollo
+# - Node.js SDK  → npm：dbollo
+# - Docker 镜像  → ghcr.io/chenfyuan/dbollo（linux/amd64 + linux/arm64）；
+#                  配了 DOCKERHUB_USERNAME / DOCKERHUB_TOKEN 时同时推到 Docker Hub
+#
+# 什么时候跑：
+# - 推送 vX.Y.Z 标签（或在 GitHub 网页上新建 Release 时新建这个标签）：先跑完整 CI，全部通过才发布。
+#   包的版本号取自标签（scripts/set-sdk-version.sh），所以发出去的版本一定和标签一致。
+# - 带连字符的预发布标签（如 v1.2.0-rc.1）：只推镜像（不打 latest），不发 SDK。
+# - 手动运行（Actions → Publish → Run workflow）：默认是演练，构建、签名、检查都做，但不上传任何东西。
+#   取消“演练”并填一个已存在的标签，可以补发某次失败的发布；已经发出去的部分会自动跳过。
+#
+# 第一次发布前要先在各平台配好账号和授权，步骤见 docs/PUBLISHING.md。
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "版本标签，如 v1.2.0。演练时不必已存在"
+        required: true
+      dry_run:
+        description: "演练：只构建和检查，不上传"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  meta:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.m.outputs.tag }}
+      version: ${{ steps.m.outputs.version }}
+      stable: ${{ steps.m.outputs.stable }}
+      dry_run: ${{ steps.m.outputs.dry_run }}
+      ref: ${{ steps.m.outputs.ref }}
+      image: ${{ steps.m.outputs.image }}
+    steps:
+      - id: m
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          REF_NAME: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          if [ "$EVENT" = workflow_dispatch ]; then
+            tag="$INPUT_TAG"; dry_run="$INPUT_DRY_RUN"
+          else
+            tag="$REF_NAME"; dry_run=false
+          fi
+          if ! [[ "$tag" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)(-[0-9A-Za-z.]+)?$ ]]; then
+            echo "::error::标签必须是 vX.Y.Z 或 vX.Y.Z-预发布后缀，现在是：$tag"
+            exit 1
+          fi
+          version="${tag#v}"
+          stable=false; [ -z "${BASH_REMATCH[2]}" ] && stable=true
+          # 演练用当前分支的代码；正式发布用标签指向的代码
+          if [ "$dry_run" = true ]; then ref="$SHA"; else ref="refs/tags/$tag"; fi
+          {
+            echo "tag=$tag"
+            echo "version=$version"
+            echo "stable=$stable"
+            echo "dry_run=$dry_run"
+            echo "ref=$ref"
+            echo "image=ghcr.io/${OWNER,,}/dbollo"
+          } >> "$GITHUB_OUTPUT"
+          echo "tag=$tag version=$version stable=$stable dry_run=$dry_run ref=$ref"
+
+  ci:
+    needs: meta
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ needs.meta.outputs.ref }}
+
+  maven-central:
+    needs: [meta, ci]
+    if: needs.meta.outputs.stable == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.meta.outputs.ref }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: maven
+          cache-dependency-path: sdk/java/**/pom.xml
+          server-id: central
+          server-username: MAVEN_CENTRAL_USERNAME
+          server-password: MAVEN_CENTRAL_PASSWORD
+          gpg-private-key: ${{ secrets.MAVEN_GPG_PRIVATE_KEY }}
+          gpg-passphrase: MAVEN_GPG_PASSPHRASE
+      - name: Set version from tag
+        run: scripts/set-sdk-version.sh "${{ needs.meta.outputs.version }}" java
+      - name: Build, sign and upload to Maven Central
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+          DRY_RUN: ${{ needs.meta.outputs.dry_run }}
+          HAS_KEY: ${{ secrets.MAVEN_GPG_PRIVATE_KEY != '' }}
+          HAS_TOKEN: ${{ secrets.MAVEN_CENTRAL_USERNAME != '' && secrets.MAVEN_CENTRAL_PASSWORD != '' }}
+          MAVEN_CENTRAL_USERNAME: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
+          MAVEN_CENTRAL_PASSWORD: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
+          MAVEN_GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
+        run: |
+          cd sdk/java
+          args=(-B -ntp -P release -DskipTests)
+          if [ "$DRY_RUN" = true ]; then
+            args+=(-DskipUpload=true)
+            if [ "$HAS_KEY" != true ]; then
+              echo "::notice::没有配置 MAVEN_GPG_PRIVATE_KEY，演练时跳过签名"
+              args+=(-Dgpg.skip=true)
+            fi
+          else
+            if [ "$HAS_KEY" != true ] || [ "$HAS_TOKEN" != true ]; then
+              echo "::error::缺少 Maven Central 的 secrets（MAVEN_CENTRAL_USERNAME、MAVEN_CENTRAL_PASSWORD、MAVEN_GPG_PRIVATE_KEY、MAVEN_GPG_PASSPHRASE），见 docs/PUBLISHING.md"
+              exit 1
+            fi
+            pom="https://repo1.maven.org/maven2/io/github/chenfyuan/dbollo/dbollo-client/$VERSION/dbollo-client-$VERSION.pom"
+            if curl -fsI "$pom" >/dev/null; then
+              echo "::notice::Maven Central 上已经有 $VERSION，跳过"
+              exit 0
+            fi
+          fi
+          mvn "${args[@]}" deploy
+      - uses: actions/upload-artifact@v4
+        with:
+          name: maven-central-bundle-${{ needs.meta.outputs.version }}
+          path: sdk/java/target/central-publishing/central-bundle.zip
+          if-no-files-found: ignore
+          retention-days: 14
+
+  python-build:
+    needs: [meta, ci]
+    if: needs.meta.outputs.stable == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.meta.outputs.ref }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Set version from tag
+        run: scripts/set-sdk-version.sh "${{ needs.meta.outputs.version }}" python
+      - name: Build sdist and wheel
+        run: |
+          cp LICENSE sdk/python/LICENSE
+          python -m pip install --upgrade build twine
+          cd sdk/python
+          python -m build
+          python -m twine check --strict dist/*
+          ls -l dist
+      - name: Check the wheel installs and reports the right version
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          python -m venv /tmp/venv
+          /tmp/venv/bin/pip install sdk/python/dist/*.whl
+          got="$(cd /tmp && /tmp/venv/bin/python -c 'import dbollo; print(dbollo.__version__)')"
+          echo "$got"; [ "$got" = "$VERSION" ]
+      - uses: actions/upload-artifact@v4
+        with:
+          name: python-dist
+          path: sdk/python/dist/
+          if-no-files-found: error
+          retention-days: 14
+
+  pypi:
+    needs: [meta, python-build]
+    if: needs.meta.outputs.dry_run != 'true'
+    runs-on: ubuntu-latest
+    # PyPI 的 Trusted Publisher 里要填同一个环境名
+    environment:
+      name: pypi
+      url: https://pypi.org/project/dbollo/${{ needs.meta.outputs.version }}/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: python-dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          skip-existing: true
+
+  npm:
+    needs: [meta, ci]
+    if: needs.meta.outputs.stable == 'true'
+    runs-on: ubuntu-latest
+    # npm 的 Trusted Publisher 里要填同一个环境名
+    environment:
+      name: npm
+      url: https://www.npmjs.com/package/dbollo/v/${{ needs.meta.outputs.version }}
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.meta.outputs.ref }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - name: Use npm 11.5.1 or later (needed for trusted publishing)
+        run: npm install -g npm@^11.5.1 && npm --version
+      - name: Set version from tag
+        run: scripts/set-sdk-version.sh "${{ needs.meta.outputs.version }}" node
+      - name: Publish
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+          DRY_RUN: ${{ needs.meta.outputs.dry_run }}
+          # 只在第一次发布时需要：npm 要等包存在后才能配置 Trusted Publisher。
+          # 配好以后删掉这个 secret，之后都走 OIDC，不再用令牌。
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          cp LICENSE sdk/node/LICENSE
+          cd sdk/node
+          npm ci
+          if [ "$DRY_RUN" = true ]; then
+            npm publish --dry-run
+            exit 0
+          fi
+          if [ "$(npm view "dbollo@$VERSION" version 2>/dev/null)" = "$VERSION" ]; then
+            echo "::notice::npm 上已经有 dbollo@$VERSION，跳过"
+            exit 0
+          fi
+          npm publish --provenance --access public
+
+  docker:
+    needs: [meta, ci]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ${{ needs.meta.outputs.image }}
+      TAG: ${{ needs.meta.outputs.tag }}
+      VERSION: ${{ needs.meta.outputs.version }}
+      DRY_RUN: ${{ needs.meta.outputs.dry_run }}
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      HAS_DOCKERHUB: ${{ secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.meta.outputs.ref }}
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Image tags
+        id: tags
+        env:
+          STABLE: ${{ needs.meta.outputs.stable }}
+        run: |
+          images=("$IMAGE")
+          if [ "$HAS_DOCKERHUB" = true ]; then images+=("docker.io/${DOCKERHUB_USERNAME,,}/dbollo"); fi
+          tags=()
+          for img in "${images[@]}"; do
+            tags+=("$img:$VERSION")
+            if [ "$STABLE" = true ]; then
+              tags+=("$img:${VERSION%.*}" "$img:latest")
+            fi
+          done
+          { echo "list<<EOF"; printf '%s\n' "${tags[@]}"; echo "EOF"; } >> "$GITHUB_OUTPUT"
+          printf '%s\n' "${tags[@]}"
+
+      - name: Build linux/amd64 for a smoke test
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          build-args: VERSION=${{ needs.meta.outputs.tag }}
+          load: true
+          tags: dbollo:smoke
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Smoke test the image
+        run: |
+          [ "$(docker run --rm dbollo:smoke -version)" = "dbollo $TAG" ]
+          docker run -d --name smoke -p 18080:8080 dbollo:smoke
+          for i in $(seq 1 30); do curl -fs http://127.0.0.1:18080/healthz && break; sleep 1; done
+          curl -fs http://127.0.0.1:18080/healthz
+          [ "$(docker exec smoke id -u)" = 10001 ]
+          docker rm -f smoke
+
+      - name: Log in to GitHub Container Registry
+        if: env.DRY_RUN != 'true'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Log in to Docker Hub
+        if: env.DRY_RUN != 'true' && env.HAS_DOCKERHUB == 'true'
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build linux/amd64 + linux/arm64 and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          build-args: VERSION=${{ needs.meta.outputs.tag }}
+          push: ${{ needs.meta.outputs.dry_run != 'true' }}
+          tags: ${{ steps.tags.outputs.list }}
+          labels: |
+            org.opencontainers.image.version=${{ needs.meta.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          provenance: mode=max
+          sbom: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

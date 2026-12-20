@@ -17,6 +17,11 @@
   <img alt="Python" src="https://img.shields.io/badge/Python-3.10+-3776AB.svg?logo=python&logoColor=white">
   <img alt="Node.js" src="https://img.shields.io/badge/Node.js-20+-339933.svg?logo=node.js&logoColor=white">
   <img alt="Storage" src="https://img.shields.io/badge/storage-SQLite%20%7C%20MySQL%20%7C%20PostgreSQL-4479A1.svg">
+  <br/>
+  <a href="https://central.sonatype.com/artifact/io.github.chenfyuan.dbollo/dbollo-client"><img alt="Maven Central" src="https://img.shields.io/maven-central/v/io.github.chenfyuan.dbollo/dbollo-client.svg?label=Maven%20Central"></a>
+  <a href="https://pypi.org/project/dbollo/"><img alt="PyPI" src="https://img.shields.io/pypi/v/dbollo.svg"></a>
+  <a href="https://www.npmjs.com/package/dbollo"><img alt="npm" src="https://img.shields.io/npm/v/dbollo.svg"></a>
+  <a href="https://github.com/Chenfyuan/dbollo/pkgs/container/dbollo"><img alt="Docker image" src="https://img.shields.io/badge/image-ghcr.io%2Fchenfyuan%2Fdbollo-2496ED.svg?logo=docker&logoColor=white"></a>
 </p>
 
 <p align="center">
@@ -200,13 +205,14 @@ Unpack and run `./dbollo`. Ready-made archives are attached to each [GitHub Rele
 
 ### Docker
 
-The repository ships a multi-stage [Dockerfile](Dockerfile). No public image has been published yet.
+Images for linux/amd64 and linux/arm64 are published to the GitHub Container Registry for every release (from 1.2.0). They run as a non-root user and are about 38 MB:
 
 ```bash
-docker build -t dbollo .
 docker run -d --name dbollo -p 8080:8080 -v dbollo-data:/data \
-  -e DBOLLO_ADMIN_PASSWORD='change-me-to-a-strong-password' dbollo
+  -e DBOLLO_ADMIN_PASSWORD='change-me-to-a-strong-password' ghcr.io/chenfyuan/dbollo:1.2.0
 ```
+
+Tags: `1.2.0` (exact version), `1.2` (latest patch of that minor) and `latest`. To build the image yourself, use the multi-stage [Dockerfile](Dockerfile): `docker build -t dbollo .`
 
 ### Docker Compose with three replicas
 
@@ -231,7 +237,7 @@ kubectl -n dbollo create secret generic dbollo \
   --from-literal=master-key=$(openssl rand -hex 32) \
   --from-literal=db='postgres://dbollo:PASSWORD@postgres.example:5432/dbollo?sslmode=require' \
   --from-literal=admin-password='a strong password'   # optional, admin123 when unset
-# build the image from the repository's Dockerfile, push it to your registry, and set `image` in the manifest
+# the manifest uses ghcr.io/chenfyuan/dbollo; point `image` at your own registry if the cluster can't reach ghcr.io
 kubectl -n dbollo apply -f deploy/kubernetes/dbollo.yaml
 ```
 
@@ -324,12 +330,12 @@ The console's Release controls page lists all freezes and scheduled releases; re
 | SDK | Runtime | Install | Highlights | Docs |
 | --- | --- | --- | --- | --- |
 | Go | Go 1.26+ | `go get` | Change callbacks, local cache, configurable reconnect cap | Below |
-| Java | Java 17+ | `mvn install` from source (not on Maven Central yet) | Zero dependencies; falls back to long polling when SSE fails | [sdk/java](sdk/java/README.md) |
-| Spring Boot | Spring Boot 3 / 4 | Same as Java | Hot reload of `@Value` and `@ConfigurationProperties` | [sdk/java](sdk/java/README.md#spring-boot) |
-| Python | Python 3.10+ | `pip install ./sdk/python` (not on PyPI yet) | Sync and asyncio, YAML / JSON flattening | [sdk/python](sdk/python/README.md) |
-| Node.js | Node.js 20+ | Install the tarball from `npm pack` (not on npm yet) | TypeScript, ESM + CommonJS, `for await` | [sdk/node](sdk/node/README.md) |
+| Java | Java 17+ | Maven Central: `io.github.chenfyuan.dbollo:dbollo-client` | Zero dependencies; falls back to long polling when SSE fails | [sdk/java](sdk/java/README.md) |
+| Spring Boot | Spring Boot 3 / 4 | Maven Central: `io.github.chenfyuan.dbollo:dbollo-spring-boot-starter` | Hot reload of `@Value` and `@ConfigurationProperties` | [sdk/java](sdk/java/README.md#spring-boot) |
+| Python | Python 3.10+ | `pip install dbollo` | Sync and asyncio, YAML / JSON flattening | [sdk/python](sdk/python/README.md) |
+| Node.js | Node.js 20+ | `npm install dbollo` | TypeScript, ESM + CommonJS, `for await` | [sdk/node](sdk/node/README.md) |
 
-Every SDK supports SSE push, change callbacks, gray labels, access tokens and the local cache fallback. The SDK READMEs are in Chinese.
+Every SDK supports SSE push, change callbacks, gray labels, access tokens and the local cache fallback. The Java, Python and Node.js SDKs are released together with the server and share its version number (from 1.2.0). The SDK READMEs are in Chinese.
 
 ### Go
 
@@ -364,7 +370,15 @@ client.OnChange(func(e dbollo.ChangeEvent) {
 
 ### Java
 
-The plain Java client has no third-party dependencies. Run `mvn install` in `sdk/java`, or deploy it to your internal repository.
+The plain Java client has no third-party dependencies.
+
+```xml
+<dependency>
+  <groupId>io.github.chenfyuan.dbollo</groupId>
+  <artifactId>dbollo-client</artifactId>
+  <version>1.2.0</version>
+</dependency>
+```
 
 ```java
 DbolloClient client = DbolloClient.start(DbolloOptions.builder()
@@ -383,7 +397,7 @@ client.addChangeListener(e -> log.info("{} updated to v{}: {}", e.namespace(), e
 
 ### Spring Boot
 
-Add `dbollo-spring-boot-starter` and a few lines of configuration:
+Add `io.github.chenfyuan.dbollo:dbollo-spring-boot-starter` and a few lines of configuration:
 
 ```yaml
 spring.application.name: order-service
@@ -398,7 +412,7 @@ dbollo:
 
 ### Python
 
-No third-party dependencies (PyYAML optional), with both a sync and an asyncio client.
+No third-party dependencies (PyYAML optional), with both a sync and an asyncio client. Install with `pip install dbollo` (or `pip install "dbollo[yaml]"`).
 
 ```python
 from dbollo import DbolloClient
@@ -422,7 +436,7 @@ def on_change(e):
 
 ### Node.js
 
-Written in TypeScript with no runtime dependencies (uses the built-in `fetch`), shipped as both ESM and CommonJS.
+Written in TypeScript with no runtime dependencies (uses the built-in `fetch`), shipped as both ESM and CommonJS. Install with `npm install dbollo`; each version carries npm provenance pointing back to this repository's GitHub Actions build.
 
 ```ts
 import { DbolloClient } from 'dbollo';
@@ -745,7 +759,7 @@ Dbollo is a new project. 1.0.0 was released on 2026-12-18, and later work is lis
 - The three-replica docker-compose example has been run end to end (PostgreSQL + 3 replicas + Nginx: a publish on one replica reached an SSE subscriber on another).
 - The repository's Dockerfile and three-replica Kubernetes manifest have been tested on single-node k3s ([deployment test report](docs/DEPLOY-TEST.en.md)); multiple nodes, Ingress and cloud load balancers have not been verified on a real cluster.
 - Console pages added after 1.0 (public namespaces, release controls, account settings, webhook deliveries) have passed type checks, unit tests, builds and API smoke tests, but have not been reviewed page by page in a browser.
-- The Java, Python and Node.js SDKs are not yet on Maven Central, PyPI or npm, and no Docker image has been published.
+- From 1.2.0, the Java, Python and Node.js SDKs are published to Maven Central, PyPI and npm, and the Docker image to ghcr.io, all by the tag-triggered Publish workflow.
 
 Known limitations:
 
@@ -769,7 +783,7 @@ Roadmap:
 - [x] Password change in the console
 - [x] Import configuration from Apollo (`dbollo import-apollo`)
 - [ ] OIDC / LDAP single sign-on
-- [ ] Publish SDKs to Maven Central, PyPI and npm, and publish a Docker image
+- [x] Publish SDKs to Maven Central, PyPI and npm, and publish a Docker image
 
 ## Contributing
 

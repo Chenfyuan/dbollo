@@ -17,6 +17,11 @@
   <img alt="Python" src="https://img.shields.io/badge/Python-3.10+-3776AB.svg?logo=python&logoColor=white">
   <img alt="Node.js" src="https://img.shields.io/badge/Node.js-20+-339933.svg?logo=node.js&logoColor=white">
   <img alt="Storage" src="https://img.shields.io/badge/storage-SQLite%20%7C%20MySQL%20%7C%20PostgreSQL-4479A1.svg">
+  <br/>
+  <a href="https://central.sonatype.com/artifact/io.github.chenfyuan.dbollo/dbollo-client"><img alt="Maven Central" src="https://img.shields.io/maven-central/v/io.github.chenfyuan.dbollo/dbollo-client.svg?label=Maven%20Central"></a>
+  <a href="https://pypi.org/project/dbollo/"><img alt="PyPI" src="https://img.shields.io/pypi/v/dbollo.svg"></a>
+  <a href="https://www.npmjs.com/package/dbollo"><img alt="npm" src="https://img.shields.io/npm/v/dbollo.svg"></a>
+  <a href="https://github.com/Chenfyuan/dbollo/pkgs/container/dbollo"><img alt="Docker image" src="https://img.shields.io/badge/image-ghcr.io%2Fchenfyuan%2Fdbollo-2496ED.svg?logo=docker&logoColor=white"></a>
 </p>
 
 <p align="center">
@@ -200,12 +205,17 @@ make dist        # linux/amd64, linux/arm64, darwin/amd64, darwin/arm64, windows
 
 ### Docker
 
-멀티 스테이지 [Dockerfile](Dockerfile)이 포함되어 있습니다(공개 이미지는 아직 없습니다).
+1.2.0부터 릴리스마다 linux/amd64와 linux/arm64 이미지를 GitHub Container Registry에 공개합니다. root가 아닌 사용자로 실행되며 크기는 약 38 MB입니다.
+
+```bash
+docker run -d --name dbollo -p 8080:8080 -v dbollo-data:/data \
+  -e DBOLLO_ADMIN_PASSWORD='강한-비밀번호로-바꾸세요' ghcr.io/chenfyuan/dbollo:1.2.0
+```
+
+태그는 `1.2.0`(정확한 버전), `1.2`(해당 마이너 버전의 최신 패치), `latest`입니다. 직접 빌드하려면 멀티 스테이지 [Dockerfile](Dockerfile)을 쓰세요.
 
 ```bash
 docker build -t dbollo .
-docker run -d --name dbollo -p 8080:8080 -v dbollo-data:/data \
-  -e DBOLLO_ADMIN_PASSWORD='강력한-비밀번호로-바꾸세요' dbollo
 ```
 
 ### Docker Compose로 레플리카 3개
@@ -231,7 +241,7 @@ kubectl -n dbollo create secret generic dbollo \
   --from-literal=master-key=$(openssl rand -hex 32) \
   --from-literal=db='postgres://dbollo:PASSWORD@postgres.example:5432/dbollo?sslmode=require' \
   --from-literal=admin-password='강력한 비밀번호'   # 선택. 설정하지 않으면 admin123
-# 저장소의 Dockerfile로 이미지를 빌드해 레지스트리에 push하고, 매니페스트의 image를 바꾸세요
+# 매니페스트는 ghcr.io/chenfyuan/dbollo를 씁니다. 클러스터에서 ghcr.io에 접근할 수 없으면 image를 사내 레지스트리로 바꾸세요
 kubectl -n dbollo apply -f deploy/kubernetes/dbollo.yaml
 ```
 
@@ -324,10 +334,10 @@ cd web && npm ci && npm run dev    # Vite 개발 서버. /api와 /v1을 프록�
 | SDK | 런타임 | 설치 | 특징 | 문서 |
 | --- | --- | --- | --- | --- |
 | Go | Go 1.26+ | `go get` | 변경 콜백, 로컬 캐시, 재연결 대기 상한 설정 | 아래 참고 |
-| Java | Java 17+ | 소스에서 `mvn install`(Maven Central에는 미공개) | 의존성 없음. SSE가 안 되면 롱 폴링으로 자동 전환 | [sdk/java](sdk/java/README.md) |
-| Spring Boot | Spring Boot 3 / 4 | Java와 동일 | `@Value`와 `@ConfigurationProperties` 핫 리로드 | [sdk/java](sdk/java/README.md#spring-boot) |
-| Python | Python 3.10+ | `pip install ./sdk/python`(PyPI에는 미공개) | 동기 + asyncio, YAML / JSON 평탄화 | [sdk/python](sdk/python/README.md) |
-| Node.js | Node.js 20+ | `npm pack`으로 만든 패키지 설치(npm에는 미공개) | TypeScript, ESM + CommonJS, `for await` | [sdk/node](sdk/node/README.md) |
+| Java | Java 17+ | Maven Central: `io.github.chenfyuan.dbollo:dbollo-client` | 의존성 없음. SSE가 안 되면 롱 폴링으로 자동 전환 | [sdk/java](sdk/java/README.md) |
+| Spring Boot | Spring Boot 3 / 4 | Maven Central: `io.github.chenfyuan.dbollo:dbollo-spring-boot-starter` | `@Value`와 `@ConfigurationProperties` 핫 리로드 | [sdk/java](sdk/java/README.md#spring-boot) |
+| Python | Python 3.10+ | `pip install dbollo` | 동기 + asyncio, YAML / JSON 평탄화 | [sdk/python](sdk/python/README.md) |
+| Node.js | Node.js 20+ | `npm install dbollo` | TypeScript, ESM + CommonJS, `for await` | [sdk/node](sdk/node/README.md) |
 
 모든 SDK가 SSE 푸시, 변경 콜백, 그레이 라벨, 액세스 토큰, 로컬 캐시 대체를 지원합니다. 각 SDK의 README는 중국어입니다.
 
@@ -364,7 +374,15 @@ client.OnChange(func(e dbollo.ChangeEvent) {
 
 ### Java
 
-순수 Java 클라이언트이며 서드파티 의존성이 없습니다. `sdk/java`에서 `mvn install`을 실행하거나 사내 저장소에 배포하세요.
+순수 Java 클라이언트이며 서드파티 의존성이 없습니다.
+
+```xml
+<dependency>
+  <groupId>io.github.chenfyuan.dbollo</groupId>
+  <artifactId>dbollo-client</artifactId>
+  <version>1.2.0</version>
+</dependency>
+```
 
 ```java
 DbolloClient client = DbolloClient.start(DbolloOptions.builder()
@@ -745,7 +763,7 @@ Dbollo는 새 프로젝트입니다. 1.0.0은 2026-12-18에 출시했고, 이후
 - 레플리카 3개 docker-compose 예제는 처음부터 끝까지 동작을 확인했습니다(PostgreSQL + 레플리카 3개 + Nginx에서, 한 레플리카의 게시가 다른 레플리카의 SSE 구독자에게 도착).
 - 저장소의 Dockerfile과 3개 레플리카 Kubernetes 매니페스트는 단일 노드 k3s에서 실측했습니다([배포 실측 보고서](docs/DEPLOY-TEST.en.md)). 여러 노드, Ingress, 클라우드 로드 밸런서는 아직 실제 클러스터에서 검증하지 않았습니다.
 - 1.0 이후 추가한 콘솔 화면(공개 네임스페이스, 릴리스 관리, 계정 설정, Webhook 전송 기록)은 타입 검사, 단위 테스트, 빌드, API 스모크 테스트는 통과했지만, 브라우저에서 한 화면씩 눈으로 확인하지는 않았습니다.
-- Java, Python, Node.js SDK는 아직 Maven Central, PyPI, npm에 공개하지 않았고, Docker 이미지도 공개하지 않았습니다.
+- 1.2.0부터 Java, Python, Node.js SDK는 Maven Central, PyPI, npm에, Docker 이미지는 ghcr.io에 태그로 실행되는 Publish 워크플로가 자동으로 공개합니다.
 
 알려진 제약:
 
@@ -769,7 +787,7 @@ Dbollo는 새 프로젝트입니다. 1.0.0은 2026-12-18에 출시했고, 이후
 - [x] 콘솔에서 비밀번호 변경
 - [x] Apollo 설정 가져오기(`dbollo import-apollo`)
 - [ ] OIDC / LDAP 싱글 사인온
-- [ ] SDK를 Maven Central, PyPI, npm에 공개하고 Docker 이미지 공개
+- [x] SDK를 Maven Central, PyPI, npm에 공개하고 Docker 이미지 공개
 
 ## 기여하기
 

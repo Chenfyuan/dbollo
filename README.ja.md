@@ -17,6 +17,11 @@
   <img alt="Python" src="https://img.shields.io/badge/Python-3.10+-3776AB.svg?logo=python&logoColor=white">
   <img alt="Node.js" src="https://img.shields.io/badge/Node.js-20+-339933.svg?logo=node.js&logoColor=white">
   <img alt="Storage" src="https://img.shields.io/badge/storage-SQLite%20%7C%20MySQL%20%7C%20PostgreSQL-4479A1.svg">
+  <br/>
+  <a href="https://central.sonatype.com/artifact/io.github.chenfyuan.dbollo/dbollo-client"><img alt="Maven Central" src="https://img.shields.io/maven-central/v/io.github.chenfyuan.dbollo/dbollo-client.svg?label=Maven%20Central"></a>
+  <a href="https://pypi.org/project/dbollo/"><img alt="PyPI" src="https://img.shields.io/pypi/v/dbollo.svg"></a>
+  <a href="https://www.npmjs.com/package/dbollo"><img alt="npm" src="https://img.shields.io/npm/v/dbollo.svg"></a>
+  <a href="https://github.com/Chenfyuan/dbollo/pkgs/container/dbollo"><img alt="Docker image" src="https://img.shields.io/badge/image-ghcr.io%2Fchenfyuan%2Fdbollo-2496ED.svg?logo=docker&logoColor=white"></a>
 </p>
 
 <p align="center">
@@ -200,12 +205,17 @@ make dist        # linux/amd64、linux/arm64、darwin/amd64、darwin/arm64、win
 
 ### Docker
 
-マルチステージの [Dockerfile](Dockerfile) を同梱しています（公開イメージはまだありません）。
+1.2.0 以降、リリースごとに linux/amd64 と linux/arm64 のイメージを GitHub Container Registry に公開しています。非 root ユーザーで動き、サイズは約 38 MB です。
+
+```bash
+docker run -d --name dbollo -p 8080:8080 -v dbollo-data:/data \
+  -e DBOLLO_ADMIN_PASSWORD='強いパスワードに変更' ghcr.io/chenfyuan/dbollo:1.2.0
+```
+
+タグは `1.2.0`（正確なバージョン）、`1.2`（そのマイナーバージョンの最新パッチ）、`latest` です。自分でビルドする場合はマルチステージの [Dockerfile](Dockerfile) を使います。
 
 ```bash
 docker build -t dbollo .
-docker run -d --name dbollo -p 8080:8080 -v dbollo-data:/data \
-  -e DBOLLO_ADMIN_PASSWORD='強いパスワードに変更してください' dbollo
 ```
 
 ### Docker Compose で 3 レプリカ
@@ -231,7 +241,7 @@ kubectl -n dbollo create secret generic dbollo \
   --from-literal=master-key=$(openssl rand -hex 32) \
   --from-literal=db='postgres://dbollo:PASSWORD@postgres.example:5432/dbollo?sslmode=require' \
   --from-literal=admin-password='強いパスワード'   # 任意。未設定なら admin123
-# リポジトリの Dockerfile でイメージをビルドしてレジストリへ push し、マニフェストの image を書き換える
+# マニフェストは ghcr.io/chenfyuan/dbollo を使う。クラスターから ghcr.io に届かない場合は image を自分のレジストリに書き換える
 kubectl -n dbollo apply -f deploy/kubernetes/dbollo.yaml
 ```
 
@@ -324,10 +334,10 @@ cd web && npm ci && npm run dev    # Vite 開発サーバー。/api と /v1 を�
 | SDK | 実行環境 | インストール | 特長 | ドキュメント |
 | --- | --- | --- | --- | --- |
 | Go | Go 1.26+ | `go get` | 変更コールバック、ローカルキャッシュ、再接続待ちの上限設定 | 下記 |
-| Java | Java 17+ | ソースから `mvn install`（Maven Central には未公開） | 依存なし。SSE が通らなければロングポーリングへ自動切り替え | [sdk/java](sdk/java/README.md) |
-| Spring Boot | Spring Boot 3 / 4 | Java と同じ | `@Value` と `@ConfigurationProperties` のホットリロード | [sdk/java](sdk/java/README.md#spring-boot) |
-| Python | Python 3.10+ | `pip install ./sdk/python`（PyPI には未公開） | 同期 + asyncio、YAML / JSON の展開 | [sdk/python](sdk/python/README.md) |
-| Node.js | Node.js 20+ | `npm pack` で作ったパッケージをインストール（npm には未公開） | TypeScript、ESM + CommonJS、`for await` | [sdk/node](sdk/node/README.md) |
+| Java | Java 17+ | Maven Central：`io.github.chenfyuan.dbollo:dbollo-client` | 依存なし。SSE が通らなければロングポーリングへ自動切り替え | [sdk/java](sdk/java/README.md) |
+| Spring Boot | Spring Boot 3 / 4 | Maven Central：`io.github.chenfyuan.dbollo:dbollo-spring-boot-starter` | `@Value` と `@ConfigurationProperties` のホットリロード | [sdk/java](sdk/java/README.md#spring-boot) |
+| Python | Python 3.10+ | `pip install dbollo` | 同期 + asyncio、YAML / JSON の展開 | [sdk/python](sdk/python/README.md) |
+| Node.js | Node.js 20+ | `npm install dbollo` | TypeScript、ESM + CommonJS、`for await` | [sdk/node](sdk/node/README.md) |
 
 すべての SDK が SSE プッシュ、変更コールバック、グレーラベル、アクセストークン、ローカルキャッシュによるフォールバックに対応しています。各 SDK の README は中国語です。
 
@@ -364,7 +374,15 @@ client.OnChange(func(e dbollo.ChangeEvent) {
 
 ### Java
 
-純粋な Java クライアントでサードパーティ依存はありません。`sdk/java` で `mvn install` を実行するか、社内リポジトリにデプロイしてください。
+純粋な Java クライアントでサードパーティ依存はありません。
+
+```xml
+<dependency>
+  <groupId>io.github.chenfyuan.dbollo</groupId>
+  <artifactId>dbollo-client</artifactId>
+  <version>1.2.0</version>
+</dependency>
+```
 
 ```java
 DbolloClient client = DbolloClient.start(DbolloOptions.builder()
@@ -745,7 +763,7 @@ Dbollo は新しいプロジェクトです。1.0.0 は 2026-12-18 にリリー�
 - 3 レプリカの docker-compose 構成例は最後まで動作を確認済みです（PostgreSQL + 3 レプリカ + Nginx で、1 つのレプリカでの公開が別のレプリカの SSE 購読者に届いた）。
 - リポジトリの Dockerfile と 3 レプリカの Kubernetes マニフェストはシングルノードの k3s で実測済みです（[デプロイ実測レポート](docs/DEPLOY-TEST.en.md)）。複数ノード、Ingress、クラウドのロードバランサーは実際のクラスターでまだ検証していません。
 - 1.0 以降に追加したコンソール画面（公開ネームスペース、リリース管理、アカウント設定、Webhook 配信記録）は、型チェック、単体テスト、ビルド、API のスモークテストは通っていますが、ブラウザで 1 画面ずつ目視確認はしていません。
-- Java、Python、Node.js の SDK はまだ Maven Central、PyPI、npm に公開しておらず、Docker イメージも公開していません。
+- 1.2.0 以降、Java、Python、Node.js の SDK は Maven Central、PyPI、npm に、Docker イメージは ghcr.io に、タグで動く Publish ワークフローが自動で公開します。
 
 既知の制限：
 
@@ -769,7 +787,7 @@ Dbollo は新しいプロジェクトです。1.0.0 は 2026-12-18 にリリー�
 - [x] コンソールでのパスワード変更
 - [x] Apollo からの設定のインポート（`dbollo import-apollo`）
 - [ ] OIDC / LDAP シングルサインオン
-- [ ] SDK の Maven Central、PyPI、npm への公開と Docker イメージの公開
+- [x] SDK の Maven Central、PyPI、npm への公開と Docker イメージの公開
 
 ## コントリビュート
 

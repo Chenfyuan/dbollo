@@ -11,29 +11,39 @@ Dbollo 的官方 Java 客户端，以及 Spring Boot 集成。
 
 ## 安装
 
-SDK 暂未发布到 Maven Central，请从源码安装到本地仓库，或发布到公司内部的 Maven 私服：
-
-```bash
-cd sdk/java
-mvn -B install -DskipTests                     # 安装到 ~/.m2
-# 或发布到私服（在 settings.xml 里配置好 id 为 nexus 的账号）
-mvn -B deploy -DskipTests -DaltDeploymentRepository=nexus::https://nexus.example.com/repository/maven-releases/
-```
+从 1.2.0 起发布在 Maven Central，版本号和 Dbollo 的 [Releases](https://github.com/Chenfyuan/dbollo/releases) 一致，最新版本见 [central.sonatype.com](https://central.sonatype.com/artifact/io.github.chenfyuan.dbollo/dbollo-client)。
 
 ```xml
 <!-- 纯 Java -->
 <dependency>
   <groupId>io.github.chenfyuan.dbollo</groupId>
   <artifactId>dbollo-client</artifactId>
-  <version>1.0.0</version>
+  <version>1.2.0</version>
 </dependency>
 
 <!-- Spring Boot -->
 <dependency>
   <groupId>io.github.chenfyuan.dbollo</groupId>
   <artifactId>dbollo-spring-boot-starter</artifactId>
-  <version>1.0.0</version>
+  <version>1.2.0</version>
 </dependency>
+```
+
+Gradle：
+
+```kotlin
+implementation("io.github.chenfyuan.dbollo:dbollo-client:1.2.0")
+// 或
+implementation("io.github.chenfyuan.dbollo:dbollo-spring-boot-starter:1.2.0")
+```
+
+内网访问不了 Maven Central 时，可以从源码安装到本地仓库，或发布到公司内部的 Maven 私服：
+
+```bash
+cd sdk/java
+mvn -B install -DskipTests                     # 安装到 ~/.m2
+# 或发布到私服（在 settings.xml 里配置好 id 为 nexus 的账号）
+mvn -B deploy -DskipTests -DaltDeploymentRepository=nexus::https://nexus.example.com/repository/maven-releases/
 ```
 
 ## 纯 Java

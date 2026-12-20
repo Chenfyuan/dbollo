@@ -43,7 +43,7 @@ spec:
             matchLabels: {app: dbollo}
       containers:
         - name: dbollo
-          image: registry.example.com/dbollo:latest # build from the repo's Dockerfile and push to your registry
+          image: ghcr.io/chenfyuan/dbollo:1.2.0 # published by the Publish workflow; replace with your own registry if ghcr.io is unreachable
           ports:
             - {name: http, containerPort: 8080}
           env:

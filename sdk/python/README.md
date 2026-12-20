@@ -10,7 +10,14 @@ Dbollo 的官方 Python 客户端。**零第三方依赖**（只用标准库）�
 
 ## 安装
 
-SDK 暂未发布到 PyPI，请从源码安装，或上传到公司内部的 PyPI 私服：
+从 1.2.0 起发布在 [PyPI](https://pypi.org/project/dbollo/)，版本号和 Dbollo 的 [Releases](https://github.com/Chenfyuan/dbollo/releases) 一致：
+
+```bash
+pip install dbollo
+pip install "dbollo[yaml]"             # 同时装 PyYAML，用于 YAML 命名空间
+```
+
+内网访问不了 PyPI 时，可以从源码安装，或上传到公司内部的 PyPI 私服：
 
 ```bash
 pip install ./sdk/python               # 在仓库根目录

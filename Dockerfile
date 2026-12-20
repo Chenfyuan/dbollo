@@ -1,21 +1,27 @@
 # syntax=docker/dockerfile:1
-FROM node:22-alpine AS web
+FROM --platform=$BUILDPLATFORM node:22-alpine AS web
 WORKDIR /src/web
 COPY web/package.json web/package-lock.json ./
 RUN npm ci
 COPY web/ ./
 RUN npm run build
 
-FROM golang:1.26-alpine AS server
+# 在构建机的架构上交叉编译，多架构镜像不用 QEMU 模拟 npm 和 go build
+FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS server
 WORKDIR /src/server
 COPY server/go.mod server/go.sum ./
 RUN go mod download
 COPY server/ ./
 COPY --from=web /src/server/internal/webui/dist ./internal/webui/dist
 ARG VERSION=dev
-RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /out/dbollo ./cmd/dbollo
+ARG TARGETOS
+ARG TARGETARCH
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /out/dbollo ./cmd/dbollo
 
 FROM alpine:3.20
+LABEL org.opencontainers.image.source="https://github.com/Chenfyuan/dbollo" \
+      org.opencontainers.image.description="Dbollo configuration center (大菠萝配置中心)" \
+      org.opencontainers.image.licenses="Apache-2.0"
 RUN adduser -D -u 10001 dbollo && mkdir -p /data && chown dbollo /data
 COPY --from=server /out/dbollo /usr/local/bin/dbollo
 USER dbollo

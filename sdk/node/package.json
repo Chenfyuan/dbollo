@@ -1,11 +1,25 @@
 {
   "name": "dbollo",
-  "version": "1.0.0",
+  "version": "1.2.0",
   "description": "Node.js client for the Dbollo configuration center (大菠萝配置中心)",
   "license": "Apache-2.0",
   "author": "Chenfyuan",
-  "private": true,
-  "keywords": ["dbollo", "configuration", "config-center", "apollo", "sse"],
+  "homepage": "https://github.com/Chenfyuan/dbollo/tree/main/sdk/node#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Chenfyuan/dbollo.git",
+    "directory": "sdk/node"
+  },
+  "bugs": {
+    "url": "https://github.com/Chenfyuan/dbollo/issues"
+  },
+  "keywords": [
+    "dbollo",
+    "configuration",
+    "config-center",
+    "apollo",
+    "sse"
+  ],
   "type": "module",
   "engines": {
     "node": ">=20"
@@ -50,5 +64,8 @@
     "@types/node": "^22.20.8",
     "typescript": "~5.9.3",
     "yaml": "^2.9.1"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }

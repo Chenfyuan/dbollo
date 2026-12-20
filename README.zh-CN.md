@@ -17,6 +17,11 @@
   <img alt="Python" src="https://img.shields.io/badge/Python-3.10+-3776AB.svg?logo=python&logoColor=white">
   <img alt="Node.js" src="https://img.shields.io/badge/Node.js-20+-339933.svg?logo=node.js&logoColor=white">
   <img alt="Storage" src="https://img.shields.io/badge/storage-SQLite%20%7C%20MySQL%20%7C%20PostgreSQL-4479A1.svg">
+  <br/>
+  <a href="https://central.sonatype.com/artifact/io.github.chenfyuan.dbollo/dbollo-client"><img alt="Maven Central" src="https://img.shields.io/maven-central/v/io.github.chenfyuan.dbollo/dbollo-client.svg?label=Maven%20Central"></a>
+  <a href="https://pypi.org/project/dbollo/"><img alt="PyPI" src="https://img.shields.io/pypi/v/dbollo.svg"></a>
+  <a href="https://www.npmjs.com/package/dbollo"><img alt="npm" src="https://img.shields.io/npm/v/dbollo.svg"></a>
+  <a href="https://github.com/Chenfyuan/dbollo/pkgs/container/dbollo"><img alt="Docker image" src="https://img.shields.io/badge/image-ghcr.io%2Fchenfyuan%2Fdbollo-2496ED.svg?logo=docker&logoColor=white"></a>
 </p>
 
 <p align="center">
@@ -198,13 +203,14 @@ make dist        # 交叉编译 linux/amd64、linux/arm64、darwin/amd64、darwi
 
 ### Docker
 
-仓库提供多阶段 [Dockerfile](Dockerfile)（还没有发布公共镜像）：
+从 1.2.0 起，每个版本都会把 linux/amd64 和 linux/arm64 镜像发布到 GitHub 容器镜像仓库，以非 root 用户运行，大小约 38 MB：
 
 ```bash
-docker build -t dbollo .
 docker run -d --name dbollo -p 8080:8080 -v dbollo-data:/data \
-  -e DBOLLO_ADMIN_PASSWORD='请换成强密码' dbollo
+  -e DBOLLO_ADMIN_PASSWORD='请换成强密码' ghcr.io/chenfyuan/dbollo:1.2.0
 ```
+
+标签有 `1.2.0`（精确版本）、`1.2`（该次版本的最新补丁）和 `latest`。想自己构建，用仓库里的多阶段 [Dockerfile](Dockerfile)：`docker build -t dbollo .`
 
 ### Docker Compose 三副本
 
@@ -229,7 +235,7 @@ kubectl -n dbollo create secret generic dbollo \
   --from-literal=master-key=$(openssl rand -hex 32) \
   --from-literal=db='postgres://dbollo:密码@postgres.example:5432/dbollo?sslmode=require' \
   --from-literal=admin-password='请换成强密码'   # 可选，不设时为 admin123
-# 先用仓库的 Dockerfile 构建镜像并推到你的镜像仓库，再修改清单里的 image
+# 清单默认用 ghcr.io/chenfyuan/dbollo；集群访问不了 ghcr.io 时，把 image 改成你自己的镜像仓库
 kubectl -n dbollo apply -f deploy/kubernetes/dbollo.yaml
 ```
 
@@ -322,10 +328,10 @@ cd web && npm ci && npm run dev    # Vite 开发服务器，自动代理 /api、
 | SDK | 运行环境 | 安装 | 亮点 | 文档 |
 | --- | --- | --- | --- | --- |
 | Go | Go 1.26+ | `go get` | 变更回调、本地缓存、可调重连上限 | 见下文 |
-| Java | Java 17+ | 源码 `mvn install`（未发布到 Maven Central） | 零依赖；SSE 不通时自动改用长轮询 | [sdk/java](sdk/java/README.md) |
-| Spring Boot | Spring Boot 3 / 4 | 同上 | `@Value`、`@ConfigurationProperties` 热更新 | [sdk/java](sdk/java/README.md#spring-boot) |
-| Python | Python 3.10+ | `pip install ./sdk/python`（未发布到 PyPI） | 同步 + asyncio，YAML / JSON 展开 | [sdk/python](sdk/python/README.md) |
-| Node.js | Node.js 20+ | `npm pack` 后安装（未发布到 npm） | TypeScript，ESM + CommonJS，`for await` | [sdk/node](sdk/node/README.md) |
+| Java | Java 17+ | Maven Central：`io.github.chenfyuan.dbollo:dbollo-client` | 零依赖；SSE 不通时自动改用长轮询 | [sdk/java](sdk/java/README.md) |
+| Spring Boot | Spring Boot 3 / 4 | Maven Central：`io.github.chenfyuan.dbollo:dbollo-spring-boot-starter` | `@Value`、`@ConfigurationProperties` 热更新 | [sdk/java](sdk/java/README.md#spring-boot) |
+| Python | Python 3.10+ | `pip install dbollo` | 同步 + asyncio，YAML / JSON 展开 | [sdk/python](sdk/python/README.md) |
+| Node.js | Node.js 20+ | `npm install dbollo` | TypeScript，ESM + CommonJS，`for await` | [sdk/node](sdk/node/README.md) |
 
 所有 SDK 都支持 SSE 实时推送、变更回调、灰度标签、访问令牌和本地缓存兜底。
 
@@ -362,7 +368,15 @@ client.OnChange(func(e dbollo.ChangeEvent) {
 
 ### Java
 
-纯 Java 客户端零第三方依赖。先在 `sdk/java` 下 `mvn install`，或发布到内部私服。
+纯 Java 客户端零第三方依赖。
+
+```xml
+<dependency>
+  <groupId>io.github.chenfyuan.dbollo</groupId>
+  <artifactId>dbollo-client</artifactId>
+  <version>1.2.0</version>
+</dependency>
+```
 
 ```java
 DbolloClient client = DbolloClient.start(DbolloOptions.builder()
@@ -743,7 +757,7 @@ Dbollo 是一个新项目，1.0.0 于 2026-12-18 发布，之后的功能记在 
 - docker-compose 三副本示例在本地跑通过（PostgreSQL + 3 副本 + Nginx，在一个副本发布、另一个副本上的 SSE 订阅收到推送）；
 - 仓库的 Dockerfile 和 Kubernetes 三副本清单在单节点 k3s 上实测过（[部署实测报告](docs/DEPLOY-TEST.md)），多节点、Ingress 和云负载均衡还没在真实集群里验证；
 - 1.0 之后新增的控制台页面（公共命名空间、发布管控、账号设置、Webhook 投递记录）只做过类型检查、单元测试、构建和接口冒烟测试，还没有人工在浏览器里逐页验收；
-- Java、Python、Node.js SDK 还没有发布到 Maven Central、PyPI、npm，Docker 镜像也还没有发布。
+- 从 1.2.0 起，Java、Python、Node.js SDK 发布在 Maven Central、PyPI、npm，Docker 镜像发布在 ghcr.io，都由打标签触发的 Publish 工作流自动完成。
 
 已知限制：
 
@@ -767,7 +781,7 @@ Dbollo 是一个新项目，1.0.0 于 2026-12-18 发布，之后的功能记在 
 - [x] 控制台修改密码
 - [x] 从 Apollo 导入配置（`dbollo import-apollo`）
 - [ ] OIDC / LDAP 单点登录
-- [ ] SDK 发布到 Maven Central、PyPI、npm，发布 Docker 镜像
+- [x] SDK 发布到 Maven Central、PyPI、npm，发布 Docker 镜像
 
 ## 参与贡献
 

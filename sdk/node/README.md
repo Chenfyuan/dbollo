@@ -10,14 +10,21 @@ Dbollo 的官方 Node.js 客户端，用 TypeScript 编写，自带类型声明�
 
 ## 安装
 
-SDK 暂未发布到 npm（`package.json` 标了 `private`，防止误发布），请从源码打包后安装，或上传到公司内部的 npm 私服：
+从 1.2.0 起发布在 [npm](https://www.npmjs.com/package/dbollo)，版本号和 Dbollo 的 [Releases](https://github.com/Chenfyuan/dbollo/releases) 一致，每个版本都带 npm 的来源证明（provenance），能核对它是从这个仓库的 GitHub Actions 构建的：
+
+```bash
+npm install dbollo
+npm install yaml                       # 用到 YAML 命名空间时
+```
+
+内网访问不了 npm 时，可以从源码打包后安装，或上传到公司内部的 npm 私服：
 
 ```bash
 cd sdk/node
-npm ci && npm pack                     # 生成 dbollo-1.0.0.tgz（会先自动构建）
+npm ci && npm pack                     # 生成 dbollo-<版本号>.tgz（会先自动构建）
 
 cd /path/to/your-app
-npm install /path/to/dbollo-1.0.0.tgz
+npm install /path/to/dbollo-<版本号>.tgz
 npm install yaml                       # 用到 YAML 命名空间时
 ```
 
