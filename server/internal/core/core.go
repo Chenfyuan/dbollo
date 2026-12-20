@@ -163,7 +163,11 @@ func (s *Service) bootstrap() error {
 		if _, err := s.DB.Exec(`INSERT INTO users(username, display, password_hash, is_admin, created_at) VALUES('admin','管理员',?,1,?)`, h, s.ts()); err != nil {
 			return err
 		}
-		log.Printf("created default admin user 'admin' (set DBOLLO_ADMIN_PASSWORD to choose the password)")
+		if pw != "admin123" || strings.TrimSpace(getenv("DBOLLO_ADMIN_PASSWORD")) != "" {
+			log.Printf("created admin user 'admin' with the password from DBOLLO_ADMIN_PASSWORD")
+		} else {
+			log.Printf("created admin user 'admin' with the default password admin123: change it after signing in, or set DBOLLO_ADMIN_PASSWORD before the first start")
+		}
 	}
 	return nil
 }

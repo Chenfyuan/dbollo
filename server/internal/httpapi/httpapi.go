@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -32,11 +33,29 @@ type Server struct {
 	Heartbeat   time.Duration
 	requests    atomic.Int64
 	mux         *http.ServeMux
+
+	draining     atomic.Bool
+	streamsDone  chan struct{}
+	closeStreams sync.Once
+}
+
+// Drain starts a graceful shutdown: /healthz answers 503 so load balancers
+// and Kubernetes stop sending traffic, and new watch or long-poll requests
+// are refused so clients reconnect to another replica. Other requests and
+// open change streams are still served.
+func (h *Server) Drain() { h.draining.Store(true) }
+
+// CloseStreams ends every open watch stream and long poll, so that clients
+// move to another replica and http.Server.Shutdown does not wait for them.
+func (h *Server) CloseStreams() {
+	h.Drain()
+	h.closeStreams.Do(func() { close(h.streamsDone) })
 }
 
 // New builds the handler tree.
 func New(s *core.Service, ui fs.FS) *Server {
-	srv := &Server{S: s, UI: ui, LongPollMax: 60 * time.Second, Heartbeat: 20 * time.Second, mux: http.NewServeMux()}
+	srv := &Server{S: s, UI: ui, LongPollMax: 60 * time.Second, Heartbeat: 20 * time.Second, mux: http.NewServeMux(),
+		streamsDone: make(chan struct{})}
 	srv.routes()
 	return srv
 }
@@ -85,6 +104,10 @@ func (h *Server) routes() {
 	m := h.mux
 	a := h.auth
 	m.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		if h.draining.Load() {
+			writeJSON(w, 503, map[string]string{"status": "draining", "node": h.S.NodeID()})
+			return
+		}
 		if err := h.S.DB.PingContext(r.Context()); err != nil {
 			writeJSON(w, 503, map[string]string{"status": "down", "error": err.Error()})
 			return

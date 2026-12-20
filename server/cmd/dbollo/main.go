@@ -36,6 +36,7 @@ func main() {
 	keyFile := flag.String("master-key-file", envOr("DBOLLO_MASTER_KEY_FILE", ""), "file holding the hex master key (required with MySQL/PostgreSQL unless DBOLLO_MASTER_KEY is set)")
 	nodeID := flag.String("node-id", envOr("DBOLLO_NODE_ID", ""), "replica id shown in the console (default: hostname + random suffix)")
 	advertise := flag.String("advertise", envOr("DBOLLO_ADVERTISE", ""), "address of this replica shown in the console")
+	shutdownDelay := flag.Duration("shutdown-delay", envDuration("DBOLLO_SHUTDOWN_DELAY", 0), "on SIGTERM, keep serving this long with /healthz failing before closing change streams, so load balancers stop routing here first (e.g. 5s in Kubernetes)")
 	demo := flag.Bool("demo", false, "load sample apps into an empty instance")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
@@ -89,10 +90,11 @@ func main() {
 	}
 	svc.StartScheduler(time.Second)
 	baseCtx, cancelBase := context.WithCancel(context.Background())
+	api := httpapi.New(svc, webui.FS())
 	srv := &http.Server{
 		Addr:              *addr,
 		BaseContext:       func(net.Listener) context.Context { return baseCtx },
-		Handler:           httpapi.New(svc, webui.FS()),
+		Handler:           api,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	go func() {
@@ -104,13 +106,40 @@ func main() {
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
 	<-stop
-	cancelBase() // ends open watch streams so shutdown is quick
+	// Graceful shutdown: fail /healthz and refuse new change streams, give
+	// load balancers shutdownDelay to stop routing here, then end the open
+	// streams so clients reconnect elsewhere, and let in-flight requests
+	// (a publish, say) finish before closing.
+	api.Drain()
+	if *shutdownDelay > 0 {
+		log.Printf("draining for %s", *shutdownDelay)
+		select {
+		case <-time.After(*shutdownDelay):
+		case <-stop: // a second signal skips the wait
+		}
+	}
+	api.CloseStreams()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_ = srv.Shutdown(ctx)
+	if err := srv.Shutdown(ctx); err != nil {
+		log.Printf("shutdown: %v", err)
+	}
+	cancelBase()
 	svc.Close(ctx) // hands over leadership and leaves the replica list
 	db.Close()
 	log.Printf("bye")
+}
+
+func envDuration(k string, d time.Duration) time.Duration {
+	v := os.Getenv(k)
+	if v == "" {
+		return d
+	}
+	x, err := time.ParseDuration(v)
+	if err != nil {
+		log.Fatalf("%s: %v", k, err)
+	}
+	return x
 }
 
 func envOr(k, d string) string {

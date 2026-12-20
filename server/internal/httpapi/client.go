@@ -122,6 +122,11 @@ func (h *Server) clientScope(w http.ResponseWriter, r *http.Request) (app, env, 
 // knows, or after timeout (default 60s) with 304. Compatible with
 // Apollo-style clients that cannot use SSE.
 func (h *Server) longPoll(w http.ResponseWriter, r *http.Request) {
+	if h.draining.Load() {
+		w.Header().Set("Retry-After", "1")
+		writeJSON(w, 503, map[string]string{"error": "replica is shutting down"})
+		return
+	}
 	app, env, cluster, known, ok := h.clientScope(w, r)
 	if !ok {
 		return
@@ -155,6 +160,9 @@ func (h *Server) longPoll(w http.ResponseWriter, r *http.Request) {
 		case <-timer.C:
 			w.WriteHeader(http.StatusNotModified)
 			return
+		case <-h.streamsDone:
+			w.WriteHeader(http.StatusNotModified)
+			return
 		case <-sub.C:
 			changed, err := h.S.Changed(app, env, cluster, ci, known)
 			if err != nil {
@@ -173,6 +181,11 @@ func (h *Server) longPoll(w http.ResponseWriter, r *http.Request) {
 // that differs from what the client sent (send id 0 to get all), then one
 // "change" event per update. Heartbeats keep proxies from closing the stream.
 func (h *Server) watch(w http.ResponseWriter, r *http.Request) {
+	if h.draining.Load() {
+		w.Header().Set("Retry-After", "1")
+		writeJSON(w, 503, map[string]string{"error": "replica is shutting down"})
+		return
+	}
 	app, env, cluster, known, ok := h.clientScope(w, r)
 	if !ok {
 		return
@@ -222,6 +235,8 @@ func (h *Server) watch(w http.ResponseWriter, r *http.Request) {
 	for {
 		select {
 		case <-r.Context().Done():
+			return
+		case <-h.streamsDone:
 			return
 		case <-hb.C:
 			if _, err := fmt.Fprintf(w, ": ping %d\n\n", time.Now().Unix()); err != nil {

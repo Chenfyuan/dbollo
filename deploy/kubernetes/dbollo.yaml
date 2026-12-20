@@ -3,7 +3,8 @@
 #   kubectl create namespace dbollo
 #   kubectl -n dbollo create secret generic dbollo \
 #     --from-literal=master-key=$(openssl rand -hex 32) \
-#     --from-literal=db='postgres://dbollo:PASSWORD@postgres.example:5432/dbollo?sslmode=require'
+#     --from-literal=db='postgres://dbollo:PASSWORD@postgres.example:5432/dbollo?sslmode=require' \
+#     --from-literal=admin-password='a strong password'   # optional, default admin123
 #   kubectl -n dbollo apply -f dbollo.yaml
 #
 # Keep the master key: secret config values are encrypted with it, and
@@ -26,9 +27,11 @@ spec:
         prometheus.io/scrape: "true"
         prometheus.io/port: "8080"
     spec:
-      # SSE streams are closed on SIGTERM and clients reconnect to another
-      # replica; give the shutdown a moment to hand over leadership
-      terminationGracePeriodSeconds: 15
+      # On SIGTERM a replica fails /healthz and keeps serving for
+      # DBOLLO_SHUTDOWN_DELAY while the Service drops it, then closes its
+      # change streams (clients reconnect to another replica), finishes
+      # in-flight requests and hands over leadership
+      terminationGracePeriodSeconds: 20
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
@@ -48,6 +51,10 @@ spec:
               valueFrom: {secretKeyRef: {name: dbollo, key: db}}
             - name: DBOLLO_MASTER_KEY
               valueFrom: {secretKeyRef: {name: dbollo, key: master-key}}
+            - name: DBOLLO_ADMIN_PASSWORD # only used when the database has no admin yet
+              valueFrom: {secretKeyRef: {name: dbollo, key: admin-password, optional: true}}
+            - name: DBOLLO_SHUTDOWN_DELAY
+              value: 5s
             - name: DBOLLO_NODE_ID
               valueFrom: {fieldRef: {fieldPath: metadata.name}}
             - name: POD_IP

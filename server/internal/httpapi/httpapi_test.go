@@ -29,6 +29,7 @@ type env struct {
 	t   *testing.T
 	srv *httptest.Server
 	svc *core.Service
+	h   *Server
 	c   *http.Client
 }
 
@@ -50,7 +51,7 @@ func setup(t *testing.T) *env {
 	srv := httptest.NewServer(h)
 	t.Cleanup(func() { srv.CloseClientConnections(); srv.Close(); svc.Close(context.Background()); db.Close() })
 	jar, _ := cookiejar.New(nil)
-	e := &env{t: t, srv: srv, svc: svc, c: &http.Client{Jar: jar, Timeout: 10 * time.Second}}
+	e := &env{t: t, srv: srv, svc: svc, h: h, c: &http.Client{Jar: jar, Timeout: 10 * time.Second}}
 	return e
 }
 

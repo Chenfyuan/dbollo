@@ -229,12 +229,13 @@ For MySQL 8.0.13+, swap the `db` service and set `DBOLLO_DB` to `mysql://dbollo:
 kubectl create namespace dbollo
 kubectl -n dbollo create secret generic dbollo \
   --from-literal=master-key=$(openssl rand -hex 32) \
-  --from-literal=db='postgres://dbollo:PASSWORD@postgres.example:5432/dbollo?sslmode=require'
+  --from-literal=db='postgres://dbollo:PASSWORD@postgres.example:5432/dbollo?sslmode=require' \
+  --from-literal=admin-password='a strong password'   # optional, admin123 when unset
 # build the image from the repository's Dockerfile, push it to your registry, and set `image` in the manifest
 kubectl -n dbollo apply -f deploy/kubernetes/dbollo.yaml
 ```
 
-> This manifest has not been run on a real Kubernetes cluster yet. Review it against your cluster before use.
+> This manifest was deployed as shipped and tested on single-node k3s (Kubernetes 1.34): when Pods were deleted, processes killed, a replica frozen or the Deployment rolled, clients moved to another replica on their own and ended up with the right config. See the [deployment test report](docs/DEPLOY-TEST.en.md). Multiple nodes, Ingress and cloud load balancers have not been tested, so review it against your cluster before use.
 
 ### Manual multi-replica setup
 
@@ -346,6 +347,7 @@ client, err := dbollo.New(dbollo.Options{
     Labels:     []string{"canary"},         // optional, for label-based gray release
     CacheDir:   "/var/cache/dbollo",        // local cache used when the server is unreachable
     MaxBackoff: 30 * time.Second,           // longest reconnect wait (default 30s), reset after connecting
+    IdleTimeout: 70 * time.Second,          // reconnect when the stream is silent this long (default 70s; the server sends a heartbeat every 20s), so a frozen replica can't hold the client
 })
 if err != nil {
     log.Fatal(err)
@@ -497,6 +499,7 @@ The delivery log under App settings → Webhooks (visible to app owners) shows e
 | `-master-key-file` | `DBOLLO_MASTER_KEY_FILE` | | Read the master key (64 hex characters) from a file, e.g. a mounted Kubernetes Secret |
 | `-node-id` | `DBOLLO_NODE_ID` | hostname + random suffix | Replica name shown in `/api/cluster` and `/healthz` |
 | `-advertise` | `DBOLLO_ADVERTISE` | | This replica's external address, for display only |
+| `-shutdown-delay` | `DBOLLO_SHUTDOWN_DELAY` | `0` | On SIGTERM, fail `/healthz` and refuse new streams but keep serving this long before closing streams and exiting, so the load balancer drops this replica first; `5s` in the Kubernetes manifest |
 | `-demo` | | `false` | Load demo data into an empty database |
 | `-version` | | | Print the version |
 | | `DBOLLO_ADMIN_PASSWORD` | `admin123` | Password of the `admin` user created on first start |
@@ -740,7 +743,7 @@ Dbollo is a new project. 1.0.0 was released on 2026-12-18, and later work is lis
 
 - The server, the console and all four SDKs have automated tests, and CI passes on SQLite, MySQL and PostgreSQL.
 - The three-replica docker-compose example has been run end to end (PostgreSQL + 3 replicas + Nginx: a publish on one replica reached an SSE subscriber on another).
-- The Kubernetes manifest has not been run on a real cluster yet.
+- The repository's Dockerfile and three-replica Kubernetes manifest have been tested on single-node k3s ([deployment test report](docs/DEPLOY-TEST.en.md)); multiple nodes, Ingress and cloud load balancers have not been verified on a real cluster.
 - Console pages added after 1.0 (public namespaces, release controls, account settings, webhook deliveries) have passed type checks, unit tests, builds and API smoke tests, but have not been reviewed page by page in a browser.
 - The Java, Python and Node.js SDKs are not yet on Maven Central, PyPI or npm, and no Docker image has been published.
 
@@ -748,7 +751,7 @@ Known limitations:
 
 - SQLite mode has no high availability; the client-side cache keeps apps running through short server outages.
 - In multi-replica mode writes are serialized, and the database's own availability is up to MySQL / PostgreSQL replication or a managed service.
-- In multi-replica mode, changes from other replicas are pushed within one event poll (100 ms by default). When a replica is killed, its clients wait for the SDK to reconnect (about 1 second for the first retry).
+- In multi-replica mode, changes from other replicas are pushed within one event poll (100 ms by default). When a replica is killed, its clients wait for the SDK to reconnect (about 1 second for the first retry). When a replica hangs without closing the connection, the SDK moves on after 70 seconds of silence on the stream.
 - Webhooks are delivered at least once, so rare duplicates are possible, and different notifications may arrive out of order.
 - Publishing a public namespace fires webhooks only for the app that owns it, not for linked apps (client push is unaffected).
 - Merged JSON output is sorted by key; comments on overridden YAML nodes are not kept.

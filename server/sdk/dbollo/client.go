@@ -29,6 +29,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -45,8 +46,13 @@ type Options struct {
 	Labels     []string
 	CacheDir   string        // where to keep last known configs; "" disables
 	MaxBackoff time.Duration // longest wait between reconnect attempts; default 30s
-	HTTPClient *http.Client
-	Logf       func(format string, args ...any)
+	// IdleTimeout reconnects when the change stream has been silent this
+	// long, so a replica that hangs or a connection that a network fault
+	// left half-open does not hold the client forever. The server sends a
+	// heartbeat every 20s. Default 70s.
+	IdleTimeout time.Duration
+	HTTPClient  *http.Client
+	Logf        func(format string, args ...any)
 }
 
 // Snapshot is one namespace as last received.
@@ -109,6 +115,9 @@ func New(opt Options) (*Client, error) {
 	}
 	if opt.MaxBackoff <= 0 {
 		opt.MaxBackoff = 30 * time.Second
+	}
+	if opt.IdleTimeout <= 0 {
+		opt.IdleTimeout = 70 * time.Second
 	}
 	c := &Client{opt: opt, snaps: map[string]*Snapshot{}, done: make(chan struct{})}
 	for _, ns := range opt.Namespaces {
@@ -287,22 +296,37 @@ func (c *Client) watchOnce(ctx context.Context) (connected bool, err error) {
 	}
 	c.mu.RUnlock()
 	q.Set("ns", strings.Join(parts, ","))
-	resp, err := c.request(ctx, c.opt.Server+"/v1/watch?"+q.Encode())
+	// The watchdog cancels the stream when nothing arrives for IdleTimeout,
+	// also while waiting for the response headers.
+	sctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var idle atomic.Bool
+	watchdog := time.AfterFunc(c.opt.IdleTimeout, func() { idle.Store(true); cancel() })
+	defer watchdog.Stop()
+	idleErr := func(err error) error {
+		if idle.Load() && ctx.Err() == nil {
+			return fmt.Errorf("no data on the change stream for %s", c.opt.IdleTimeout)
+		}
+		return err
+	}
+	resp, err := c.request(sctx, c.opt.Server+"/v1/watch?"+q.Encode())
 	if err != nil {
-		return false, err
+		return false, idleErr(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
 		return false, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 	c.setConnected(true)
+	watchdog.Reset(c.opt.IdleTimeout)
 	rd := bufio.NewReader(resp.Body)
 	var event, data string
 	for {
 		line, err := rd.ReadString('\n')
 		if err != nil {
-			return true, err
+			return true, idleErr(err)
 		}
+		watchdog.Reset(c.opt.IdleTimeout)
 		line = strings.TrimRight(line, "\r\n")
 		switch {
 		case line == "":

@@ -38,6 +38,10 @@
 - Webhook 可靠投递：通知与变更在同一事务写入 `webhook_deliveries` 表，任一副本取出投递，副本崩溃后其他副本在 60 秒租约过期后接管；失败按 1 秒到 30 分钟逐级重试共 7 次；请求头新增 `X-Dbollo-Delivery`（重试不变，用于去重）和 `X-Dbollo-Event`
 - 新接口 `GET /api/apps/{app}/webhook-deliveries` 查看投递记录；新指标 `dbollo_webhooks_pending`；新环境变量 `DBOLLO_WEBHOOK_POLL`
 - Go SDK 新增 `Options.MaxBackoff`（默认 30 秒）
+- 优雅下线：收到 SIGTERM 后 `/healthz` 返回 503、新的 `/v1/watch` 和 `/v1/notifications` 请求返回 503，其他请求继续服务 `-shutdown-delay` / `DBOLLO_SHUTDOWN_DELAY`（默认 0）后再关闭订阅；正在处理的请求做完才退出，不再被取消
+- Go SDK 新增 `Options.IdleTimeout`（默认 70 秒，与 Java、Python、Node.js SDK 一致）：事件流静默这么久就重连，避免挂在卡死的副本或半开的连接上
+- Kubernetes 清单：Secret 可选 `admin-password` 设置初始管理员密码；设置 `DBOLLO_SHUTDOWN_DELAY=5s`，`terminationGracePeriodSeconds` 调为 20
+- `deploy/soak`：边发布边订阅的实测小工具，用于重启、强杀、冻结副本和滚动更新时检查推送与一致性
 - 控制台「账号设置」页（侧边栏底部钥匙图标）：查看自己的账号信息，验证当前密码后修改密码，表单即时提示密码规则
 - 控制台 Webhook 投递记录：状态、尝试次数、失败原因（HTTP 状态码 + 对方返回内容摘要）、下次重试时间、发出的完整内容，按状态 / 地址 / 事件筛选，分页加载
 - 手动重试 Webhook 投递：新接口 `POST /api/apps/{app}/webhook-deliveries/{id}/retry`，仅应用负责人，沿用同一个 `X-Dbollo-Delivery`，写入审计 `webhook.retry`
@@ -47,6 +51,7 @@
 
 - README 改写为完整的产品文档，提供英文（`README.md`）、简体中文、日语、韩语四个版本
 - 新增 `CONTRIBUTING.md`（中英文）、`SECURITY.md`，以及 Issue 与 Pull Request 模板
+- 部署实测报告 [docs/DEPLOY-TEST.md](docs/DEPLOY-TEST.md)（英文版 `docs/DEPLOY-TEST.en.md`）：仓库 Dockerfile 构建与运行，Kubernetes 三副本清单在单节点 k3s 上的部署、删 Pod、强杀、副本卡死和滚动更新
 
 ### 变更
 
@@ -63,6 +68,9 @@
 ### 修复
 
 - Go SDK 连上推送后重置重连等待时间；此前反复断线后等待会一直累加到 30 秒，即使中间已经成功连上过
+- 滚动更新时不再丢请求：此前副本收到 SIGTERM 立即取消所有请求，Kubernetes 摘除前发来的请求被拒绝或中断（实测 222 次发布失败 1 次）
+- Go SDK 不再一直挂在卡死的副本上：此前副本冻结但连接不断时收不到任何推送，只能等存活探针重启 Pod
+- 设置了 `DBOLLO_ADMIN_PASSWORD` 时，启动日志不再提示“设置 DBOLLO_ADMIN_PASSWORD 来选择密码”
 
 ## [1.0.0] - 2026-12-18
 

@@ -227,12 +227,13 @@ docker compose up -d --build
 kubectl create namespace dbollo
 kubectl -n dbollo create secret generic dbollo \
   --from-literal=master-key=$(openssl rand -hex 32) \
-  --from-literal=db='postgres://dbollo:密码@postgres.example:5432/dbollo?sslmode=require'
+  --from-literal=db='postgres://dbollo:密码@postgres.example:5432/dbollo?sslmode=require' \
+  --from-literal=admin-password='请换成强密码'   # 可选，不设时为 admin123
 # 先用仓库的 Dockerfile 构建镜像并推到你的镜像仓库，再修改清单里的 image
 kubectl -n dbollo apply -f deploy/kubernetes/dbollo.yaml
 ```
 
-> 这份清单还没有在真实的 Kubernetes 集群里跑过，使用前请按自己的集群检查一遍。
+> 这份清单在单节点 k3s（Kubernetes 1.34）上原样部署并实测过：删除 Pod、强杀进程、副本卡死和滚动更新时，客户端都能自动切到其他副本，配置最终一致，结果见[部署实测报告](docs/DEPLOY-TEST.md)。多节点、Ingress 和云负载均衡还没测，使用前请按自己的集群检查一遍。
 
 ### 手动部署多副本
 
@@ -344,6 +345,7 @@ client, err := dbollo.New(dbollo.Options{
     Labels:     []string{"canary"},         // 参与标签灰度，可选
     CacheDir:   "/var/cache/dbollo",        // 本地缓存，服务端不可用时兜底
     MaxBackoff: 30 * time.Second,           // 断线重连的最长等待，默认 30 秒；连上后清零
+    IdleTimeout: 70 * time.Second,          // 事件流静默多久后重连，默认 70 秒（服务端每 20 秒发心跳），防止挂在卡死的副本上
 })
 if err != nil {
     log.Fatal(err)
@@ -495,6 +497,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -d '{"title":"CI 自动发布"}' 
 | `-master-key-file` | `DBOLLO_MASTER_KEY_FILE` | | 从文件读取主密钥（64 位十六进制），适合 Kubernetes Secret 挂载 |
 | `-node-id` | `DBOLLO_NODE_ID` | 主机名 + 随机后缀 | 副本名称，显示在 `/api/cluster` 和 `/healthz` 中 |
 | `-advertise` | `DBOLLO_ADVERTISE` | | 本副本对外地址，仅用于展示 |
+| `-shutdown-delay` | `DBOLLO_SHUTDOWN_DELAY` | `0` | 收到 SIGTERM 后先让 `/healthz` 返回 503、拒绝新订阅，继续服务这么久再关闭订阅并退出，让负载均衡先把本副本摘掉；Kubernetes 清单里设为 `5s` |
 | `-demo` | | `false` | 空库启动时导入演示数据 |
 | `-version` | | | 打印版本号 |
 | | `DBOLLO_ADMIN_PASSWORD` | `admin123` | 首次启动时创建的 admin 密码 |
@@ -738,7 +741,7 @@ Dbollo 是一个新项目，1.0.0 于 2026-12-18 发布，之后的功能记在 
 
 - 服务端、控制台和四个 SDK 都有自动化测试，CI 在 SQLite、MySQL 和 PostgreSQL 上全部通过；
 - docker-compose 三副本示例在本地跑通过（PostgreSQL + 3 副本 + Nginx，在一个副本发布、另一个副本上的 SSE 订阅收到推送）；
-- Kubernetes 清单还没有在真实集群里跑过；
+- 仓库的 Dockerfile 和 Kubernetes 三副本清单在单节点 k3s 上实测过（[部署实测报告](docs/DEPLOY-TEST.md)），多节点、Ingress 和云负载均衡还没在真实集群里验证；
 - 1.0 之后新增的控制台页面（公共命名空间、发布管控、账号设置、Webhook 投递记录）只做过类型检查、单元测试、构建和接口冒烟测试，还没有人工在浏览器里逐页验收；
 - Java、Python、Node.js SDK 还没有发布到 Maven Central、PyPI、npm，Docker 镜像也还没有发布。
 
@@ -746,7 +749,7 @@ Dbollo 是一个新项目，1.0.0 于 2026-12-18 发布，之后的功能记在 
 
 - SQLite 模式没有高可用，依靠客户端本地缓存保证服务端短暂不可用时业务不受影响；
 - 多副本模式下写操作串行执行；数据库本身的高可用需要用 MySQL / PostgreSQL 自己的主从或托管服务保证；
-- 多副本模式下其他副本的变更最迟在一次事件轮询（默认 100 ms）后推送；副本被强杀时，连在它上面的客户端要等 SDK 重连（首次约 1 秒）；
+- 多副本模式下其他副本的变更最迟在一次事件轮询（默认 100 ms）后推送；副本被强杀时，连在它上面的客户端要等 SDK 重连（首次约 1 秒）；副本卡死但连接没断时，SDK 要等事件流静默 70 秒才换副本；
 - Webhook 至少投递一次，极少数情况下会重复，不同通知之间不保证顺序；
 - 公共命名空间发布时，只触发公共命名空间所属应用的 Webhook，关联应用的 Webhook 不会收到通知（客户端推送不受影响）；
 - JSON 合并后的输出按 key 排序；YAML 被覆盖的节点上的注释不会保留；

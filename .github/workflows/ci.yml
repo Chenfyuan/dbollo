@@ -28,6 +28,8 @@ jobs:
         run: cd server && go vet ./... && go test -race -count=1 ./...
       - name: Build binary
         run: cd server && CGO_ENABLED=0 go build -trimpath -o ../bin/dbollo ./cmd/dbollo && ../bin/dbollo -version
+      - name: Vet deployment soak tool
+        run: cd deploy/soak && go vet ./... && go build -o /dev/null .
       - name: Benchmark tool smoke run
         run: |
           cd bench && go vet ./... && go build -o ../bin/dbollo-bench . && go build -o ../bin/baseline ./baseline && cd ..

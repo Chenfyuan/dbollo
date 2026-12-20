@@ -229,12 +229,13 @@ MySQL 8.0.13+를 쓰려면 `db` 서비스를 바꾸고 `DBOLLO_DB`를 `mysql://d
 kubectl create namespace dbollo
 kubectl -n dbollo create secret generic dbollo \
   --from-literal=master-key=$(openssl rand -hex 32) \
-  --from-literal=db='postgres://dbollo:PASSWORD@postgres.example:5432/dbollo?sslmode=require'
+  --from-literal=db='postgres://dbollo:PASSWORD@postgres.example:5432/dbollo?sslmode=require' \
+  --from-literal=admin-password='강력한 비밀번호'   # 선택. 설정하지 않으면 admin123
 # 저장소의 Dockerfile로 이미지를 빌드해 레지스트리에 push하고, 매니페스트의 image를 바꾸세요
 kubectl -n dbollo apply -f deploy/kubernetes/dbollo.yaml
 ```
 
-> 이 매니페스트는 아직 실제 Kubernetes 클러스터에서 실행해 보지 않았습니다. 사용하기 전에 여러분의 클러스터에 맞는지 확인하세요.
+> 이 매니페스트는 단일 노드 k3s(Kubernetes 1.34)에 그대로 배포해 실측했습니다. Pod 삭제, 프로세스 강제 종료, 레플리카 멈춤, 롤링 업데이트 때 모두 클라이언트가 자동으로 다른 레플리카로 옮겨 갔고 설정도 최종적으로 일치했습니다. 결과는 [배포 실측 보고서](docs/DEPLOY-TEST.en.md)에 있습니다. 여러 노드, Ingress, 클라우드 로드 밸런서는 아직 테스트하지 않았으니 사용하기 전에 여러분의 클러스터에 맞는지 확인하세요.
 
 ### 직접 여러 레플리카 구성
 
@@ -346,6 +347,7 @@ client, err := dbollo.New(dbollo.Options{
     Labels:     []string{"canary"},         // 선택. 라벨 기반 그레이 릴리스에 참여
     CacheDir:   "/var/cache/dbollo",        // 서버에 닿지 않을 때 쓰는 로컬 캐시
     MaxBackoff: 30 * time.Second,           // 재연결 대기 상한(기본 30초). 연결되면 초기화
+    IdleTimeout: 70 * time.Second,          // 이벤트 스트림이 이 시간 동안 조용하면 재연결(기본 70초, 서버는 20초마다 하트비트). 멈춘 레플리카에 붙잡히지 않도록
 })
 if err != nil {
     log.Fatal(err)
@@ -497,6 +499,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -d '{"title":"CI 게시"}' $BASE/
 | `-master-key-file` | `DBOLLO_MASTER_KEY_FILE` | | 마스터 키(16진수 64자)를 파일에서 읽음. Kubernetes Secret 마운트용 |
 | `-node-id` | `DBOLLO_NODE_ID` | 호스트 이름 + 무작위 접미사 | `/api/cluster`와 `/healthz`에 표시되는 레플리카 이름 |
 | `-advertise` | `DBOLLO_ADVERTISE` | | 이 레플리카의 외부 주소(표시 전용) |
+| `-shutdown-delay` | `DBOLLO_SHUTDOWN_DELAY` | `0` | SIGTERM을 받으면 `/healthz`를 503으로 바꾸고 새 구독을 거절한 채 이 시간만큼 계속 처리한 뒤 구독을 닫고 종료. 로드 밸런서가 먼저 이 레플리카를 빼도록 하기 위함. Kubernetes 매니페스트에서는 `5s` |
 | `-demo` | | `false` | 빈 데이터베이스에 데모 데이터를 넣음 |
 | `-version` | | | 버전 출력 |
 | | `DBOLLO_ADMIN_PASSWORD` | `admin123` | 첫 시작 때 만드는 admin의 비밀번호 |
@@ -740,7 +743,7 @@ Dbollo는 새 프로젝트입니다. 1.0.0은 2026-12-18에 출시했고, 이후
 
 - 서버, 콘솔, SDK 4종 모두 자동 테스트가 있고, CI는 SQLite, MySQL, PostgreSQL 모두에서 통과합니다.
 - 레플리카 3개 docker-compose 예제는 처음부터 끝까지 동작을 확인했습니다(PostgreSQL + 레플리카 3개 + Nginx에서, 한 레플리카의 게시가 다른 레플리카의 SSE 구독자에게 도착).
-- Kubernetes 매니페스트는 아직 실제 클러스터에서 실행해 보지 않았습니다.
+- 저장소의 Dockerfile과 3개 레플리카 Kubernetes 매니페스트는 단일 노드 k3s에서 실측했습니다([배포 실측 보고서](docs/DEPLOY-TEST.en.md)). 여러 노드, Ingress, 클라우드 로드 밸런서는 아직 실제 클러스터에서 검증하지 않았습니다.
 - 1.0 이후 추가한 콘솔 화면(공개 네임스페이스, 릴리스 관리, 계정 설정, Webhook 전송 기록)은 타입 검사, 단위 테스트, 빌드, API 스모크 테스트는 통과했지만, 브라우저에서 한 화면씩 눈으로 확인하지는 않았습니다.
 - Java, Python, Node.js SDK는 아직 Maven Central, PyPI, npm에 공개하지 않았고, Docker 이미지도 공개하지 않았습니다.
 
@@ -748,7 +751,7 @@ Dbollo는 새 프로젝트입니다. 1.0.0은 2026-12-18에 출시했고, 이후
 
 - SQLite 모드에는 고가용성이 없고, 서버의 짧은 중단은 클라이언트 캐시로 버팁니다.
 - 여러 레플리카 모드에서 쓰기는 직렬로 실행됩니다. 데이터베이스 자체의 고가용성은 MySQL / PostgreSQL의 복제나 관리형 서비스에 의존합니다.
-- 여러 레플리카 모드에서 다른 레플리카의 변경은 최대 이벤트 폴링 한 번(기본 100 ms)만큼 늦게 푸시됩니다. 레플리카가 강제 종료되면 거기에 연결된 클라이언트는 SDK의 재연결(첫 시도 약 1초)을 기다려야 합니다.
+- 여러 레플리카 모드에서 다른 레플리카의 변경은 최대 이벤트 폴링 한 번(기본 100 ms)만큼 늦게 푸시됩니다. 레플리카가 강제 종료되면 거기에 연결된 클라이언트는 SDK의 재연결(첫 시도 약 1초)을 기다려야 합니다. 연결이 끊기지 않은 채 레플리카가 멈추면 SDK는 스트림이 70초 동안 조용해진 뒤 다른 레플리카로 옮겨 갑니다.
 - Webhook 전송은 최소 한 번이라 드물게 중복될 수 있고, 알림의 도착 순서도 보장되지 않습니다.
 - 공개 네임스페이스를 게시하면 Webhook은 소유 앱에서만 발생하고 연결한 앱에서는 발생하지 않습니다(클라이언트 푸시에는 영향 없음).
 - JSON 병합 결과는 키 순서로 정렬됩니다. 덮어쓴 YAML 노드의 주석은 보존되지 않습니다.

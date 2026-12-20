@@ -229,12 +229,13 @@ MySQL 8.0.13+ を使う場合は `db` サービスを差し替え、`DBOLLO_DB` 
 kubectl create namespace dbollo
 kubectl -n dbollo create secret generic dbollo \
   --from-literal=master-key=$(openssl rand -hex 32) \
-  --from-literal=db='postgres://dbollo:PASSWORD@postgres.example:5432/dbollo?sslmode=require'
+  --from-literal=db='postgres://dbollo:PASSWORD@postgres.example:5432/dbollo?sslmode=require' \
+  --from-literal=admin-password='強いパスワード'   # 任意。未設定なら admin123
 # リポジトリの Dockerfile でイメージをビルドしてレジストリへ push し、マニフェストの image を書き換える
 kubectl -n dbollo apply -f deploy/kubernetes/dbollo.yaml
 ```
 
-> このマニフェストはまだ実際の Kubernetes クラスターで動かしていません。使う前にお使いのクラスターに合わせて確認してください。
+> このマニフェストはシングルノードの k3s（Kubernetes 1.34）にそのままデプロイして実測しました。Pod の削除、プロセスの強制終了、レプリカのフリーズ、ローリングアップデートのいずれでも、クライアントは自動で別のレプリカに切り替わり、最終的に設定は一致しました。結果は[デプロイ実測レポート](docs/DEPLOY-TEST.en.md)を参照してください。複数ノード、Ingress、クラウドのロードバランサーはまだ試していないので、使う前にお使いのクラスターに合わせて確認してください。
 
 ### 手動で複数レプリカを構成
 
@@ -346,6 +347,7 @@ client, err := dbollo.New(dbollo.Options{
     Labels:     []string{"canary"},         // 任意。ラベルによるグレーリリースに参加
     CacheDir:   "/var/cache/dbollo",        // サーバーに届かないときに使うローカルキャッシュ
     MaxBackoff: 30 * time.Second,           // 再接続待ちの上限（デフォルト 30 秒）。接続できたらリセット
+    IdleTimeout: 70 * time.Second,          // イベントストリームがこの時間無音なら再接続（デフォルト 70 秒、サーバーは 20 秒ごとにハートビート）。フリーズしたレプリカに捕まらないため
 })
 if err != nil {
     log.Fatal(err)
@@ -497,6 +499,7 @@ API の一覧は[設計ドキュメント · API 一覧](docs/DESIGN.md#9-接口
 | `-master-key-file` | `DBOLLO_MASTER_KEY_FILE` | | マスターキー（16 進 64 文字）をファイルから読む。Kubernetes Secret のマウント向け |
 | `-node-id` | `DBOLLO_NODE_ID` | ホスト名 + ランダムな接尾辞 | `/api/cluster` と `/healthz` に表示されるレプリカ名 |
 | `-advertise` | `DBOLLO_ADVERTISE` | | このレプリカの外部アドレス（表示専用） |
+| `-shutdown-delay` | `DBOLLO_SHUTDOWN_DELAY` | `0` | SIGTERM を受けたら `/healthz` を 503 にして新しい購読を断り、この時間だけ処理を続けてから購読を閉じて終了する。ロードバランサーが先にこのレプリカを外せるようにするため。Kubernetes マニフェストでは `5s` |
 | `-demo` | | `false` | 空のデータベースにデモデータを投入 |
 | `-version` | | | バージョンを表示 |
 | | `DBOLLO_ADMIN_PASSWORD` | `admin123` | 初回起動時に作成される admin のパスワード |
@@ -740,7 +743,7 @@ Dbollo は新しいプロジェクトです。1.0.0 は 2026-12-18 にリリー�
 
 - サーバー、コンソール、4 つの SDK に自動テストがあり、CI は SQLite、MySQL、PostgreSQL のすべてで成功しています。
 - 3 レプリカの docker-compose 構成例は最後まで動作を確認済みです（PostgreSQL + 3 レプリカ + Nginx で、1 つのレプリカでの公開が別のレプリカの SSE 購読者に届いた）。
-- Kubernetes マニフェストはまだ実際のクラスターで動かしていません。
+- リポジトリの Dockerfile と 3 レプリカの Kubernetes マニフェストはシングルノードの k3s で実測済みです（[デプロイ実測レポート](docs/DEPLOY-TEST.en.md)）。複数ノード、Ingress、クラウドのロードバランサーは実際のクラスターでまだ検証していません。
 - 1.0 以降に追加したコンソール画面（公開ネームスペース、リリース管理、アカウント設定、Webhook 配信記録）は、型チェック、単体テスト、ビルド、API のスモークテストは通っていますが、ブラウザで 1 画面ずつ目視確認はしていません。
 - Java、Python、Node.js の SDK はまだ Maven Central、PyPI、npm に公開しておらず、Docker イメージも公開していません。
 
@@ -748,7 +751,7 @@ Dbollo は新しいプロジェクトです。1.0.0 は 2026-12-18 にリリー�
 
 - SQLite モードには高可用性がなく、サーバーの短時間の停止はクライアント側のキャッシュでしのぎます。
 - 複数レプリカモードでは書き込みが直列に実行されます。データベース自体の高可用性は MySQL / PostgreSQL のレプリケーションやマネージドサービスに依存します。
-- 複数レプリカモードでは、他レプリカの変更は最大でイベントポーリング 1 回分（デフォルト 100 ms）遅れてプッシュされます。レプリカが強制終了されると、そこに接続していたクライアントは SDK の再接続（初回は約 1 秒）を待つことになります。
+- 複数レプリカモードでは、他レプリカの変更は最大でイベントポーリング 1 回分（デフォルト 100 ms）遅れてプッシュされます。レプリカが強制終了されると、そこに接続していたクライアントは SDK の再接続（初回は約 1 秒）を待つことになります。接続が切れないままレプリカがフリーズした場合、SDK はストリームが 70 秒無音になってから別のレプリカに移ります。
 - Webhook の配信は少なくとも 1 回なので、まれに重複することがあり、通知の到着順も保証されません。
 - 公開ネームスペースを公開したとき、Webhook が発火するのは所有アプリだけで、関連付けたアプリには届きません（クライアントへのプッシュには影響しません）。
 - JSON のマージ結果はキー順に並びます。上書きされた YAML ノードのコメントは保持されません。
