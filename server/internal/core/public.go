@@ -154,7 +154,9 @@ func (s *Service) notifyNamespace(app, ns string) {
 
 // layerHead returns the head a client of sc would get when not in gray,
 // with the default-cluster fallback, and the cluster it came from.
-func (s *Service) layerHead(sc Scope) (*Release, string, error) {
+func (s *Service) layerHead(sc Scope) (*Release, string, error) { return s.layerHeadQ(s.DB, sc) }
+
+func (s *Service) layerHeadQ(q queryer, sc Scope) (*Release, string, error) {
 	clusters := []string{sc.Cluster}
 	if sc.Cluster != "default" {
 		clusters = append(clusters, "default")
@@ -162,7 +164,7 @@ func (s *Service) layerHead(sc Scope) (*Release, string, error) {
 	for _, cl := range clusters {
 		x := sc
 		x.Cluster = cl
-		r, err := s.headRelease(s.DB, x)
+		r, err := s.headRelease(q, x)
 		if err != nil {
 			return nil, "", err
 		}
@@ -176,16 +178,22 @@ func (s *Service) layerHead(sc Scope) (*Release, string, error) {
 // validateDraft checks a draft against its own schema and, for an
 // association, checks the merged result against the public schema.
 func (s *Service) validateDraft(ns *Namespace, sc Scope, plain map[string]string) []formats.Issue {
+	return s.validateDraftQ(s.DB, ns, sc, plain)
+}
+
+// validateDraftQ is validateDraft reading through q (a write transaction
+// when it guards a release).
+func (s *Service) validateDraftQ(q queryer, ns *Namespace, sc Scope, plain map[string]string) []formats.Issue {
 	issues := formats.Validate(ns.Format, plain, ns.Schema)
 	if len(issues) > 0 || ns.LinkApp == "" {
 		return issues
 	}
-	pub, err := s.namespace(ns.LinkApp, ns.Name)
+	pub, err := s.namespaceQ(q, ns.LinkApp, ns.Name)
 	if err != nil || pub.Schema == "" {
 		return issues
 	}
 	base := map[string]string{}
-	if head, _, err := s.layerHead(Scope{ns.LinkApp, sc.Env, sc.Cluster, sc.NS}); err == nil && head != nil {
+	if head, _, err := s.layerHeadQ(q, Scope{ns.LinkApp, sc.Env, sc.Cluster, sc.NS}); err == nil && head != nil {
 		if pm, err := s.plainMap(head.Content); err == nil {
 			base = pm
 		}

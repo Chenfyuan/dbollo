@@ -460,15 +460,17 @@ func (s *Service) DiscardDraft(p *Principal, sc Scope) error {
 	if _, err := s.checkScope(p, sc, RoleEditor); err != nil {
 		return err
 	}
-	head, err := s.headRelease(s.DB, sc)
-	if err != nil {
-		return err
-	}
 	tx, err := s.DB.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	// read the head under the writer lock: resetting the draft to a head
+	// that was just replaced would make the next publish undo that release
+	head, err := s.headRelease(tx, sc)
+	if err != nil {
+		return err
+	}
 	if err := s.writeDraft(tx, sc, head, p.Name()); err != nil {
 		return err
 	}
@@ -861,7 +863,7 @@ func (s *Service) grayGuard(q queryer, sc Scope, gray *GrayRules, strategy strin
 	if gray != nil {
 		return nil
 	}
-	g, err := s.activeGray(q, sc)
+	g, err := s.grayRow(q, sc)
 	if err != nil || g == nil {
 		return err
 	}
@@ -923,31 +925,11 @@ func (s *Service) Publish(p *Principal, sc Scope, in PublishInput) (*PublishResu
 			return nil, err
 		}
 	}
-	items, err := s.draftItems(s.DB, sc)
+	d, err := s.readDraft(s.DB, ns, sc)
 	if err != nil {
 		return nil, err
 	}
-	stored, secrets := itemsToStored(items)
-	plain, err := s.plainMap(stored)
-	if err != nil {
-		return nil, err
-	}
-	if issues := s.validateDraft(ns, sc, plain); len(issues) > 0 {
-		return nil, &BadRequest{Msg: "配置校验未通过，不能发布", Issues: issues}
-	}
-	head, err := s.headRelease(s.DB, sc)
-	if err != nil {
-		return nil, err
-	}
-	if head != nil {
-		hp, err := s.plainMap(head.Content)
-		if err != nil {
-			return nil, err
-		}
-		if hashPlain(hp, head.Secrets) == hashPlain(plain, secrets) {
-			return nil, conflict("草稿和当前版本一致，没有需要发布的变更")
-		}
-	}
+	stored, secrets, head := d.stored, d.secrets, d.head
 	if err := s.grayGuard(s.DB, sc, in.Gray, in.GrayStrategy); err != nil {
 		return nil, err
 	}
@@ -957,7 +939,7 @@ func (s *Service) Publish(p *Principal, sc Scope, in PublishInput) (*PublishResu
 		}
 	}
 	if ns.RequireApproval {
-		req, err := s.openChangeRequest(p, sc, in, head, stored, secrets, hashPlain(plain, secrets))
+		req, err := s.openChangeRequest(p, sc, in, head, stored, secrets, d.hash)
 		if err != nil {
 			return nil, err
 		}
@@ -975,19 +957,85 @@ func (s *Service) Publish(p *Principal, sc Scope, in PublishInput) (*PublishResu
 	} else if over {
 		in.Comment = emergencyComment(in.Comment, in.Override)
 	}
-	r, err := s.doPublish(p, sc, in, stored, secrets)
+	s.at("publish")
+	// The draft read above only decided what to do. Another writer (another
+	// replica, or another request on this one) may publish between that read
+	// and our transaction, so the draft is read again under the writer lock:
+	// releasing the earlier read would put an older draft live after a newer
+	// release and silently drop that release's edits.
+	r, err := s.doPublish(p, sc, in, func(tx *Tx) (map[string]string, []string, error) {
+		d, err := s.readDraft(tx, ns, sc)
+		if err != nil {
+			return nil, nil, err
+		}
+		return d.stored, d.secrets, nil
+	}, nil)
 	if err != nil {
 		return nil, err
 	}
 	return &PublishResult{Release: r}, nil
 }
 
-func (s *Service) doPublish(p *Principal, sc Scope, in PublishInput, stored map[string]string, secrets []string) (*Release, error) {
+// draftRead is a namespace's draft, checked and ready to release.
+type draftRead struct {
+	stored  map[string]string
+	secrets []string
+	hash    string
+	head    *Release
+}
+
+// readDraft loads the draft, validates it and refuses a draft that matches
+// the current release. With q a write transaction, everything it reads is
+// current until the commit.
+func (s *Service) readDraft(q queryer, ns *Namespace, sc Scope) (*draftRead, error) {
+	items, err := s.draftItems(q, sc)
+	if err != nil {
+		return nil, err
+	}
+	stored, secrets := itemsToStored(items)
+	plain, err := s.plainMap(stored)
+	if err != nil {
+		return nil, err
+	}
+	if issues := s.validateDraftQ(q, ns, sc, plain); len(issues) > 0 {
+		return nil, &BadRequest{Msg: "配置校验未通过，不能发布", Issues: issues}
+	}
+	head, err := s.headRelease(q, sc)
+	if err != nil {
+		return nil, err
+	}
+	hash := hashPlain(plain, secrets)
+	if head != nil {
+		hp, err := s.plainMap(head.Content)
+		if err != nil {
+			return nil, err
+		}
+		if hashPlain(hp, head.Secrets) == hash {
+			return nil, conflict("草稿和当前版本一致，没有需要发布的变更")
+		}
+	}
+	return &draftRead{stored: stored, secrets: secrets, hash: hash, head: head}, nil
+}
+
+// releaseLoad returns the content to release. doPublish calls it inside its
+// write transaction, after the writer lock is held, so whatever it checks
+// (the draft, the head, a request's or schedule's state) cannot change
+// before the release commits. It must read through tx only.
+type releaseLoad func(tx *Tx) (stored map[string]string, secrets []string, err error)
+
+// doPublish creates a full or gray release in one write transaction. after,
+// if set, records in the same transaction what the release came from (an
+// approved request, a schedule), so the two cannot disagree.
+func (s *Service) doPublish(p *Principal, sc Scope, in PublishInput, load releaseLoad, after func(tx *Tx, r *Release) error) (*Release, error) {
 	tx, err := s.DB.Begin()
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
+	stored, secrets, err := load(tx)
+	if err != nil {
+		return nil, err
+	}
 	var r *Release
 	ended := false
 	if in.Gray != nil {
@@ -1012,6 +1060,11 @@ func (s *Service) doPublish(p *Principal, sc Scope, in PublishInput, stored map[
 	}
 	if err := s.enqueueWebhooks(tx, sc, r.Kind, r); err != nil {
 		return nil, err
+	}
+	if after != nil {
+		if err := after(tx, r); err != nil {
+			return nil, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
@@ -1094,6 +1147,15 @@ func (s *Service) Rollback(p *Principal, sc Scope, in RollbackInput) (*Release, 
 		return nil, err
 	}
 	defer tx.Rollback()
+	// another writer may have rolled back or released since the checks above
+	if head, err := s.headRelease(tx, sc); err != nil {
+		return nil, err
+	} else if head != nil && head.ID == target.ID {
+		return nil, conflict("v%d 已经是当前版本", target.Version)
+	}
+	if err := s.grayGuard(tx, sc, nil, in.GrayStrategy); err != nil {
+		return nil, err
+	}
 	src := target.ID
 	r, err := s.insertRelease(tx, sc, "回滚到 v"+itoa(target.Version), comment, "rollback", target.Content, target.Secrets, &src, p.Name(), true)
 	if err != nil {

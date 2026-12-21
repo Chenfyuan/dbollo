@@ -105,6 +105,17 @@ type Service struct {
 	tokenless  tokenless
 	loads      flight
 	opt        Options
+
+	// hook, when a test sets it, runs at named points between the checks
+	// an operation makes and the transaction that acts on them, so tests
+	// can interleave replicas deterministically.
+	hook func(point string)
+}
+
+func (s *Service) at(point string) {
+	if s.hook != nil {
+		s.hook(point)
+	}
 }
 
 // Metrics are simple counters exported on /metrics.
@@ -1062,7 +1073,11 @@ func (s *Service) Namespaces(p *Principal, app string) ([]Namespace, error) {
 }
 
 func (s *Service) namespace(app, name string) (*Namespace, error) {
-	n, err := scanNamespace(s.DB.QueryRow(`SELECT `+nsCols+` FROM namespaces WHERE app_id = ? AND name = ?`, app, name))
+	return s.namespaceQ(s.DB, app, name)
+}
+
+func (s *Service) namespaceQ(q queryer, app, name string) (*Namespace, error) {
+	n, err := scanNamespace(q.QueryRow(`SELECT `+nsCols+` FROM namespaces WHERE app_id = ? AND name = ?`, app, name))
 	if err == sql.ErrNoRows {
 		return nil, ErrNotFound
 	}

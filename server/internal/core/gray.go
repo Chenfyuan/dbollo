@@ -103,6 +103,19 @@ type Gray struct {
 }
 
 func (s *Service) activeGray(q queryer, sc Scope) (*Gray, error) {
+	g, err := s.grayRow(q, sc)
+	if err != nil || g == nil {
+		return g, err
+	}
+	g.Instances = s.countGray(sc)
+	return g, nil
+}
+
+// grayRow is activeGray without the instance count. Use it inside a write
+// transaction: counting reads other replicas' instances through the pool,
+// and a transaction must not wait on the pool while it holds the writer
+// lock that other pooled connections are queued behind.
+func (s *Service) grayRow(q queryer, sc Scope) (*Gray, error) {
 	var g Gray
 	var rules string
 	var rid sql.NullInt64
@@ -117,14 +130,13 @@ func (s *Service) activeGray(q queryer, sc Scope) (*Gray, error) {
 	_ = json.Unmarshal([]byte(rules), &g.Rules)
 	g.ReleaseID = rid.Int64
 	_ = q.QueryRow(`SELECT version FROM releases WHERE id = ?`, g.ReleaseID).Scan(&g.Version)
-	g.Instances = s.countGray(sc)
 	return &g, nil
 }
 
 func (s *Service) upsertGray(tx *Tx, sc Scope, rules *GrayRules, releaseID int64, actor string) error {
 	rb, _ := json.Marshal(rules)
 	now := s.ts()
-	g, err := s.activeGray(tx, sc)
+	g, err := s.grayRow(tx, sc)
 	if err != nil {
 		return err
 	}
@@ -162,6 +174,9 @@ func (s *Service) UpdateGrayRules(p *Principal, sc Scope, rules GrayRules, ov Ov
 		return err
 	}
 	defer tx.Rollback()
+	if err := sameGray(tx, g.ID); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(`UPDATE grays SET rules = ?, updated_at = ? WHERE id = ?`, string(rb), s.ts(), g.ID); err != nil {
 		return err
 	}
@@ -202,11 +217,19 @@ func (s *Service) PromoteGray(p *Principal, sc Scope, ov Override) (*Release, er
 	} else if over {
 		comment = emergencyComment(comment, ov)
 	}
+	s.at("promote")
 	tx, err := s.DB.Begin()
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
+	// The gray may have been promoted, aborted or republished with other
+	// content since we read it; promote only the gray we checked.
+	if now, err := s.grayRow(tx, sc); err != nil {
+		return nil, err
+	} else if now == nil || now.ID != g.ID || now.ReleaseID != g.ReleaseID {
+		return nil, conflict("灰度在这期间被其他人改过（全量、结束或重新发布），请刷新后再操作")
+	}
 	src := gr.ID
 	r, err := s.insertRelease(tx, sc, "灰度全量 (来自 v"+itoa(gr.Version)+")", comment, "promote", gr.Content, gr.Secrets, &src, p.Name(), true)
 	if err != nil {
@@ -243,6 +266,9 @@ func (s *Service) AbortGray(p *Principal, sc Scope) error {
 		return err
 	}
 	defer tx.Rollback()
+	if err := sameGray(tx, g.ID); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(`UPDATE grays SET status = 'aborted', updated_at = ? WHERE id = ?`, s.ts(), g.ID); err != nil {
 		return err
 	}
@@ -254,5 +280,17 @@ func (s *Service) AbortGray(p *Principal, sc Scope) error {
 	}
 	s.audit(p, "gray.abort", sc, map[string]any{"grayVersion": g.Version})
 	s.released(sc, "abort", nil)
+	return nil
+}
+
+// sameGray checks, under the writer lock, that gray id is still active.
+func sameGray(tx *Tx, id int64) error {
+	var n int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM grays WHERE id = ? AND status = 'active'`, id).Scan(&n); err != nil {
+		return err
+	}
+	if n == 0 {
+		return conflict("灰度在这期间已经结束或全量，请刷新后再操作")
+	}
 	return nil
 }

@@ -47,8 +47,10 @@ func scanRequest(row interface{ Scan(...any) error }) (*ChangeRequest, error) {
 	return &r, nil
 }
 
-func (s *Service) openRequest(sc Scope) (*ChangeRequest, error) {
-	r, err := scanRequest(s.DB.QueryRow(`SELECT `+reqCols+` FROM change_requests WHERE app_id = ? AND env = ? AND cluster = ? AND ns = ? AND status = 'open'`, sc.App, sc.Env, sc.Cluster, sc.NS))
+func (s *Service) openRequest(sc Scope) (*ChangeRequest, error) { return s.openRequestQ(s.DB, sc) }
+
+func (s *Service) openRequestQ(q queryer, sc Scope) (*ChangeRequest, error) {
+	r, err := scanRequest(q.QueryRow(`SELECT `+reqCols+` FROM change_requests WHERE app_id = ? AND env = ? AND cluster = ? AND ns = ? AND status = 'open'`, sc.App, sc.Env, sc.Cluster, sc.NS))
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -56,7 +58,16 @@ func (s *Service) openRequest(sc Scope) (*ChangeRequest, error) {
 }
 
 func (s *Service) openChangeRequest(p *Principal, sc Scope, in PublishInput, head *Release, stored map[string]string, secrets []string, draftHash string) (*ChangeRequest, error) {
-	if old, _ := s.openRequest(sc); old != nil {
+	// check and insert under the writer lock, so two authors submitting at
+	// once cannot both open a request
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	if old, err := s.openRequestQ(tx, sc); err != nil {
+		return nil, err
+	} else if old != nil {
 		return nil, conflict("已有待审批的发布申请 #%d，请先处理", old.ID)
 	}
 	snap, _ := json.Marshal(stored)
@@ -81,9 +92,12 @@ func (s *Service) openChangeRequest(p *Principal, sc Scope, in PublishInput, hea
 			schedAt = t.UTC().Format(time.RFC3339)
 		}
 	}
-	id, err := s.DB.InsertID(`INSERT INTO change_requests(app_id, env, cluster, ns, title, description, status, author, base_release_id, snapshot, secrets, draft_hash, gray_rules, created_at, updated_at, scheduled_at, gray_strategy) VALUES(?,?,?,?,?,?, 'open', ?,?,?,?,?,?,?,?,?,?)`,
+	id, err := tx.InsertID(`INSERT INTO change_requests(app_id, env, cluster, ns, title, description, status, author, base_release_id, snapshot, secrets, draft_hash, gray_rules, created_at, updated_at, scheduled_at, gray_strategy) VALUES(?,?,?,?,?,?, 'open', ?,?,?,?,?,?,?,?,?,?)`,
 		sc.App, sc.Env, sc.Cluster, sc.NS, title, in.Comment, p.Name(), base, string(snap), string(sec), draftHash, gray, now, now, schedAt, in.GrayStrategy)
 	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
 	s.audit(p, "request.open", sc, map[string]any{"requestId": id, "title": title})
@@ -240,19 +254,8 @@ func (s *Service) Approve(p *Principal, id int64, in ApproveInput) (*ChangeReque
 	}
 	var draftHash string
 	_ = s.DB.QueryRow(`SELECT draft_hash FROM change_requests WHERE id = ?`, id).Scan(&draftHash)
-	items, err := s.draftItems(s.DB, r.Scope)
-	if err != nil {
-		return nil, err
-	}
-	cur, curSec := itemsToStored(items)
-	curPlain, err := s.plainMap(cur)
-	if err != nil {
-		return nil, err
-	}
-	if hashPlain(curPlain, curSec) != draftHash {
-		_, _ = s.DB.Exec(`UPDATE change_requests SET status = 'stale', reviewer = ?, updated_at = ? WHERE id = ?`, p.Name(), s.ts(), id)
-		s.audit(p, "request.stale", r.Scope, map[string]any{"requestId": id})
-		return nil, conflict("提交审批后草稿又被修改过，申请已失效，请重新提交")
+	if err := s.requestStillOpen(s.DB, id, r.Scope, draftHash); err != nil {
+		return nil, s.approveFailed(p, r, id, err)
 	}
 	strategy := r.GrayStrategy
 	if strategy == "" {
@@ -260,21 +263,48 @@ func (s *Service) Approve(p *Principal, id int64, in ApproveInput) (*ChangeReque
 	}
 	pub := PublishInput{Title: r.Title, Comment: r.Description, Gray: r.Gray, GrayStrategy: strategy}
 	author := &Principal{User: r.Author}
+	// marks the request approved, in the transaction that acts on it, only
+	// if no other reviewer got there first
+	markApproved := func(tx *Tx, rid any) error {
+		res, err := tx.Exec(`UPDATE change_requests SET status = 'approved', reviewer = ?, review_comment = ?, release_id = ?, updated_at = ? WHERE id = ? AND status = 'open'`, p.Name(), comment, rid, s.ts(), id)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return conflict("申请已被其他人处理")
+		}
+		return nil
+	}
 	if r.ScheduledAt != "" {
 		if at, err := time.Parse(time.RFC3339, r.ScheduledAt); err == nil && at.After(s.now()) {
 			if err := s.checkGateAt(r.Scope, at); err != nil {
 				return nil, err
 			}
-			head, err := s.headRelease(s.DB, r.Scope)
+			s.at("approve")
+			tx, err := s.DB.Begin()
 			if err != nil {
 				return nil, err
 			}
-			if _, err := s.createSchedule(author, r.Scope, pub, at, head, snap, secrets, &id); err != nil {
+			defer tx.Rollback()
+			if err := s.requestStillOpen(tx, id, r.Scope, draftHash); err != nil {
+				tx.Rollback()
+				return nil, s.approveFailed(p, r, id, err)
+			}
+			head, err := s.headRelease(tx, r.Scope)
+			if err != nil {
 				return nil, err
 			}
-			if _, err := s.DB.Exec(`UPDATE change_requests SET status = 'approved', reviewer = ?, review_comment = ?, updated_at = ? WHERE id = ?`, p.Name(), comment, s.ts(), id); err != nil {
+			schID, err := s.insertSchedule(tx, author, r.Scope, pub, at, head, snap, secrets, &id)
+			if err != nil {
 				return nil, err
 			}
+			if err := markApproved(tx, nil); err != nil {
+				return nil, err
+			}
+			if err := tx.Commit(); err != nil {
+				return nil, err
+			}
+			s.audit(author, "schedule.create", r.Scope, map[string]any{"scheduleId": schID, "runAt": at.UTC().Format(time.RFC3339), "requestId": id})
 			s.audit(p, "request.approve", r.Scope, map[string]any{"requestId": id, "scheduledAt": r.ScheduledAt})
 			return s.GetRequest(p, id)
 		}
@@ -287,15 +317,63 @@ func (s *Service) Approve(p *Principal, id int64, in ApproveInput) (*ChangeReque
 	} else if over {
 		pub.Comment = emergencyComment(pub.Comment, in.Override)
 	}
-	rel, err := s.doPublish(author, r.Scope, pub, snap, secrets)
+	s.at("approve")
+	// Check the request again under the writer lock: another reviewer may
+	// have approved it, or the author may have edited the draft, since the
+	// checks above.
+	rel, err := s.doPublish(author, r.Scope, pub, func(tx *Tx) (map[string]string, []string, error) {
+		if err := s.requestStillOpen(tx, id, r.Scope, draftHash); err != nil {
+			return nil, nil, err
+		}
+		return snap, secrets, nil
+	}, func(tx *Tx, rel *Release) error { return markApproved(tx, rel.ID) })
 	if err != nil {
-		return nil, err
-	}
-	if _, err := s.DB.Exec(`UPDATE change_requests SET status = 'approved', reviewer = ?, review_comment = ?, release_id = ?, updated_at = ? WHERE id = ?`, p.Name(), comment, rel.ID, s.ts(), id); err != nil {
-		return nil, err
+		return nil, s.approveFailed(p, r, id, err)
 	}
 	s.audit(p, "request.approve", r.Scope, map[string]any{"requestId": id, "releaseId": rel.ID, "version": rel.Version})
 	return s.GetRequest(p, id)
+}
+
+// errDraftChanged means the draft was edited after a request was opened.
+var errDraftChanged = conflict("提交审批后草稿又被修改过，申请已失效，请重新提交")
+
+// requestStillOpen checks that request id is open and that the draft is
+// still what was submitted for review.
+func (s *Service) requestStillOpen(q queryer, id int64, sc Scope, draftHash string) error {
+	var status string
+	if err := q.QueryRow(`SELECT status FROM change_requests WHERE id = ?`, id).Scan(&status); err != nil {
+		return err
+	}
+	if status != "open" {
+		return conflict("申请已是 %s 状态", status)
+	}
+	items, err := s.draftItems(q, sc)
+	if err != nil {
+		return err
+	}
+	cur, curSec := itemsToStored(items)
+	curPlain, err := s.plainMap(cur)
+	if err != nil {
+		return err
+	}
+	if hashPlain(curPlain, curSec) != draftHash {
+		return errDraftChanged
+	}
+	return nil
+}
+
+// approveFailed marks the request stale when the draft changed under it.
+func (s *Service) approveFailed(p *Principal, r *ChangeRequest, id int64, err error) error {
+	if err != errDraftChanged {
+		return err
+	}
+	res, uerr := s.DB.Exec(`UPDATE change_requests SET status = 'stale', reviewer = ?, updated_at = ? WHERE id = ? AND status = 'open'`, p.Name(), s.ts(), id)
+	if uerr == nil {
+		if n, _ := res.RowsAffected(); n > 0 {
+			s.audit(p, "request.stale", r.Scope, map[string]any{"requestId": id})
+		}
+	}
+	return err
 }
 
 // Reject closes a request without publishing. The author may also close

@@ -3,6 +3,7 @@ package core
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"log"
 	"time"
 
@@ -50,8 +51,10 @@ func scanSchedule(row interface{ Scan(...any) error }) (*Schedule, error) {
 	return &x, nil
 }
 
-func (s *Service) pendingSchedule(sc Scope) (*Schedule, error) {
-	x, err := scanSchedule(s.DB.QueryRow(`SELECT `+schedCols+` FROM schedules WHERE app_id = ? AND env = ? AND cluster = ? AND ns = ? AND status IN ('pending','running') ORDER BY run_at LIMIT 1`,
+func (s *Service) pendingSchedule(sc Scope) (*Schedule, error) { return s.pendingScheduleQ(s.DB, sc) }
+
+func (s *Service) pendingScheduleQ(q queryer, sc Scope) (*Schedule, error) {
+	x, err := scanSchedule(q.QueryRow(`SELECT `+schedCols+` FROM schedules WHERE app_id = ? AND env = ? AND cluster = ? AND ns = ? AND status IN ('pending','running') ORDER BY run_at LIMIT 1`,
 		sc.App, sc.Env, sc.Cluster, sc.NS))
 	if err == sql.ErrNoRows {
 		return nil, nil
@@ -60,10 +63,30 @@ func (s *Service) pendingSchedule(sc Scope) (*Schedule, error) {
 }
 
 func (s *Service) createSchedule(p *Principal, sc Scope, in PublishInput, runAt time.Time, head *Release, stored map[string]string, secrets []string, requestID *int64) (*Schedule, error) {
-	if old, err := s.pendingSchedule(sc); err != nil {
+	tx, err := s.DB.Begin()
+	if err != nil {
 		return nil, err
+	}
+	defer tx.Rollback()
+	id, err := s.insertSchedule(tx, p, sc, in, runAt, head, stored, secrets, requestID)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	s.audit(p, "schedule.create", sc, map[string]any{"scheduleId": id, "runAt": runAt.UTC().Format(time.RFC3339), "requestId": requestID})
+	return s.GetSchedule(p, id)
+}
+
+// insertSchedule records a pending schedule. head is the release that was
+// current when stored was read: the schedule only runs if it still is.
+// The pending check runs in tx, so two at once cannot both be scheduled.
+func (s *Service) insertSchedule(tx *Tx, p *Principal, sc Scope, in PublishInput, runAt time.Time, head *Release, stored map[string]string, secrets []string, requestID *int64) (int64, error) {
+	if old, err := s.pendingScheduleQ(tx, sc); err != nil {
+		return 0, err
 	} else if old != nil {
-		return nil, conflict("已有一个定时发布 #%d 在等待执行，请先取消它", old.ID)
+		return 0, conflict("已有一个定时发布 #%d 在等待执行，请先取消它", old.ID)
 	}
 	if secrets == nil {
 		secrets = []string{}
@@ -79,14 +102,9 @@ func (s *Service) createSchedule(p *Principal, sc Scope, in PublishInput, runAt 
 		base = head.ID
 	}
 	now := s.ts()
-	id, err := s.DB.InsertID(`INSERT INTO schedules(app_id, env, cluster, ns, status, run_at, title, comment, snapshot, secrets, gray_rules, gray_strategy, base_release_id, request_id, created_by, created_at, updated_at)
+	return tx.InsertID(`INSERT INTO schedules(app_id, env, cluster, ns, status, run_at, title, comment, snapshot, secrets, gray_rules, gray_strategy, base_release_id, request_id, created_by, created_at, updated_at)
 		VALUES(?,?,?,?, 'pending', ?,?,?,?,?,?,?,?,?,?,?,?)`,
 		sc.App, sc.Env, sc.Cluster, sc.NS, runAt.UTC().Format(time.RFC3339), in.Title, in.Comment, string(snap), string(sec), gray, in.GrayStrategy, base, requestID, p.Name(), now, now)
-	if err != nil {
-		return nil, err
-	}
-	s.audit(p, "schedule.create", sc, map[string]any{"scheduleId": id, "runAt": runAt.UTC().Format(time.RFC3339), "requestId": requestID})
-	return s.GetSchedule(p, id)
 }
 
 // Schedules lists scheduled releases p can see, newest first, optionally
@@ -285,21 +303,32 @@ func (s *Service) runSchedule(id int64, now time.Time) {
 		finish("failed", "命名空间已不存在", nil)
 		return
 	}
-	head, err := s.headRelease(s.DB, x.Scope)
-	if err != nil {
-		finish("failed", err.Error(), nil)
-		return
-	}
-	var headID int64
-	if head != nil {
-		headID = head.ID
-	}
 	var baseID int64
 	if x.BaseReleaseID != nil {
 		baseID = *x.BaseReleaseID
 	}
-	if headID != baseID {
-		finish("stale", "安排定时发布之后又发布过 v"+itoa(head.Version)+"，为避免覆盖那次发布，这次定时发布没有执行", nil)
+	// stillBase refuses to run once anything was released after the
+	// schedule was made: its snapshot would overwrite that release.
+	stillBase := func(q queryer) error {
+		head, err := s.headRelease(q, x.Scope)
+		if err != nil {
+			return err
+		}
+		var headID int64
+		if head != nil {
+			headID = head.ID
+		}
+		if headID != baseID {
+			return &staleSchedule{msg: "安排定时发布之后又发布过 v" + itoa(head.Version) + "，为避免覆盖那次发布，这次定时发布没有执行"}
+		}
+		return nil
+	}
+	if err := stillBase(s.DB); err != nil {
+		if st, ok := err.(*staleSchedule); ok {
+			finish("stale", st.msg, nil)
+		} else {
+			finish("failed", err.Error(), nil)
+		}
 		return
 	}
 	g, err := s.gateAt(nil, x.Scope, now)
@@ -333,13 +362,45 @@ func (s *Service) runSchedule(id int64, now time.Time) {
 		finish("failed", err.Error(), nil)
 		return
 	}
-	rel, err := s.doPublish(actor, x.Scope, in, snap, secrets)
+	s.at("schedule")
+	// The head is checked again under the writer lock (a release may have
+	// gone out since the check above), and the schedule is marked done in
+	// the same transaction as its release, so it can never run twice.
+	rel, err := s.doPublish(actor, x.Scope, in, func(tx *Tx) (map[string]string, []string, error) {
+		if err := stillBase(tx); err != nil {
+			return nil, nil, err
+		}
+		return snap, secrets, nil
+	}, func(tx *Tx, rel *Release) error {
+		res, err := tx.Exec(`UPDATE schedules SET status = 'done', message = '', release_id = ?, updated_at = ? WHERE id = ? AND status = 'running'`, rel.ID, s.ts(), id)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return errScheduleTaken
+		}
+		return nil
+	})
 	if err != nil {
-		finish("failed", err.Error(), nil)
+		if st, ok := err.(*staleSchedule); ok {
+			finish("stale", st.msg, nil)
+		} else if err == errScheduleTaken {
+			log.Printf("scheduler: #%d was finished by another replica", id)
+		} else {
+			finish("failed", err.Error(), nil)
+		}
 		return
 	}
-	finish("done", "", rel)
+	s.audit(&Principal{User: "scheduler"}, "schedule.done", x.Scope, map[string]any{"scheduleId": id, "message": "", "release": rel.ID})
 }
+
+// errScheduleTaken means another replica finished the schedule first.
+var errScheduleTaken = errors.New("schedule already finished")
+
+// staleSchedule means a release went out after the schedule was made.
+type staleSchedule struct{ msg string }
+
+func (e *staleSchedule) Error() string { return e.msg }
 
 // StartScheduler runs due schedules every interval until StopScheduler.
 // Schedules left "running" by a crash are retried.
