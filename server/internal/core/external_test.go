@@ -189,3 +189,49 @@ func TestMigrateSSOColumns(t *testing.T) {
 		t.Fatalf("version %d, sources %q %q", v, src, msrc)
 	}
 }
+
+func TestExternalLoginRespectsAccountState(t *testing.T) {
+	s, admin := newTestService(t)
+	_, err := s.CreateApp(admin, App{ID: "pay", Name: "pay"})
+	must(t, err)
+	acc := ExternalAccount{Username: "eve@corp.example", Display: "Eve", Source: "corp", AutoCreate: true,
+		Roles: []ExternalRole{{"pay", RoleEditor}}}
+	_, err = s.ExternalLogin(acc)
+	must(t, err)
+	must(t, s.SetEnvMember(admin, "pay", "PRO", "eve@corp.example", RoleEditor))
+
+	// admins can't hand a single sign-on account a local password
+	if _, err := s.ResetPassword(admin, "eve@corp.example", ResetPasswordInput{}); err == nil {
+		t.Fatal("reset the password of a single sign-on account")
+	}
+	users, _ := s.Users(admin)
+	for _, u := range users {
+		if u.Username == "eve@corp.example" && u.Source != "corp" {
+			t.Fatalf("source not listed: %+v", u)
+		}
+	}
+
+	must(t, s.SetUserDisabled(admin, "eve@corp.example", true))
+	if _, err := s.ExternalLogin(acc); !errors.Is(err, ErrForbidden) || !strings.Contains(err.Error(), "停用") {
+		t.Fatalf("disabled account signed in through SSO: %v", err)
+	}
+	must(t, s.SetUserDisabled(admin, "eve@corp.example", false))
+	_, err = s.ExternalLogin(acc)
+	must(t, err)
+
+	// group rules that drop the app also drop the environment grant
+	_, err = s.ExternalLogin(ExternalAccount{Username: "eve@corp.example", Source: "corp", AutoCreate: true})
+	must(t, err)
+	_, err = s.ExternalLogin(acc)
+	must(t, err)
+	eve, _ := s.LoadUser("eve@corp.example")
+	if s.RoleIn(eve, "pay", "PRO") != RoleViewer {
+		t.Fatal("env grant survived losing the membership")
+	}
+
+	// a deleted account is not recreated by the next sign-in
+	must(t, s.DeleteUser(admin, "eve@corp.example"))
+	if _, err := s.ExternalLogin(acc); !errors.Is(err, ErrForbidden) || !strings.Contains(err.Error(), "删除") {
+		t.Fatalf("deleted account came back through SSO: %v", err)
+	}
+}

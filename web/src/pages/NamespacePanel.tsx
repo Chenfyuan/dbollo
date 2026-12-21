@@ -76,6 +76,11 @@ export default function NamespacePanel({ scope, onNamespaceChanged }: { scope: S
             </div>
             {s.namespace.description && <div className="mt-1.5 text-sm text-muted-foreground">{s.namespace.description}</div>}
           </div>
+          {!canEdit && s.envProtected && (
+            <div className="flex shrink-0 items-center gap-1.5 rounded-md border border-dashed px-3 py-1.5 text-sm text-muted-foreground" title="受保护环境只有应用负责人和被单独授权的成员能修改和发布">
+              <Icon name="lock" size={14} />{s.scope.env} 只读，需要负责人授权才能修改
+            </div>
+          )}
           {canEdit && (
             <div className="flex shrink-0 flex-wrap items-center gap-2">
               {s.changes.length > 0 && <Button variant="outline" onClick={() => setDiscarding(true)}><Icon name="undo" />放弃修改</Button>}

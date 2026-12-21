@@ -117,7 +117,9 @@ Apollo 是国内使用最广的配置中心之一，模型设计得很好，但�
 **安全与审计**
 
 - **敏感配置加密**：AES-256-GCM，界面打码，查看留痕
-- **权限与令牌**：管理员 + 负责人 / 编辑者 / 只读者；访问令牌分客户端、Open API 只读、Open API 读写三种，可限定环境
+- **按环境的权限**：管理员 + 每个应用的负责人 / 编辑者 / 只读者，负责人可以按环境单独调整。PRO 这类受保护环境里，编辑者默认只读，负责人单独授权后才能修改和发布
+- **账号管理**：管理员可以停用、删除、解锁账号和重置密码；密码连续输错会临时锁定；没有默认密码，第一个管理员拿到的是一次性密码
+- **访问令牌**：分客户端、Open API 只读、Open API 读写三种，可限定到一个环境，搜索、变更历史和审批申请里也只看得到这个环境
 - **单点登录**：OIDC / OAuth 2.0、CAS、LDAP / Active Directory，首次登录自动建号，组映射到管理员和应用角色，账号密码登录可以只留给管理员作应急入口（[配置说明](docs/SSO.md)）
 - **客户端鉴权**：新应用默认要求客户端携带令牌；老应用可先切到观察模式，控制台标出还没带令牌的实例，再一键改成强制（[客户端鉴权指南](docs/CLIENT-AUTH.md)）
 - **审计日志**：所有写操作留痕
@@ -225,7 +227,8 @@ docker run -d --name dbollo -p 8080:8080 -v dbollo-data:/data \
 cd deploy/compose
 export DBOLLO_MASTER_KEY=$(openssl rand -hex 32)   # 务必保存好，敏感配置用它加密
 docker compose up -d --build
-# 打开 http://localhost:8080 ，admin / admin123，登录后马上改密码
+docker compose logs dbollo-1 dbollo-2 dbollo-3 | grep -A3 one-time   # admin 的一次性密码
+# 打开 http://localhost:8080 ，用 admin 登录后设置自己的密码
 ```
 
 换成 MySQL 8.0.13+ 时，替换 `db` 服务并把 `DBOLLO_DB` 改成 `mysql://dbollo:dbollo@db:3306/dbollo`。
@@ -239,7 +242,7 @@ kubectl create namespace dbollo
 kubectl -n dbollo create secret generic dbollo \
   --from-literal=master-key=$(openssl rand -hex 32) \
   --from-literal=db='postgres://dbollo:密码@postgres.example:5432/dbollo?sslmode=require' \
-  --from-literal=admin-password='请换成强密码'   # 可选，不设时为 admin123
+  --from-literal=admin-password='请换成强密码'   # 可选，不设时一次性密码会打印在某个 Pod 的日志里
 # 清单默认用 ghcr.io/chenfyuan/dbollo；集群访问不了 ghcr.io 时，把 image 改成你自己的镜像仓库
 kubectl -n dbollo apply -f deploy/kubernetes/dbollo.yaml
 ```
@@ -260,7 +263,8 @@ export DBOLLO_MASTER_KEY=$(openssl rand -hex 32)                      # 所有�
 
 ### 上线检查清单
 
-- [ ] 设置 `DBOLLO_ADMIN_PASSWORD`，或首次登录后立即在“账号设置”里改密码
+- [ ] 设置 `DBOLLO_ADMIN_PASSWORD`，或用首次启动日志里的一次性密码登录后设置自己的密码
+- [ ] 把生产环境标记为受保护环境，只给真正改生产的人授权编辑
 - [ ] 接入单点登录时，在[登录配置](docs/SSO.md)里设置 `publicUrl` 和 `passwordLogin: admins`，保留 `admin` 作应急入口
 - [ ] 备份主密钥（`master.key` 文件或 `DBOLLO_MASTER_KEY`），丢失后已加密的敏感配置无法解密
 - [ ] 反向代理对 `/v1/watch` 关闭缓冲（Nginx：`proxy_buffering off;`），读超时大于服务端 20 秒心跳
@@ -294,6 +298,10 @@ cd web && npm ci && npm run dev    # Vite 开发服务器，自动代理 /api、
 | --- | --- |
 | ![发布管控](docs/screenshots/13-release-controls.png) | ![深色主题](docs/screenshots/03-namespace-items-dark.png) |
 
+| 用户与账号状态 | 按环境授权 |
+| --- | --- |
+| ![用户与账号状态](docs/screenshots/17-users.png) | ![按环境授权](docs/screenshots/18-env-permissions.png) |
+
 更多截图在 [docs/screenshots](docs/screenshots)，包括公共命名空间、应用设置、账号设置和 Webhook 投递记录。
 
 ## 核心概念
@@ -310,6 +318,26 @@ cd web && npm ci && npm run dev    # Vite 开发服务器，自动代理 /api、
 ```
 
 一次典型的变更流程：**修改草稿 → 查看差异 → 发布（可选灰度、可选定时）→ 观察 → 全量或回滚**。开启“发布需审批”的命名空间，发布这一步变成“提交申请 → 另一位负责人批准”。设置了发布窗口或变更冻结的环境，窗口外和冻结期间不能发布（含回滚、灰度转全量），负责人可以填写原因紧急发布。
+
+### 用户与权限
+
+| 谁 | 能做什么 |
+| --- | --- |
+| 管理员 | 所有应用的所有操作，管理用户和环境 |
+| 应用负责人 | 应用内所有环境的所有操作：成员、命名空间、令牌、审批、发布管控 |
+| 应用编辑者 | 在非受保护环境里修改草稿和发布 |
+| 应用只读者 | 查看配置和历史，敏感值保持打码 |
+
+**受保护环境**（默认是 PRO）里，应用编辑者只能查看。负责人在“应用设置 → 成员与权限”里点“调整”，可以单独授权某人在这个环境可编辑。这种环境授权在该环境里替代应用角色，两个方向都可以：也能让编辑者在 UAT 只读，或让只读者在 DEV 可编辑。管理员在“用户与环境”里设置哪些环境受保护。
+
+账号：
+
+- **首次启动**：没有设置 `DBOLLO_ADMIN_PASSWORD` 时，`admin` 的一次性密码会打印在服务日志里，首次登录必须改成自己的密码。只有 `-demo` 还用 `admin123`。
+- **停用**：对方立即在所有地方退出登录，也不能再登录；成员关系保留，重新启用即可恢复。
+- **删除**：对方立即退出登录并移出所有应用。审计日志、发布和审批记录里仍显示这个名字，用户名也不能再分配给别人。如果对方是某个应用唯一的负责人，需要先交接。
+- **重置密码**：管理员可以自己设置或自动生成（只显示一次），可要求下次登录时修改；同时解除锁定并结束对方所有登录。
+- **登录锁定**：连续输错 5 次密码锁定 15 分钟（`DBOLLO_LOGIN_MAX_FAILURES`、`DBOLLO_LOGIN_LOCK_MINUTES`），管理员可以提前解锁。每个副本还会限制同一个地址对多个账号反复试密码。
+- **最后一个管理员的密码丢了**：在能连到数据库的机器上运行 `dbollo reset-password -user admin`（带上服务端的 `-data` 或 `-db`），会打印一次性密码，并启用、解锁这个账号。
 
 ### 公共命名空间
 
@@ -542,13 +570,15 @@ Claude Desktop、Cursor、VS Code 的配置，工具列表和打码规则见 [MC
 | `-auth-config` | `DBOLLO_AUTH_CONFIG` | | 单点登录配置文件（YAML，OIDC / OAuth2、CAS、LDAP），密钥可写成 `${环境变量}`，见 [docs/SSO.md](docs/SSO.md) |
 | `-demo` | | `false` | 空库启动时导入演示数据 |
 | `-version` | | | 打印版本号 |
-| | `DBOLLO_ADMIN_PASSWORD` | `admin123` | 首次启动时创建的 admin 密码 |
+| | `DBOLLO_ADMIN_PASSWORD` | 一次性，见日志 | 首次启动时创建的 admin 密码。不设置时生成一次性密码打印到日志，首次登录必须修改（`-demo` 用 `admin123`） |
+| | `DBOLLO_LOGIN_MAX_FAILURES` | `5` | 连续输错多少次密码锁定账号；`0` 关闭锁定 |
+| | `DBOLLO_LOGIN_LOCK_MINUTES` | `15` | 锁定持续的分钟数 |
 | | `DBOLLO_MASTER_KEY` | 自动生成 | 敏感配置主密钥，64 位十六进制；设置后不再读取 `master.key`。使用 MySQL / PostgreSQL 时必填（或用 `-master-key-file`），所有副本必须相同，不一致的副本会拒绝启动 |
 | | `DBOLLO_EVENT_POLL` | `100ms` | 多副本模式下读取其他副本变更事件的间隔，决定跨节点推送延迟的上限 |
 | | `DBOLLO_WEBHOOK_POLL` | `1s` | 检查到期 Webhook（其他副本留下的、等待重试的）的间隔；本副本产生的通知提交后立即投递 |
 | | `DBOLLO_TZ` | `Asia/Shanghai` | 新建发布窗口时的默认时区（每个窗口也可单独设置） |
 
-> ⚠️ 生产环境请务必设置 `DBOLLO_ADMIN_PASSWORD`，并妥善备份 `master.key`（或改用 `DBOLLO_MASTER_KEY`）。主密钥丢失后，已加密的敏感配置无法解密。
+> ⚠️ 生产环境请保管好管理员密码，并妥善备份 `master.key`（或改用 `DBOLLO_MASTER_KEY`）。主密钥丢失后，已加密的敏感配置无法解密。
 
 ## 运维
 
@@ -559,6 +589,17 @@ Claude Desktop、Cursor、VS Code 的配置，工具列表和打码规则见 [MC
 - **滚动升级**：多副本模式下逐个重启副本即可，数据库迁移在启动时加锁执行，多个副本同时启动也只执行一次
 - **优雅退出**：收到 `SIGINT` / `SIGTERM` 后关闭所有推送连接，客户端会自动重连
 - **反向代理**：SSE 需要关闭代理缓冲，例如 Nginx 中为 `/v1/watch` 设置 `proxy_buffering off;` 和足够长的 `proxy_read_timeout`
+- **找回账号**：`dbollo reset-password -user 用户名 [-data 目录 | -db 地址] [-password-stdin]` 直接在数据库里设置密码
+
+### 从 1.2 升级
+
+下一个版本加入了账号管理和按环境的权限，启动时自动迁移数据库。已经在用的团队要注意三点：
+
+1. **编辑者不能再改受保护环境。** PRO（以及任何标记为受保护的环境）里，应用编辑者只能查看。升级前后请负责人给需要的人授权 PRO 可编辑（应用设置 → 成员与权限 → 调整），或由管理员取消这个环境的保护。负责人和 Open API 读写令牌不受影响。
+2. **`admin123` 必须换掉。** 如果 `admin` 还在用旧的默认密码，下次登录时控制台会要求设置新密码，改之前不能做别的操作。密码规则也会拒绝 `admin123` 这类常见密码。
+3. **滚动升级期间新旧版本混跑。** 还在 1.2 的副本不认识环境授权，全部副本升级完再依赖这项限制。
+
+限定了环境的令牌，在搜索、审计日志、审批申请、定时发布和冻结里现在只看得到自己的环境。
 
 ## 性能
 
@@ -812,6 +853,7 @@ Dbollo 是一个新项目，1.0.0 于 2026-12-18 发布，之后的功能记在 
 - [x] 从 Apollo 导入配置（`dbollo import-apollo`）
 - [x] 单点登录：OIDC / OAuth2、CAS、LDAP（[配置说明](docs/SSO.md)）
 - [x] 给 AI 助手用的只读 MCP 服务器（`dbollo mcp`）
+- [x] 账号管理（停用、删除、重置密码、登录锁定）和按环境的权限
 - [x] SDK 发布到 Maven Central、PyPI、npm，发布 Docker 镜像
 
 ## 参与贡献

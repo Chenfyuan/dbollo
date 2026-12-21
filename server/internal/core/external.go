@@ -40,9 +40,9 @@ func (s *Service) ExternalLogin(a ExternalAccount) (*Principal, error) {
 		return nil, err
 	}
 	defer tx.Rollback()
-	var display, source string
-	var admin bool
-	err = tx.QueryRow(`SELECT display, is_admin, source FROM users WHERE username = ?`, a.Username).Scan(&display, &admin, &source)
+	var display, source, deletedAt string
+	var admin, disabled bool
+	err = tx.QueryRow(`SELECT display, is_admin, source, disabled, deleted_at FROM users WHERE username = ?`, a.Username).Scan(&display, &admin, &source, &disabled, &deletedAt)
 	created := false
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
@@ -63,6 +63,11 @@ func (s *Service) ExternalLogin(a ExternalAccount) (*Principal, error) {
 		created = true
 	case err != nil:
 		return nil, err
+	case deletedAt != "":
+		// a deleted account stays deleted: single sign-on must not bring it back
+		return nil, &ForbiddenError{Msg: fmt.Sprintf("账号 %s 已被删除，请联系管理员", a.Username)}
+	case disabled:
+		return nil, &ForbiddenError{Msg: fmt.Sprintf("账号 %s 已停用，请联系管理员", a.Username)}
 	case source == "" && !a.LinkLocal:
 		return nil, &ForbiddenError{Msg: fmt.Sprintf("用户名 %s 已被 Dbollo 本地账号占用，请联系管理员处理（可开启 linkLocalUsers 让两者合并）", a.Username)}
 	default:
@@ -198,6 +203,9 @@ func (s *Service) syncSSORoles(tx *Tx, user string, want []ExternalRole) ([]role
 				}
 			}
 			if w == "" {
+				if _, err = tx.Exec(`DELETE FROM app_env_members WHERE app_id = ? AND username = ?`, app, user); err != nil {
+					return nil, err
+				}
 				_, err = tx.Exec(`DELETE FROM app_members WHERE app_id = ? AND username = ?`, app, user)
 			} else {
 				_, err = tx.Exec(`UPDATE app_members SET role = ? WHERE app_id = ? AND username = ?`, w, app, user)

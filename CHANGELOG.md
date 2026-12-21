@@ -15,6 +15,11 @@
 - 应用接口新增 `clientAuthMode`、`clientAuthEffective`、`anonymousClients`；`/api/overview` 新增 `clientAuth`、`appsWithoutAuth`、`anonymousInstances`；实例列表新增 `anonymous`；新指标 `dbollo_client_unauthenticated_total`、`dbollo_client_rejected_total`
 - `dbollo import-apollo --client-auth enforce|warn|off`：新建应用的客户端鉴权模式（默认跟随服务端）；新建的应用要求令牌时，导入结果提醒先创建 client 令牌
 - 四个 SDK 识别观察模式的 `X-Dbollo-Auth-Warning` 头并在日志里提醒一次；令牌被拒而改用本地缓存启动时，日志写明是令牌问题。Go SDK 新增 `dbollo.ErrUnauthorized`
+- 账号管理：管理员可以停用 / 启用、删除用户，重置密码（自己设置或自动生成、只显示一次，可要求下次登录修改），解除登录锁定。停用和删除立即让对方在所有副本上退出登录；删除是软删除，名字保留在审计、发布和审批记录里，不能再分配给别人，应用唯一的负责人要先交接，最后一个可用管理员不能停用或删除。新接口见 docs/DESIGN.md 9.2；审计记为 `user.disable`、`user.enable`、`user.delete`、`user.reset_password`、`user.unlock`、`user.lock`
+- 登录锁定：连续输错密码 5 次锁定 15 分钟（`DBOLLO_LOGIN_MAX_FAILURES`、`DBOLLO_LOGIN_LOCK_MINUTES`），计数存在数据库里，多副本共享；锁定时返回 429 和 `Retry-After`。每个副本另外限制同一地址反复失败
+- 按环境授权：负责人可以给成员在某个环境单独设置编辑者或只读，替代应用角色；控制台“成员与权限”显示每人在各环境的实际权限，点“调整”修改。`GET /api/apps/{app}` 返回当前用户在各环境的角色。管理员可以在“用户与环境”里修改环境描述和是否受保护（`PUT /api/envs/{env}`）
+- 用户列表显示状态（正常、已停用、已锁定、待改密码）和最近登录时间；创建用户时可以留空密码自动生成，并可要求首次登录修改
+- `dbollo reset-password`：所有管理员都进不来时，直接在数据库里重置密码，打印一次性密码，并启用、解锁账号
 - 发布到公开仓库：新的 Publish 工作流在推送 `vX.Y.Z` 标签时先跑完整 CI，再把 Java SDK 发到 Maven Central（`io.github.chenfyuan.dbollo:dbollo-client`、`dbollo-spring-boot-starter`，带 javadoc、源码包和 GPG 签名）、Python SDK 发到 PyPI（`dbollo`，Trusted Publishing）、Node.js SDK 发到 npm（`dbollo`，带 provenance），并把 linux/amd64 + linux/arm64 镜像推到 `ghcr.io/chenfyuan/dbollo`（`X.Y.Z`、`X.Y`、`latest`；配置后可同时推 Docker Hub）。SDK 版本号取自标签；手动运行默认演练、不上传；重跑时已发布的部分自动跳过。账号配置见 [docs/PUBLISHING.md](docs/PUBLISHING.md)
 - `scripts/set-sdk-version.sh`：一次改好三个 SDK 的版本号
 - Dockerfile 在构建机架构上交叉编译，多架构镜像不再模拟整个构建；镜像带 OCI 来源标签
@@ -76,6 +81,10 @@
 - MySQL / PostgreSQL 迁移第 3 步：`dbollo_instances` 增加 `anon` 列。多副本滚动升级期间不要把应用改成观察模式，旧版本副本不认识它
 - 演示数据：订单服务为观察模式，支付网关和公共配置为强制，商品搜索为关闭
 - 压测工具 `bench/` 和部署实测工具 `deploy/soak` 建的应用显式关闭客户端鉴权，数字与之前的报告可比
+- **受保护环境真正限制写入**：PRO 等受保护环境里，应用编辑者只能查看，只有负责人和被单独授权为编辑者的成员能改草稿、发布、回滚、灰度、同步写入和取消定时发布。**升级后原来的编辑者改不了 PRO**，需要负责人在“成员与权限”里授权，或由管理员取消该环境的保护。负责人和 Open API 读写令牌不受影响
+- **不再有默认密码 admin123**：首次启动没有设置 `DBOLLO_ADMIN_PASSWORD` 时，生成一次性密码打印到日志，首次登录必须修改；只有 `-demo` 仍用 `admin123`。已有部署里 `admin` 仍是 `admin123` 时，下次登录会被要求先改密码，改之前其他接口返回 403 `password_change_required`
+- 密码规则新增：拒绝 `admin123`、`12345678`、`password` 等常见密码
+- 限定了环境的令牌在搜索、审计日志、审批申请、定时发布、冻结、发布窗口和集群列表里只看得到自己的环境
 
 - 控制台界面用 shadcn/ui + Tailwind CSS 重做：黑白灰的简洁风格，新的侧边栏和顶栏，表格、表单、弹窗、提示统一成 shadcn/ui 组件，支持浅色 / 深色 / 跟随系统（在侧边栏底部的账号菜单或顶栏按钮里切换），手机宽度下侧边栏可收起。所有页面的功能、接口和路由不变。审计日志补上了关联公共命名空间、发布窗口、变更冻结、紧急发布和定时发布这几类操作的中文说明。README 和 docs/screenshots 换成新界面截图
 - 客户端拉取的鉴权信息缓存 10 秒，令牌的最近使用时间每分钟最多写一次；同一命名空间的并发缓存加载合并为一次数据库读取

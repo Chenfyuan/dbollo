@@ -119,7 +119,9 @@ Apollo is one of the most widely used configuration centers in China and its mod
 **Security and audit**
 
 - **Encrypted secrets** with AES-256-GCM, masked in the console, with every view audited.
-- **Roles and tokens.** Admins plus owner / editor / viewer per app. Access tokens come in three scopes (client, Open API read-only, Open API read-write) and can be limited to environments.
+- **Roles per environment.** Admins plus owner / editor / viewer per app, which owners can override per environment. On a protected environment such as PRO, app editors only read until an owner grants them editor there.
+- **Account management.** Admins disable, delete and unlock accounts and reset passwords. Repeated wrong passwords lock an account for a while, and there is no default password: the first admin gets a one-time password.
+- **Access tokens** in three scopes (client, Open API read-only, Open API read-write), optionally limited to one environment, including what they see in search, history and requests.
 - **Single sign-on.** OIDC / OAuth 2.0, CAS and LDAP / Active Directory: accounts are created on first sign-in, groups map to admin and app roles, and password login can be kept for admins only as the emergency way in ([guide](docs/SSO.en.md)).
 - **Client auth.** New apps require clients to send a token by default. Existing apps can go through warn mode first, where the console flags the instances that still have no token, and then switch to enforce ([client auth guide](docs/CLIENT-AUTH.en.md)).
 - **Audit log** for every write.
@@ -227,7 +229,8 @@ Tags: `1.2.0` (exact version), `1.2` (latest patch of that minor) and `latest`. 
 cd deploy/compose
 export DBOLLO_MASTER_KEY=$(openssl rand -hex 32)   # keep it safe: secrets are encrypted with it
 docker compose up -d --build
-# open http://localhost:8080, sign in as admin / admin123, and change the password right away
+docker compose logs dbollo-1 dbollo-2 dbollo-3 | grep -A3 one-time   # the admin's one-time password
+# open http://localhost:8080, sign in as admin and choose your own password
 ```
 
 For MySQL 8.0.13+, swap the `db` service and set `DBOLLO_DB` to `mysql://dbollo:dbollo@db:3306/dbollo`.
@@ -241,7 +244,7 @@ kubectl create namespace dbollo
 kubectl -n dbollo create secret generic dbollo \
   --from-literal=master-key=$(openssl rand -hex 32) \
   --from-literal=db='postgres://dbollo:PASSWORD@postgres.example:5432/dbollo?sslmode=require' \
-  --from-literal=admin-password='a strong password'   # optional, admin123 when unset
+  --from-literal=admin-password='a strong password'   # optional; when unset, a one-time password is printed in a Pod's log
 # the manifest uses ghcr.io/chenfyuan/dbollo; point `image` at your own registry if the cluster can't reach ghcr.io
 kubectl -n dbollo apply -f deploy/kubernetes/dbollo.yaml
 ```
@@ -262,7 +265,8 @@ Admins can check replica health and the current leader at `GET /api/cluster`.
 
 ### Production checklist
 
-- [ ] Set `DBOLLO_ADMIN_PASSWORD`, or change the password under Account settings right after the first sign-in
+- [ ] Set `DBOLLO_ADMIN_PASSWORD`, or sign in with the one-time password from the first start's log and choose your own
+- [ ] Mark production environments as protected, and grant editor there only to the people who change production
 - [ ] With single sign-on, set `publicUrl` and `passwordLogin: admins` in the [auth config](docs/SSO.en.md), and keep `admin` as the emergency way in
 - [ ] Back up the master key (the `master.key` file or `DBOLLO_MASTER_KEY`); without it, encrypted secrets cannot be decrypted
 - [ ] Turn off proxy buffering for `/v1/watch` (Nginx: `proxy_buffering off;`) and set a read timeout longer than the server's 20-second heartbeat
@@ -296,6 +300,10 @@ cd web && npm ci && npm run dev    # Vite dev server, proxies /api and /v1
 | --- | --- |
 | ![Release controls](docs/screenshots/13-release-controls.png) | ![Dark theme](docs/screenshots/03-namespace-items-dark.png) |
 
+| Users and account state | Per-environment permissions |
+| --- | --- |
+| ![Users and account state](docs/screenshots/17-users.png) | ![Per-environment permissions](docs/screenshots/18-env-permissions.png) |
+
 More in [docs/screenshots](docs/screenshots), including public namespaces, app settings, account settings and webhook deliveries.
 
 ## Concepts
@@ -312,6 +320,26 @@ App
 ```
 
 A typical change: **edit the draft → review the diff → publish (optionally gray, optionally scheduled) → observe → promote or roll back**. On namespaces that require approval, "publish" becomes "submit a request → another owner approves". In environments with a release window or a freeze, publishing (including rollback and gray promotion) is blocked outside the window or during the freeze, unless an owner gives a reason for an emergency release.
+
+### Users and permissions
+
+| Who | Can do |
+| --- | --- |
+| Admin | Everything, in every app. Manages users and environments |
+| App owner | Everything in the app, in every environment: members, namespaces, tokens, approvals, release controls |
+| App editor | Edit drafts and publish, in every environment that is not protected |
+| App viewer | Read configuration and history; secret values stay masked |
+
+On a **protected environment** (PRO by default), app editors only read. An owner gives someone editor there under App settings → Members (**Adjust**). Such an environment grant replaces the app role in that one environment, either way: it can also make an editor read-only in, say, UAT, or let a viewer edit DEV. Admins mark environments as protected under Users & environments.
+
+Accounts:
+
+- **First start:** without `DBOLLO_ADMIN_PASSWORD`, the `admin` user gets a one-time password printed in the server log, and must choose a new one at the first sign-in. Only `-demo` uses the well-known `admin123`.
+- **Disable:** the person is signed out everywhere at once and cannot sign in; memberships are kept for when they come back.
+- **Delete:** the person is signed out and removed from every app. The name stays in the audit log, releases and approvals, and cannot be given to someone else. The only owner of an app has to hand it over first.
+- **Reset password:** admins set a password or have one generated (shown once), optionally to be changed at the next sign-in. It also unlocks the account and ends its sessions.
+- **Lockout:** 5 wrong passwords in a row lock an account for 15 minutes (`DBOLLO_LOGIN_MAX_FAILURES`, `DBOLLO_LOGIN_LOCK_MINUTES`); admins can unlock earlier. Each replica also slows down an address that keeps failing across many accounts.
+- **Lost the last admin password?** Run `dbollo reset-password -user admin` (with the server's `-data` or `-db`) where the database is reachable. It prints a one-time password and enables and unlocks the account.
 
 ### Public namespaces
 
@@ -544,13 +572,15 @@ Client setup for Claude Desktop, Cursor and VS Code, the tool list and the maski
 | `-auth-config` | `DBOLLO_AUTH_CONFIG` | | YAML file with single sign-on providers (OIDC / OAuth2, CAS, LDAP); values may use `${VAR}` for secrets. See [docs/SSO.en.md](docs/SSO.en.md) |
 | `-demo` | | `false` | Load demo data into an empty database |
 | `-version` | | | Print the version |
-| | `DBOLLO_ADMIN_PASSWORD` | `admin123` | Password of the `admin` user created on first start |
+| | `DBOLLO_ADMIN_PASSWORD` | one-time, in the log | Password of the `admin` user created on first start. When unset, a one-time password is printed to the log and must be changed at the first sign-in (`-demo` uses `admin123`) |
+| | `DBOLLO_LOGIN_MAX_FAILURES` | `5` | Wrong passwords in a row before an account is locked; `0` turns locking off |
+| | `DBOLLO_LOGIN_LOCK_MINUTES` | `15` | How long a locked account stays locked |
 | | `DBOLLO_MASTER_KEY` | generated | Master key for secrets, 64 hex characters; when set, `master.key` is not read. Required with MySQL / PostgreSQL (or use `-master-key-file`). All replicas must share it; a replica with a different key refuses to start |
 | | `DBOLLO_EVENT_POLL` | `100ms` | How often a replica reads other replicas' change events; caps cross-replica push latency |
 | | `DBOLLO_WEBHOOK_POLL` | `1s` | How often to look for due webhooks left by other replicas or waiting for retry; this replica's own notifications go out right after commit |
 | | `DBOLLO_TZ` | `Asia/Shanghai` | Default time zone for new release windows (each window can set its own) |
 
-> ⚠️ In production, always set `DBOLLO_ADMIN_PASSWORD` and back up `master.key` (or use `DBOLLO_MASTER_KEY`). If the master key is lost, encrypted secrets cannot be decrypted.
+> ⚠️ In production, keep the admin password safe and back up `master.key` (or use `DBOLLO_MASTER_KEY`). If the master key is lost, encrypted secrets cannot be decrypted.
 
 ## Operations
 
@@ -561,6 +591,17 @@ Client setup for Claude Desktop, Cursor and VS Code, the tool list and the maski
 - **Rolling upgrades:** restart replicas one at a time. Migrations run under a database lock at startup, so they run once even if replicas start together.
 - **Graceful shutdown:** on `SIGINT` / `SIGTERM` all push connections are closed and clients reconnect.
 - **Reverse proxies:** SSE needs buffering off, e.g. `proxy_buffering off;` and a long enough `proxy_read_timeout` for `/v1/watch` in Nginx.
+- **Account recovery:** `dbollo reset-password -user NAME [-data DIR | -db URL] [-password-stdin]` sets a password straight in the database.
+
+### Upgrading from 1.2
+
+The next release adds account management and per-environment permissions. The database is migrated at startup. Three things change for people already using Dbollo:
+
+1. **Editors lose write access to protected environments.** On PRO (and any environment marked protected), app editors can only read. Before or right after upgrading, owners grant editor on PRO to the people who need it (App settings → Members → Adjust), or an admin turns protection off for that environment. Owners and Open API write tokens are not affected.
+2. **`admin123` has to go.** If the `admin` user still has the old default password, the console asks for a new one at the next sign-in and allows nothing else until then. Password rules now also refuse a short list of common passwords such as `admin123`.
+3. **Mixed versions during a rolling upgrade.** Replicas still on 1.2 do not know about environment grants, so finish the rollout before relying on them.
+
+Tokens limited to one environment now see only that environment in search, the audit log, change requests, schedules and freezes.
 
 ## Performance
 
@@ -814,6 +855,7 @@ Roadmap:
 - [x] Import configuration from Apollo (`dbollo import-apollo`)
 - [x] Single sign-on: OIDC / OAuth2, CAS, LDAP ([guide](docs/SSO.en.md))
 - [x] Read-only MCP server for AI assistants (`dbollo mcp`)
+- [x] Account management (disable, delete, reset, lockout) and per-environment permissions
 - [x] Publish SDKs to Maven Central, PyPI and npm, and publish a Docker image
 
 ## Contributing

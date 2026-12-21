@@ -119,7 +119,9 @@ Apollo는 중국에서 가장 널리 쓰이는 설정 센터 중 하나이고 �
 **보안과 감사**
 
 - **민감한 설정 암호화**: AES-256-GCM, 콘솔에서 마스킹, 조회 시 감사 기록.
-- **역할과 토큰**: 관리자 + 앱별 소유자 / 편집자 / 조회자. 액세스 토큰은 클라이언트, Open API 읽기, Open API 읽기·쓰기 3종이며 환경을 제한할 수 있습니다.
+- **환경별 권한**: 관리자 + 앱별 소유자 / 편집자 / 조회자이며, 소유자가 환경마다 조정할 수 있습니다. PRO 같은 보호 환경에서는 소유자가 권한을 주기 전까지 편집자도 조회만 할 수 있습니다.
+- **계정 관리**: 관리자는 계정 비활성화·삭제·잠금 해제와 비밀번호 초기화를 할 수 있습니다. 비밀번호를 연속으로 틀리면 잠시 잠깁니다. 기본 비밀번호는 없고, 첫 관리자는 일회용 비밀번호를 받습니다.
+- **액세스 토큰**: 클라이언트, Open API 읽기, Open API 읽기·쓰기 3종이며 한 환경으로 제한할 수 있습니다. 검색, 변경 이력, 승인 요청에서도 그 환경만 보입니다.
 - **싱글 사인온**: OIDC / OAuth 2.0, CAS, LDAP / Active Directory. 첫 로그인 때 계정을 자동으로 만들고, 그룹을 관리자와 앱 역할에 연결합니다. 비밀번호 로그인은 관리자 전용 비상 통로로 남길 수 있습니다([가이드](docs/SSO.en.md), 영어).
 - **감사 로그**: 모든 쓰기 작업을 기록합니다.
 - **신뢰할 수 있는 Webhook**: HMAC-SHA256 서명, 변경과 같은 트랜잭션에 저장, 실패 시 최대 7회 자동 재시도. 콘솔에서 전송 기록을 확인하고 수동으로 재시도할 수 있습니다.
@@ -228,7 +230,8 @@ docker build -t dbollo .
 cd deploy/compose
 export DBOLLO_MASTER_KEY=$(openssl rand -hex 32)   # 반드시 보관하세요. 민감한 설정은 이 키로 암호화됩니다
 docker compose up -d --build
-# http://localhost:8080을 열고 admin / admin123으로 로그인한 뒤 바로 비밀번호를 바꾸세요
+docker compose logs dbollo-1 dbollo-2 dbollo-3 | grep -A3 one-time   # admin의 일회용 비밀번호
+# http://localhost:8080을 열고 admin으로 로그인한 뒤 자신의 비밀번호를 정하세요
 ```
 
 MySQL 8.0.13+를 쓰려면 `db` 서비스를 바꾸고 `DBOLLO_DB`를 `mysql://dbollo:dbollo@db:3306/dbollo`로 설정합니다.
@@ -242,7 +245,7 @@ kubectl create namespace dbollo
 kubectl -n dbollo create secret generic dbollo \
   --from-literal=master-key=$(openssl rand -hex 32) \
   --from-literal=db='postgres://dbollo:PASSWORD@postgres.example:5432/dbollo?sslmode=require' \
-  --from-literal=admin-password='강력한 비밀번호'   # 선택. 설정하지 않으면 admin123
+  --from-literal=admin-password='강력한 비밀번호'   # 선택. 설정하지 않으면 일회용 비밀번호가 Pod 로그에 출력됩니다
 # 매니페스트는 ghcr.io/chenfyuan/dbollo를 씁니다. 클러스터에서 ghcr.io에 접근할 수 없으면 image를 사내 레지스트리로 바꾸세요
 kubectl -n dbollo apply -f deploy/kubernetes/dbollo.yaml
 ```
@@ -263,7 +266,8 @@ export DBOLLO_MASTER_KEY=$(openssl rand -hex 32)                         # 모�
 
 ### 운영 투입 체크리스트
 
-- [ ] `DBOLLO_ADMIN_PASSWORD`를 설정하거나, 첫 로그인 직후 "계정 설정"에서 비밀번호를 바꾼다
+- [ ] `DBOLLO_ADMIN_PASSWORD`를 설정하거나, 첫 시작 로그의 일회용 비밀번호로 로그인해 자신의 비밀번호를 정한다
+- [ ] 운영 환경을 보호 환경으로 지정하고, 운영을 실제로 바꾸는 사람에게만 편집 권한을 준다
 - [ ] 싱글 사인온을 쓸 때는 [인증 설정](docs/SSO.en.md)에서 `publicUrl`과 `passwordLogin: admins`를 설정하고, `admin`을 비상 통로로 남긴다
 - [ ] 마스터 키(`master.key` 파일 또는 `DBOLLO_MASTER_KEY`)를 백업한다. 잃어버리면 암호화된 민감한 설정을 복호화할 수 없다
 - [ ] 리버스 프록시에서 `/v1/watch`의 버퍼링을 끄고(Nginx: `proxy_buffering off;`), 읽기 타임아웃을 서버의 20초 하트비트보다 길게 한다
@@ -296,6 +300,10 @@ cd web && npm ci && npm run dev    # Vite 개발 서버. /api와 /v1을 프록�
 | --- | --- |
 | ![릴리스 관리](docs/screenshots/13-release-controls.png) | ![다크 테마](docs/screenshots/03-namespace-items-dark.png) |
 
+| 사용자와 계정 상태 | 환경별 권한 |
+| --- | --- |
+| ![사용자와 계정 상태](docs/screenshots/17-users.png) | ![환경별 권한](docs/screenshots/18-env-permissions.png) |
+
 나머지는 [docs/screenshots](docs/screenshots)에 있습니다 (공개 네임스페이스, 앱 설정, 계정 설정, Webhook 전송 기록 등).
 
 ## 핵심 개념
@@ -312,6 +320,26 @@ cd web && npm ci && npm run dev    # Vite 개발 서버. /api와 /v1을 프록�
 ```
 
 일반적인 변경 흐름은 **초안 편집 → diff 확인 → 게시(그레이나 예약은 선택) → 관찰 → 전체 적용 또는 롤백**입니다. 승인이 필요한 네임스페이스에서는 게시가 "신청 → 다른 소유자가 승인"으로 바뀝니다. 릴리스 윈도나 동결이 설정된 환경에서는 윈도 밖이나 동결 중의 게시(롤백과 그레이 전체 적용 포함)가 막히지만, 소유자는 사유를 적고 긴급 게시할 수 있습니다.
+
+### 사용자와 권한
+
+| 누가 | 할 수 있는 일 |
+| --- | --- |
+| 관리자 | 모든 앱의 모든 작업. 사용자와 환경 관리 |
+| 앱 소유자 | 앱의 모든 환경에서 모든 작업: 멤버, 네임스페이스, 토큰, 승인, 릴리스 관리 |
+| 앱 편집자 | 보호 환경이 아닌 곳에서 초안 편집과 릴리스 |
+| 앱 조회자 | 설정과 이력 조회. 민감한 값은 가려진 채로 |
+
+**보호 환경**(기본은 PRO)에서는 앱 편집자도 조회만 할 수 있습니다. 소유자가 "앱 설정 → 멤버와 권한"의 "조정"에서 그 환경의 편집 권한을 따로 줄 수 있습니다. 환경별 권한은 그 환경에서 앱 역할을 대신하므로, 반대로 UAT에서 편집자를 조회만 하게 하거나 DEV에서 조회자에게 편집을 허용할 수도 있습니다. 어떤 환경을 보호할지는 관리자가 "사용자와 환경"에서 정합니다.
+
+계정:
+
+- **첫 시작**: `DBOLLO_ADMIN_PASSWORD`를 설정하지 않으면 `admin`의 일회용 비밀번호가 서버 로그에 출력되고, 첫 로그인 때 자신의 비밀번호로 바꿔야 합니다. `admin123`은 `-demo`에서만 씁니다.
+- **비활성화**: 즉시 모든 곳에서 로그아웃되고 다시 로그인할 수 없습니다. 멤버 정보는 남아 있어 다시 활성화하면 그대로 돌아옵니다.
+- **삭제**: 즉시 로그아웃되고 모든 앱에서 빠집니다. 감사 로그, 릴리스, 승인 기록에는 이름이 남고, 그 사용자 이름은 다른 사람에게 줄 수 없습니다. 앱의 유일한 소유자라면 먼저 넘겨야 합니다.
+- **비밀번호 초기화**: 관리자가 직접 정하거나 자동 생성(한 번만 표시)하고, 다음 로그인 때 변경하도록 할 수 있습니다. 잠금도 풀리고 기존 로그인은 끝납니다.
+- **잠금**: 비밀번호를 연속 5번 틀리면 15분 동안 잠깁니다(`DBOLLO_LOGIN_MAX_FAILURES`, `DBOLLO_LOGIN_LOCK_MINUTES`). 관리자는 일찍 풀 수 있습니다. 각 레플리카는 여러 계정에 계속 실패하는 주소도 제한합니다.
+- **마지막 관리자 비밀번호를 잃어버렸다면**: 데이터베이스에 접근할 수 있는 곳에서 `dbollo reset-password -user admin`(서버와 같은 `-data` 또는 `-db`)을 실행하세요. 일회용 비밀번호를 출력하고 계정을 활성화·잠금 해제합니다.
 
 ### 공개 네임스페이스
 
@@ -542,13 +570,15 @@ Claude Desktop, Cursor, VS Code 설정, 도구 목록, 마스킹 규칙은 [MCP 
 | `-auth-config` | `DBOLLO_AUTH_CONFIG` | | 싱글 사인온(OIDC / OAuth2, CAS, LDAP) YAML 설정 파일. 비밀 값은 `${환경변수}`로 쓸 수 있음. [docs/SSO.en.md](docs/SSO.en.md)(영어) 참고 |
 | `-demo` | | `false` | 빈 데이터베이스에 데모 데이터를 넣음 |
 | `-version` | | | 버전 출력 |
-| | `DBOLLO_ADMIN_PASSWORD` | `admin123` | 첫 시작 때 만드는 admin의 비밀번호 |
+| | `DBOLLO_ADMIN_PASSWORD` | 일회용(로그에 출력) | 첫 시작 때 만드는 admin의 비밀번호. 설정하지 않으면 일회용 비밀번호를 로그에 출력하고 첫 로그인 때 바꿔야 합니다(`-demo`는 `admin123`) |
+| | `DBOLLO_LOGIN_MAX_FAILURES` | `5` | 계정을 잠그기 전까지 연속 실패 횟수. `0`이면 잠그지 않음 |
+| | `DBOLLO_LOGIN_LOCK_MINUTES` | `15` | 잠금 시간(분) |
 | | `DBOLLO_MASTER_KEY` | 자동 생성 | 민감한 설정의 마스터 키(16진수 64자). 설정하면 `master.key`를 읽지 않음. MySQL / PostgreSQL에서는 필수(또는 `-master-key-file`). 모든 레플리카에서 같아야 하며, 다른 레플리카는 시작을 거부 |
 | | `DBOLLO_EVENT_POLL` | `100ms` | 여러 레플리카 모드에서 다른 레플리카의 변경 이벤트를 읽는 간격. 레플리카 간 푸시 지연의 상한 |
 | | `DBOLLO_WEBHOOK_POLL` | `1s` | 다른 레플리카가 남겼거나 재시도를 기다리는 Webhook을 확인하는 간격. 자기 레플리카의 알림은 커밋 직후 전송 |
 | | `DBOLLO_TZ` | `Asia/Shanghai` | 새 릴리스 윈도의 기본 시간대(윈도마다 따로 설정 가능) |
 
-> ⚠️ 운영 환경에서는 반드시 `DBOLLO_ADMIN_PASSWORD`를 설정하고 `master.key`를 백업하세요(또는 `DBOLLO_MASTER_KEY` 사용). 마스터 키를 잃으면 암호화된 민감한 설정을 복호화할 수 없습니다.
+> ⚠️ 운영 환경에서는 관리자 비밀번호를 안전하게 보관하고 `master.key`를 백업하세요(또는 `DBOLLO_MASTER_KEY` 사용). 마스터 키를 잃으면 암호화된 민감한 설정을 복호화할 수 없습니다.
 
 ## 운영
 
@@ -559,6 +589,17 @@ Claude Desktop, Cursor, VS Code 설정, 도구 목록, 마스킹 규칙은 [MCP 
 - **롤링 업그레이드**: 여러 레플리카 모드에서는 레플리카를 하나씩 재시작합니다. 마이그레이션은 시작할 때 데이터베이스 잠금을 잡고 실행되므로 동시에 시작해도 한 번만 실행됩니다.
 - **정상 종료**: `SIGINT` / `SIGTERM`을 받으면 모든 푸시 연결을 닫고, 클라이언트는 자동으로 다시 연결합니다.
 - **리버스 프록시**: SSE에는 버퍼링을 꺼야 합니다. Nginx라면 `/v1/watch`에 `proxy_buffering off;`와 충분히 긴 `proxy_read_timeout`을 설정하세요.
+- **계정 복구**: `dbollo reset-password -user 이름 [-data 디렉터리 | -db URL] [-password-stdin]`으로 데이터베이스에 직접 비밀번호를 설정합니다.
+
+### 1.2에서 업그레이드
+
+다음 릴리스에는 계정 관리와 환경별 권한이 들어가며, 시작할 때 데이터베이스가 마이그레이션됩니다. 이미 쓰고 있는 팀은 세 가지를 확인하세요.
+
+1. **편집자는 보호 환경을 더 이상 바꿀 수 없습니다.** PRO(그리고 보호 환경으로 지정한 곳)에서 앱 편집자는 조회만 합니다. 업그레이드 전후로 소유자가 필요한 사람에게 PRO 편집 권한을 주거나(앱 설정 → 멤버와 권한 → 조정), 관리자가 그 환경의 보호를 해제하세요. 소유자와 Open API 읽기·쓰기 토큰은 영향이 없습니다.
+2. **`admin123`은 바꿔야 합니다.** `admin`이 아직 예전 기본 비밀번호라면 다음 로그인 때 새 비밀번호를 정하라고 하며, 그 전에는 다른 작업을 할 수 없습니다. 비밀번호 규칙도 `admin123` 같은 흔한 비밀번호를 거부합니다.
+3. **롤링 업그레이드 중에는 버전이 섞입니다.** 아직 1.2인 레플리카는 환경별 권한을 모르므로, 모두 업그레이드한 뒤에 이 제한을 믿으세요.
+
+한 환경으로 제한한 토큰은 이제 검색, 감사 로그, 승인 요청, 예약 릴리스, 동결에서도 그 환경만 봅니다.
 
 ## 성능
 
@@ -812,6 +853,7 @@ Dbollo는 새 프로젝트입니다. 1.0.0은 2026-12-18에 출시했고, 이후
 - [x] Apollo 설정 가져오기(`dbollo import-apollo`)
 - [x] 싱글 사인온: OIDC / OAuth2, CAS, LDAP([가이드](docs/SSO.en.md))
 - [x] AI 어시스턴트용 읽기 전용 MCP 서버(`dbollo mcp`)
+- [x] 계정 관리(비활성화, 삭제, 초기화, 잠금)와 환경별 권한
 - [x] SDK를 Maven Central, PyPI, npm에 공개하고 Docker 이미지 공개
 
 ## 기여하기

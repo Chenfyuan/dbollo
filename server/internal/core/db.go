@@ -50,6 +50,26 @@ var migrations = []func(tx *sql.Tx) error{
 		}
 		return addColumn(tx, "app_members", "source", "TEXT NOT NULL DEFAULT ''")
 	},
+	// 3: account management (v1.3)
+	func(tx *sql.Tx) error {
+		for _, c := range userColumns {
+			if err := addColumn(tx, "users", c[0], c[1]); err != nil {
+				return err
+			}
+		}
+		return nil
+	},
+}
+
+// userColumns were added to users in v1.3 (SQLite types; see dbx.go for
+// MySQL and PostgreSQL).
+var userColumns = [][2]string{
+	{"disabled", "INTEGER NOT NULL DEFAULT 0"},
+	{"deleted_at", "TEXT NOT NULL DEFAULT ''"},
+	{"failed_logins", "INTEGER NOT NULL DEFAULT 0"},
+	{"locked_until", "INTEGER NOT NULL DEFAULT 0"},
+	{"must_change_password", "INTEGER NOT NULL DEFAULT 0"},
+	{"last_login_at", "TEXT NOT NULL DEFAULT ''"},
 }
 
 func migrate(db *sql.DB) error {
@@ -104,7 +124,9 @@ func addColumn(tx *sql.Tx, table, col, def string) error {
 const schema = `
 CREATE TABLE IF NOT EXISTS users(
   username TEXT PRIMARY KEY, display TEXT NOT NULL DEFAULT '', password_hash TEXT NOT NULL,
-  is_admin INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, source TEXT NOT NULL DEFAULT '');
+  is_admin INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, source TEXT NOT NULL DEFAULT '',
+  disabled INTEGER NOT NULL DEFAULT 0, deleted_at TEXT NOT NULL DEFAULT '', failed_logins INTEGER NOT NULL DEFAULT 0,
+  locked_until INTEGER NOT NULL DEFAULT 0, must_change_password INTEGER NOT NULL DEFAULT 0, last_login_at TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS envs(
   name TEXT PRIMARY KEY, description TEXT NOT NULL DEFAULT '', sort INTEGER NOT NULL DEFAULT 0, protected INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS apps(
@@ -113,6 +135,9 @@ CREATE TABLE IF NOT EXISTS apps(
 CREATE TABLE IF NOT EXISTS app_members(
   app_id TEXT NOT NULL REFERENCES apps(id) ON DELETE CASCADE, username TEXT NOT NULL, role TEXT NOT NULL,
   source TEXT NOT NULL DEFAULT '', PRIMARY KEY(app_id, username));
+CREATE TABLE IF NOT EXISTS app_env_members(
+  app_id TEXT NOT NULL REFERENCES apps(id) ON DELETE CASCADE, env TEXT NOT NULL, username TEXT NOT NULL, role TEXT NOT NULL,
+  PRIMARY KEY(app_id, env, username));
 CREATE TABLE IF NOT EXISTS clusters(
   app_id TEXT NOT NULL REFERENCES apps(id) ON DELETE CASCADE, env TEXT NOT NULL, name TEXT NOT NULL, created_at TEXT NOT NULL,
   PRIMARY KEY(app_id, env, name));

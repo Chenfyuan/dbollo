@@ -188,6 +188,9 @@ func (s *Service) ReleasePolicy(p *Principal, app, env string) (*ReleasePolicy, 
 	if err := s.need(p, app, RoleViewer); err != nil {
 		return nil, err
 	}
+	if err := s.needEnv(p, env); err != nil {
+		return nil, err
+	}
 	return s.policy(app, env)
 }
 
@@ -280,6 +283,10 @@ func (s *Service) Freezes(p *Principal, app string, current bool) ([]Freeze, err
 			}
 		}
 		q += `)`
+	}
+	if p.TokenEnv != "" {
+		q += ` AND (env = '' OR env = ?)`
+		args = append(args, p.TokenEnv)
 	}
 	if current {
 		q += ` AND cancelled_by = '' AND end_at > ?`

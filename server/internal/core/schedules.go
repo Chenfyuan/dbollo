@@ -115,6 +115,9 @@ func (s *Service) Schedules(p *Principal, app, status string) ([]Schedule, error
 		q += ` AND status = ?`
 		args = append(args, status)
 	}
+	f, fa := tokenEnvFilter(p, "env")
+	q += f
+	args = append(args, fa...)
 	q += ` ORDER BY CASE WHEN status IN ('pending','running') THEN 0 ELSE 1 END, run_at DESC LIMIT 200`
 	rows, err := s.DB.Query(q, args...)
 	if err != nil {
@@ -138,7 +141,7 @@ func (s *Service) Schedules(p *Principal, app, status string) ([]Schedule, error
 }
 
 func (s *Service) canCancelSchedule(p *Principal, x *Schedule) bool {
-	return x.Status == "pending" && roleRank[s.RoleOf(p, x.Scope.App)] >= roleRank[RoleEditor]
+	return x.Status == "pending" && roleRank[s.RoleIn(p, x.Scope.App, x.Scope.Env)] >= roleRank[RoleEditor]
 }
 
 func (s *Service) scheduleSnapshot(id int64) (map[string]string, []string, error) {
@@ -164,6 +167,9 @@ func (s *Service) GetSchedule(p *Principal, id int64) (*Schedule, error) {
 	}
 	if err != nil {
 		return nil, err
+	}
+	if err := s.needEnv(p, x.Scope.Env); err != nil {
+		return nil, ErrNotFound
 	}
 	if err := s.need(p, x.Scope.App, RoleViewer); err != nil {
 		return nil, err
@@ -211,7 +217,7 @@ func (s *Service) CancelSchedule(p *Principal, id int64) (*Schedule, error) {
 	if err != nil {
 		return nil, err
 	}
-	if roleRank[s.RoleOf(p, x.Scope.App)] < roleRank[RoleEditor] {
+	if roleRank[s.RoleIn(p, x.Scope.App, x.Scope.Env)] < roleRank[RoleEditor] {
 		return nil, ErrForbidden
 	}
 	res, err := s.DB.Exec(`UPDATE schedules SET status = 'cancelled', message = ?, updated_at = ? WHERE id = ? AND status = 'pending'`, "由 "+p.Name()+" 取消", s.ts(), id)

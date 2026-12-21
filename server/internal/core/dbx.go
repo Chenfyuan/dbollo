@@ -446,6 +446,26 @@ var remoteMigrations = []func(db *DB) error{
 	},
 	// 3: instances remember whether they called without a client token
 	func(db *DB) error { return remoteAddColumn(db, "dbollo_instances", "anon", "INT NOT NULL DEFAULT 0") },
+	// 4: account management (v1.3)
+	func(db *DB) error {
+		cols := [][2]string{
+			{"disabled", "INT NOT NULL DEFAULT 0"},
+			{"deleted_at", "VARCHAR(40) NOT NULL DEFAULT ''"},
+			{"failed_logins", "INT NOT NULL DEFAULT 0"},
+			{"locked_until", "BIGINT NOT NULL DEFAULT 0"},
+			{"must_change_password", "INT NOT NULL DEFAULT 0"},
+			{"last_login_at", "VARCHAR(40) NOT NULL DEFAULT ''"},
+		}
+		if db.Dialect == Postgres {
+			cols[0][1], cols[1][1], cols[2][1], cols[4][1], cols[5][1] = "INTEGER NOT NULL DEFAULT 0", "TEXT NOT NULL DEFAULT ''", "INTEGER NOT NULL DEFAULT 0", "INTEGER NOT NULL DEFAULT 0", "TEXT NOT NULL DEFAULT ''"
+		}
+		for _, c := range cols {
+			if err := remoteAddColumn(db, "users", c[0], c[1]); err != nil {
+				return err
+			}
+		}
+		return nil
+	},
 }
 
 // remoteAddColumn adds a column unless the table already has it (a database
@@ -505,7 +525,9 @@ CREATE TABLE IF NOT EXISTS dbollo_instances(
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
 CREATE TABLE IF NOT EXISTS users(
   username VARCHAR(64) NOT NULL PRIMARY KEY, display VARCHAR(255) NOT NULL DEFAULT '', password_hash VARCHAR(255) NOT NULL,
-  is_admin INT NOT NULL DEFAULT 0, created_at VARCHAR(40) NOT NULL, source VARCHAR(64) NOT NULL DEFAULT ''
+  is_admin INT NOT NULL DEFAULT 0, created_at VARCHAR(40) NOT NULL, source VARCHAR(64) NOT NULL DEFAULT '',
+  disabled INT NOT NULL DEFAULT 0, deleted_at VARCHAR(40) NOT NULL DEFAULT '', failed_logins INT NOT NULL DEFAULT 0,
+  locked_until BIGINT NOT NULL DEFAULT 0, must_change_password INT NOT NULL DEFAULT 0, last_login_at VARCHAR(40) NOT NULL DEFAULT ''
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
 CREATE TABLE IF NOT EXISTS envs(
   name VARCHAR(64) NOT NULL PRIMARY KEY, description TEXT NOT NULL DEFAULT (''), sort INT NOT NULL DEFAULT 0, protected INT NOT NULL DEFAULT 0
@@ -517,6 +539,10 @@ CREATE TABLE IF NOT EXISTS apps(
 CREATE TABLE IF NOT EXISTS app_members(
   app_id VARCHAR(64) NOT NULL, username VARCHAR(64) NOT NULL, role VARCHAR(16) NOT NULL,
   source VARCHAR(16) NOT NULL DEFAULT '', PRIMARY KEY(app_id, username), FOREIGN KEY(app_id) REFERENCES apps(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
+CREATE TABLE IF NOT EXISTS app_env_members(
+  app_id VARCHAR(64) NOT NULL, env VARCHAR(64) NOT NULL, username VARCHAR(64) NOT NULL, role VARCHAR(16) NOT NULL,
+  PRIMARY KEY(app_id, env, username), FOREIGN KEY(app_id) REFERENCES apps(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
 CREATE TABLE IF NOT EXISTS clusters(
   app_id VARCHAR(64) NOT NULL, env VARCHAR(64) NOT NULL, name VARCHAR(64) NOT NULL, created_at VARCHAR(40) NOT NULL,
@@ -622,7 +648,9 @@ CREATE TABLE IF NOT EXISTS dbollo_instances(
 CREATE INDEX IF NOT EXISTS idx_inst_node ON dbollo_instances(node);
 CREATE TABLE IF NOT EXISTS users(
   username TEXT PRIMARY KEY, display TEXT NOT NULL DEFAULT '', password_hash TEXT NOT NULL,
-  is_admin INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, source TEXT NOT NULL DEFAULT '');
+  is_admin INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, source TEXT NOT NULL DEFAULT '',
+  disabled INTEGER NOT NULL DEFAULT 0, deleted_at TEXT NOT NULL DEFAULT '', failed_logins INTEGER NOT NULL DEFAULT 0,
+  locked_until BIGINT NOT NULL DEFAULT 0, must_change_password INTEGER NOT NULL DEFAULT 0, last_login_at TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS envs(
   name TEXT PRIMARY KEY, description TEXT NOT NULL DEFAULT '', sort INTEGER NOT NULL DEFAULT 0, protected INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS apps(
@@ -631,6 +659,9 @@ CREATE TABLE IF NOT EXISTS apps(
 CREATE TABLE IF NOT EXISTS app_members(
   app_id TEXT NOT NULL REFERENCES apps(id) ON DELETE CASCADE, username TEXT NOT NULL, role TEXT NOT NULL,
   source TEXT NOT NULL DEFAULT '', PRIMARY KEY(app_id, username));
+CREATE TABLE IF NOT EXISTS app_env_members(
+  app_id TEXT NOT NULL REFERENCES apps(id) ON DELETE CASCADE, env TEXT NOT NULL, username TEXT NOT NULL, role TEXT NOT NULL,
+  PRIMARY KEY(app_id, env, username));
 CREATE TABLE IF NOT EXISTS clusters(
   app_id TEXT NOT NULL REFERENCES apps(id) ON DELETE CASCADE, env TEXT NOT NULL, name TEXT NOT NULL, created_at TEXT NOT NULL,
   PRIMARY KEY(app_id, env, name));

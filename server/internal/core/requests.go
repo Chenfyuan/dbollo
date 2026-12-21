@@ -109,6 +109,9 @@ func (s *Service) Requests(p *Principal, status string) ([]ChangeRequest, error)
 		q += ` AND status = ?`
 		args = append(args, status)
 	}
+	f, fa := tokenEnvFilter(p, "env")
+	q += f
+	args = append(args, fa...)
 	q += ` ORDER BY id DESC LIMIT 200`
 	rows, err := s.DB.Query(q, args...)
 	if err != nil {
@@ -143,6 +146,9 @@ func (s *Service) GetRequest(p *Principal, id int64) (*ChangeRequest, error) {
 	}
 	if err != nil {
 		return nil, err
+	}
+	if err := s.needEnv(p, r.Scope.Env); err != nil {
+		return nil, ErrNotFound
 	}
 	if err := s.need(p, r.Scope.App, RoleViewer); err != nil {
 		return nil, err

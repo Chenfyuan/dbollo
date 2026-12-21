@@ -24,6 +24,15 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
+// Tests sign in as admin / admin123. A real first start generates the
+// admin password unless DBOLLO_ADMIN_PASSWORD is set, so set it here for
+// every test binary that uses a test database.
+func init() {
+	if os.Getenv("DBOLLO_ADMIN_PASSWORD") == "" {
+		os.Setenv("DBOLLO_ADMIN_PASSWORD", "admin123")
+	}
+}
+
 // Server returns the configured test server DSN, or "" for SQLite.
 func Server() string { return strings.TrimSpace(os.Getenv("DBOLLO_TEST_DB")) }
 

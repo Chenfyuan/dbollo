@@ -55,7 +55,7 @@ type Release struct {
 }
 
 func (s *Service) checkScope(p *Principal, sc Scope, role string) (*Namespace, error) {
-	if err := s.need(p, sc.App, role); err != nil {
+	if err := s.needIn(p, sc.App, sc.Env, role); err != nil {
 		return nil, err
 	}
 	if err := s.needEnv(p, sc.Env); err != nil {
@@ -539,7 +539,7 @@ func (s *Service) NamespaceState(p *Principal, sc Scope) (*State, error) {
 	if err != nil {
 		return nil, err
 	}
-	st := &State{Namespace: *ns, Scope: sc, Role: s.RoleOf(p, sc.App), Head: head}
+	st := &State{Namespace: *ns, Scope: sc, Role: s.RoleIn(p, sc.App, sc.Env), Head: head}
 	draftStored, draftSecrets := itemsToStored(items)
 	draftPlain, err := s.plainMap(draftStored)
 	if err != nil {

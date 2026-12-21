@@ -36,6 +36,9 @@ func main() {
 		// read-only MCP server for AI assistants; stdout carries the protocol
 		os.Exit(mcpserver.Run(os.Args[2:], version, os.Stderr))
 	}
+	if len(os.Args) > 1 && os.Args[1] == "reset-password" {
+		os.Exit(resetPassword(os.Args[2:]))
+	}
 	addr := flag.String("addr", envOr("DBOLLO_ADDR", ":8080"), "listen address")
 	data := flag.String("data", envOr("DBOLLO_DATA", "./data"), "data directory (database and master key)")
 	dsn := flag.String("db", envOr("DBOLLO_DB", ""), "database: empty for SQLite in -data, or mysql://user:pass@host:3306/db, postgres://user:pass@host:5432/db")
@@ -102,7 +105,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("database %s: %v", core.RedactDSN(where), err)
 	}
-	svc, err := core.NewWithOptions(db, cipher, core.Options{NodeID: *nodeID, Addr: *advertise, Version: version, ClientAuth: policy})
+	svc, err := core.NewWithOptions(db, cipher, core.Options{NodeID: *nodeID, Addr: *advertise, Version: version, ClientAuth: policy, DemoAdmin: *demo})
 	if err != nil {
 		log.Fatal(err)
 	}

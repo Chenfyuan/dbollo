@@ -24,7 +24,7 @@ Thanks for taking the time to help. Bug reports, documentation fixes, tests and 
 git clone https://github.com/Chenfyuan/dbollo.git
 cd dbollo
 make build                  # build the console, then bin/dbollo
-./bin/dbollo -demo          # http://localhost:8080, admin / admin123
+./bin/dbollo -demo          # http://localhost:8080, admin / admin123 (demo only)
 
 # Console with hot reload
 cd web && npm ci && npm run dev

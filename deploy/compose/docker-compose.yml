@@ -3,7 +3,8 @@
 #   cd deploy/compose
 #   export DBOLLO_MASTER_KEY=$(openssl rand -hex 32)   # keep it: secrets are encrypted with it
 #   docker compose up -d --build
-#   open http://localhost:8080   (admin / admin123, change it right away)
+#   docker compose logs dbollo-1 dbollo-2 dbollo-3 | grep -A3 one-time   # the admin's one-time password
+#   open http://localhost:8080, sign in as admin and choose your own password
 #
 # For MySQL 8.0.13+ instead, swap the db service and set
 # DBOLLO_DB=mysql://dbollo:dbollo@db:3306/dbollo

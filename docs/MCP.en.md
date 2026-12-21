@@ -29,7 +29,7 @@ Things you can ask your assistant:
 ## Security model
 
 - **Read-only.** All 13 tools are marked read-only (`readOnlyHint`). The server's internal HTTP client lets only GET requests out and refuses every other method before it is sent. The one exception is `POST /api/login`, used when you sign in with a user name and password.
-- **Permissions follow the caller.** The server reads Dbollo through its management API (`/api`) with the caller's own token or session, so Dbollo's permission checks apply unchanged: an app token sees only its app, an environment-limited token cannot read configuration in other environments, and a user sees only the apps they belong to.
+- **Permissions follow the caller.** The server reads Dbollo through its management API (`/api`) with the caller's own token or session, so Dbollo's permission checks apply unchanged: an app token sees only its app, an environment-limited token cannot read configuration in other environments and sees only its own environment in search, change history and change requests, and a user sees only the apps they belong to.
 - **No stored credentials in HTTP mode.** Every request must carry `Authorization: Bearer <Dbollo Open API token>`. The server confirms the token with Dbollo and uses it for that request only, so different people with different tokens each see what their own token allows.
 - **Secrets stay masked.** Items flagged as secret are replaced with `••••••` by Dbollo itself before they leave the server. The MCP server never calls the reveal endpoint, nor the client fetch API (`/v1`) that returns decrypted values. On top of that it masks values by key name (see [Masking](#masking)) to cover values that look like passwords or tokens but were never flagged.
 - **A separate subcommand.** The MCP server is the `mcp` subcommand of the `dbollo` binary. Like `import-apollo`, it runs as a client of Dbollo, not inside the Dbollo server process, and never touches the database. The server needs no change or switch, and stopping this process turns the feature off.
@@ -232,7 +232,6 @@ Tokens and passwords have no command-line flag, so they never show up in the pro
 
 ## Known limitations
 
-- An environment-limited token can currently still see entries from the app's other environments in `search_configs`, `list_change_history`, `list_change_requests` and `get_change_request` (secret values stay masked). This is how Dbollo's search, audit and approval APIs behave today, also when called through the Open API directly. Until the server is fixed, do not give an environment-limited token to an AI assistant if strict per-environment isolation matters.
 - Key-name masking is rule-based and cannot catch every spelling; do not rely on it to protect real secrets.
 - HTTP mode supports bearer tokens only, not OAuth. Some clients try an OAuth sign-in when they get a 401; configuring the `Authorization` header avoids that.
 - Results are JSON text without `structuredContent`, for compatibility with more clients.

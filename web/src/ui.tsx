@@ -1,8 +1,8 @@
 import { createContext, ReactNode, useCallback, useContext, useEffect, useState } from 'react'
 import { toast as sonner } from 'sonner'
 import {
-  AppWindow, ArrowLeftRight, Check, CircleAlert, Clock, Code, Copy, Eye, GitBranch, History, House, Inbox, KeyRound,
-  LayoutGrid, List, Lock, LockOpen, LogOut, Pencil, Plus, Rocket, ScrollText, Search, Server, Settings, ShieldAlert, Trash2, Undo2, Users, Webhook, X,
+  AppWindow, ArrowLeftRight, Ban, Check, CircleAlert, Clock, Code, Copy, Ellipsis, Eye, GitBranch, History, House, Inbox, KeyRound,
+  LayoutGrid, List, Lock, LockOpen, LogOut, Pencil, Plus, RotateCcw, Rocket, ScrollText, Search, Server, Settings, ShieldAlert, ShieldCheck, Trash2, Undo2, UserCheck, Users, Webhook, X,
   type LucideIcon,
 } from 'lucide-react'
 import type { Change, Issue } from './api'
@@ -19,6 +19,7 @@ const icons: Record<string, LucideIcon> = {
   plus: Plus, x: X, edit: Pencil, trash: Trash2, lock: Lock, eye: Eye, rocket: Rocket, history: History, gray: GitBranch,
   server: Server, settings: Settings, undo: Undo2, key: KeyRound, hook: Webhook, logout: LogOut, code: Code, list: List,
   copy: Copy, clock: Clock, app: AppWindow, alert: CircleAlert, inbox: Inbox, unlock: LockOpen, shieldAlert: ShieldAlert,
+  more: Ellipsis, ban: Ban, reset: RotateCcw, shield: ShieldCheck, enable: UserCheck,
 }
 export function Icon({ name, size = 16, className }: { name: string; size?: number; className?: string }) {
   const C = icons[name] || CircleAlert

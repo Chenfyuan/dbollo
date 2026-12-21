@@ -117,7 +117,7 @@ export default function Login({ onLogin }: { onLogin: (m: Me) => void }) {
               </button>
             )}
             {layout.mode === 'all' && !methods.providers.length && (
-              <p className="mt-6 text-xs leading-relaxed text-muted-foreground">首次启动的默认账号是 admin / admin123，可通过环境变量 DBOLLO_ADMIN_PASSWORD 修改。</p>
+              <p className="mt-6 text-xs leading-relaxed text-muted-foreground">首次启动时，管理员 admin 的一次性密码会打印在服务日志里，也可以用环境变量 DBOLLO_ADMIN_PASSWORD 事先指定。忘记密码可以请管理员重置。</p>
             )}
           </>}
         </div>

@@ -6,6 +6,8 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"strconv"
+	"time"
 
 	"github.com/Chenfyuan/dbollo/server/internal/core"
 	"github.com/Chenfyuan/dbollo/server/internal/sso"
@@ -55,9 +57,16 @@ func (h *Server) authRoutes() {
 		if !decode(w, r, &in) {
 			return
 		}
+		ip := loginIP(r)
+		if wait := h.logins.blocked(ip, time.Now()); wait > 0 {
+			w.Header().Set("Retry-After", strconv.Itoa(int(wait/time.Second)+1))
+			writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "登录失败次数过多，请稍后再试"})
+			return
+		}
 		acc, err := h.SSO.LDAPLogin(r.Context(), r.PathValue("id"), in.Username, in.Password)
 		if err != nil {
 			if errors.Is(err, sso.ErrBadCredentials) {
+				h.logins.failed(ip, time.Now())
 				writeJSON(w, 401, map[string]string{"error": err.Error()})
 				return
 			}

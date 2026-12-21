@@ -361,10 +361,16 @@ order-service / PRO / default / common.redis  ← 关联层（只存 order-servi
 | 客户端读取敏感值 | 只有持有 `client` 令牌的客户端才拿到明文，匿名客户端拿不到 |
 | 主密钥 | 优先读环境变量 `DBOLLO_MASTER_KEY`（64 位十六进制），否则在数据目录生成 `master.key`（权限 0600） |
 | 登录会话 | HMAC 签名 Cookie `dbollo_session`，`HttpOnly`、`SameSite=Strict`，有效期 12 小时；Cookie 里带有由当前密码哈希派生的印记（HMAC，不可反推），每次请求比对，所以改密码后该用户在所有副本上的旧会话立即失效，不需要会话表 |
-| 密码 | bcrypt 存储；8 个字符到 72 字节，首尾不能有空格，不能和用户名相同；用户在控制台「账号设置」验证旧密码后修改（Open API 令牌不能改密码） |
+| 密码 | bcrypt 存储；8 个字符到 72 字节，首尾不能有空格，不能和用户名相同，不能是 `admin123` 等一小组常见密码；用户在控制台「账号设置」验证旧密码后修改（Open API 令牌不能改密码） |
+| 首个管理员 | 没有默认密码：未设置 `DBOLLO_ADMIN_PASSWORD` 时生成 16 位随机密码打印到日志，并标记“必须改密码”；只有 `-demo` 用 `admin123`。旧版本留下的 `admin123` 在启动时检测到后同样标记“必须改密码” |
+| 必须改密码 | 用户表 `must_change_password` 为 1 时，会话只能调用 `GET /api/me` 和 `POST /api/me/password`，其他接口返回 403 `password_change_required`，控制台只显示改密码页 |
+| 登录锁定 | 用户表记录连续失败次数和锁定到期时间，存在数据库里所以多副本共享；默认连续 5 次锁 15 分钟（`DBOLLO_LOGIN_MAX_FAILURES`、`DBOLLO_LOGIN_LOCK_MINUTES`，0 关闭），锁定期间正确密码也拒绝，返回 429 和 `Retry-After`。另外每个副本在内存里限制同一地址 15 分钟内最多失败 30 次。不存在的用户名同样做一次 bcrypt，耗时一致 |
+| 停用与删除 | 停用：`disabled=1`，登录和已有会话立即失效（每次请求都查用户状态），成员关系保留。删除：软删除，行保留、`deleted_at` 置位、密码哈希换成无法匹配的值、移除全部成员关系和环境授权；名字继续出现在审计和发布记录里，不能再给别人用，单点登录也无法自动把它建回来。应用唯一的负责人要先交接；最后一个可用管理员不能停用或删除 |
+| 重置密码 | 管理员指定或自动生成（只返回一次），可要求下次登录修改；同时解锁。会话印记来自密码哈希，所以对方所有会话自动失效。所有管理员都进不来时用 `dbollo reset-password` 直接改库 |
 | 访问令牌 | 格式 `dbk_...`，库中只存哈希，明文只在创建时显示一次；权限分 `client`、`openapi:read`、`openapi:write`，可限定单个环境 |
-| 权限 | 系统管理员 + 应用内负责人 / 编辑者 / 只读者三种角色 |
-| 受保护环境 | 默认 PRO 为受保护环境，发布时额外提醒 |
+| 权限 | 系统管理员 + 应用内负责人 / 编辑者 / 只读者三种角色；负责人可以按环境给成员单独授权（`app_env_members`），在该环境替代应用角色 |
+| 受保护环境 | 默认 PRO。应用编辑者在受保护环境只读，只有负责人和被单独授权为编辑者的成员能改草稿、发布、回滚、灰度和取消定时发布；发布时还会额外提醒。实际角色的计算见 `core.RoleIn`：管理员和负责人 → owner；有环境授权 → 授权角色；否则应用角色，编辑者在受保护环境降为只读。Open API 令牌按自己的权限，不受环境保护影响 |
+| 限定环境的令牌 | 只能访问自己的环境；搜索、审计日志、审批申请、定时发布、冻结列表也只返回这个环境的条目，按 ID 取其他环境的申请或定时发布返回 404 |
 | Webhook | 请求体用 HMAC-SHA256 签名，放在 `X-Dbollo-Signature: sha256=...`；`X-Dbollo-Delivery` 为通知编号，重试不变，供接收方去重；投递方式见 11.7 |
 
 ---
@@ -405,6 +411,20 @@ order-service / PRO / default / common.redis  ← 关联层（只存 order-servi
 | POST | `/gray/promote`、`/gray/abort` | 灰度全量 / 撤销 |
 | GET | `/instances` | 最近访问过的客户端实例 |
 | GET | `/gate` | 当前能否发布（冻结、窗口），以及能否紧急发布 |
+
+账号与环境权限：
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| POST | `/api/users` | 创建用户；`password` 为空时自动生成并在响应里返回一次，`mustChangePassword` 要求首次登录修改 |
+| POST | `/api/users/{user}/disable`、`/enable` | 停用 / 启用 |
+| POST | `/api/users/{user}/reset-password` | 重置密码（`password` 为空则生成），同时解锁 |
+| POST | `/api/users/{user}/unlock` | 解除登录锁定 |
+| DELETE | `/api/users/{user}` | 删除（软删除，名字保留） |
+| PUT | `/api/envs/{env}` | 修改环境描述和是否受保护 |
+| PUT / DELETE | `/api/apps/{app}/members/{user}/envs/{env}` | 设置 / 去掉成员在某环境的角色（`editor` 或 `viewer`） |
+
+`GET /api/apps/{app}` 返回 `envRoles`，即当前用户在各环境的实际角色；`GET /api/apps/{app}/members` 的每个成员带 `envRoles`（单独授权）和 `disabled`。
 
 其他接口：`/api/login`、`/api/me`、`/api/overview`、`/api/apps`、`/api/envs`、`/api/users`、`/api/requests`、`/api/compare`、`/api/sync`、`/api/search`、`/api/audit`、`/api/apps/{app}/members|tokens|webhooks|webhook-deliveries`、`/api/schema/check`。
 

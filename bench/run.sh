@@ -32,6 +32,8 @@ PUB_CONC="${PUB_CONC:-1,8}"
 PUB_DUR="${PUB_DUR:-10s}"
 BASE_PORT="${BASE_PORT:-18080}"
 KEY="${DBOLLO_MASTER_KEY:-$(openssl rand -hex 32)}"
+# the console password dbollo-bench signs in with (new installs have no default)
+export DBOLLO_ADMIN_PASSWORD="${DBOLLO_ADMIN_PASSWORD:-admin123}"
 SETUPS=("$@")
 [ ${#SETUPS[@]} -eq 0 ] && SETUPS=(sqlite pg1 pg3 mysql1 mysql3)
 

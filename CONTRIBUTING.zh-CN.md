@@ -24,7 +24,7 @@
 git clone https://github.com/Chenfyuan/dbollo.git
 cd dbollo
 make build                  # 先构建控制台，再编译 bin/dbollo
-./bin/dbollo -demo          # http://localhost:8080，admin / admin123
+./bin/dbollo -demo          # http://localhost:8080，admin / admin123（仅演示模式）
 
 # 控制台热更新开发
 cd web && npm ci && npm run dev

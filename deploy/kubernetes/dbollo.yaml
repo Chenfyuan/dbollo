@@ -4,7 +4,7 @@
 #   kubectl -n dbollo create secret generic dbollo \
 #     --from-literal=master-key=$(openssl rand -hex 32) \
 #     --from-literal=db='postgres://dbollo:PASSWORD@postgres.example:5432/dbollo?sslmode=require' \
-#     --from-literal=admin-password='a strong password'   # optional, default admin123
+#     --from-literal=admin-password='a strong password'   # optional; when unset, a one-time password is printed in a Pod's log
 #   kubectl -n dbollo apply -f dbollo.yaml
 #
 # Keep the master key: secret config values are encrypted with it, and

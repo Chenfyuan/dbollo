@@ -32,6 +32,13 @@ type Options struct {
 	// ClientAuth is the server-wide client auth policy; zero means new
 	// apps enforce client auth and nothing is raised.
 	ClientAuth AuthPolicy
+	// DemoAdmin gives the first admin of an empty database the password
+	// admin123 (dbollo -demo) instead of a generated one.
+	DemoAdmin bool
+	// LoginMaxFailures and LoginLockout override DBOLLO_LOGIN_MAX_FAILURES
+	// and DBOLLO_LOGIN_LOCK_MINUTES (a negative count turns locking off).
+	LoginMaxFailures int
+	LoginLockout     time.Duration
 
 	hooks hookOptions // webhook delivery timing; tests shorten it
 }

@@ -35,7 +35,9 @@ We will acknowledge your report, keep you updated while we work on a fix, and cr
 
 ## Deployment hardening · 部署加固
 
-- Change the default `admin` password (`DBOLLO_ADMIN_PASSWORD`) · 修改默认 `admin` 密码
+- Set `DBOLLO_ADMIN_PASSWORD`, or replace the one-time `admin` password printed on first start; never run `-demo` in production · 设置 `DBOLLO_ADMIN_PASSWORD`，或尽快换掉首次启动日志里的一次性密码；生产环境不要用 `-demo`
+- Mark production environments as protected and grant editor there only to the people who change production · 把生产环境设为受保护环境，只给真正改生产的人授权编辑
+- Disable or delete accounts of people who leave · 有人离开时及时停用或删除账号
 - Back up the master key and keep it apart from database backups · 备份主密钥，并与数据库备份分开存放
 - Put Dbollo behind TLS; do not expose the console to the internet without need · 通过 TLS 访问，非必要不要把控制台暴露到公网
 - Require client tokens for applications that read secrets · 读取敏感配置的应用开启客户端鉴权

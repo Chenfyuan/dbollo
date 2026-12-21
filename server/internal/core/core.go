@@ -72,6 +72,9 @@ type Principal struct {
 	TokenApp string `json:"-"`
 	Scope    string `json:"-"`
 	TokenEnv string `json:"-"`
+	// MustChangePassword: the console only lets this user change their
+	// password until they do (first sign-in, or after an admin reset).
+	MustChangePassword bool `json:"mustChangePassword,omitempty"`
 }
 
 // Name is used in audit logs and "created_by" columns.
@@ -100,6 +103,7 @@ type Service struct {
 	authPolicy AuthPolicy
 	tokenless  tokenless
 	loads      flight
+	opt        Options
 }
 
 // Metrics are simple counters exported on /metrics.
@@ -126,7 +130,7 @@ func NewWithOptions(db *DB, c *secure.Cipher, opt Options) (*Service, error) {
 		return nil, err
 	}
 	opt.ClientAuth.fill()
-	s := &Service{DB: db, Cipher: c, Hub: push.New(), instances: newRegistry(), now: time.Now}
+	s := &Service{DB: db, Cipher: c, Hub: push.New(), instances: newRegistry(), now: time.Now, opt: opt}
 	s.authPolicy = AuthPolicy{Default: mustMode(opt.ClientAuth.Default), Min: mustMode(opt.ClientAuth.Min)}
 	if err := db.WithInitLock(s.bootstrap); err != nil {
 		return nil, err
@@ -163,25 +167,7 @@ func (s *Service) bootstrap() error {
 			}
 		}
 	}
-	if err := s.DB.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&n); err != nil {
-		return err
-	}
-	if n == 0 {
-		pw := envOr("DBOLLO_ADMIN_PASSWORD", "admin123")
-		h, err := secure.HashPassword(pw)
-		if err != nil {
-			return err
-		}
-		if _, err := s.DB.Exec(`INSERT INTO users(username, display, password_hash, is_admin, created_at) VALUES('admin','管理员',?,1,?)`, h, s.ts()); err != nil {
-			return err
-		}
-		if pw != "admin123" || strings.TrimSpace(getenv("DBOLLO_ADMIN_PASSWORD")) != "" {
-			log.Printf("created admin user 'admin' with the password from DBOLLO_ADMIN_PASSWORD")
-		} else {
-			log.Printf("created admin user 'admin' with the default password admin123: change it after signing in, or set DBOLLO_ADMIN_PASSWORD before the first start")
-		}
-	}
-	return nil
+	return s.bootstrapAdmin()
 }
 
 // ---------- audit ----------
@@ -236,6 +222,9 @@ func (s *Service) AuditLog(p *Principal, app string, before int64, limit int) ([
 			args = append(args, a)
 		}
 	}
+	f, fa := tokenEnvFilter(p, "env")
+	q += f
+	args = append(args, fa...)
 	q += ` ORDER BY id DESC LIMIT ?`
 	args = append(args, limit)
 	rows, err := s.DB.Query(q, args...)
@@ -262,50 +251,19 @@ func placeholders(n int) string {
 
 // ---------- users ----------
 
-// User is a console account.
-type User struct {
-	Username  string `json:"username"`
-	Display   string `json:"display"`
-	Admin     bool   `json:"admin"`
-	Source    string `json:"source,omitempty"` // single sign-on provider id; "" for a password account
-	CreatedAt string `json:"createdAt"`
-}
-
 var nameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.\-]{0,63}$`)
 
 // userNameRe also admits @, for single sign-on accounts named by e-mail.
 var userNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.@\-]{0,63}$`)
 
-// Login checks credentials.
-func (s *Service) Login(username, password string) (*Principal, error) {
-	var hash, display, source string
-	var admin bool
-	err := s.DB.QueryRow(`SELECT password_hash, display, is_admin, source FROM users WHERE username = ?`, username).Scan(&hash, &display, &admin, &source)
-	if err != nil || !secure.CheckPassword(hash, password) {
-		return nil, ErrForbidden
-	}
-	return &Principal{User: username, Display: display, Admin: admin, Source: source}, nil
-}
-
-// LoadUser builds a principal for a user name.
-func (s *Service) LoadUser(username string) (*Principal, error) {
-	var display, source string
-	var admin bool
-	err := s.DB.QueryRow(`SELECT display, is_admin, source FROM users WHERE username = ?`, username).Scan(&display, &admin, &source)
-	if err != nil {
-		return nil, ErrForbidden
-	}
-	return &Principal{User: username, Display: display, Admin: admin, Source: source}, nil
-}
-
 // IssueSession signs a console session for a user, bound to the user's
 // current password: ChangePassword ends every session issued before it.
 func (s *Service) IssueSession(username string, ttl time.Duration) (string, error) {
-	var hash string
-	if err := s.DB.QueryRow(`SELECT password_hash FROM users WHERE username = ?`, username).Scan(&hash); err != nil {
+	u, err := s.userRow(s.DB, username)
+	if err != nil || !u.active() {
 		return "", ErrForbidden
 	}
-	return s.Cipher.SignSession(username, s.Cipher.SessionStamp(hash), ttl), nil
+	return s.Cipher.SignSession(username, s.Cipher.SessionStamp(u.Hash), ttl), nil
 }
 
 // SessionUser resolves a session token. Sessions issued before the user's
@@ -315,57 +273,11 @@ func (s *Service) SessionUser(tok string) (*Principal, error) {
 	if !ok {
 		return nil, ErrForbidden
 	}
-	var display, hash, source string
-	var admin bool
-	err := s.DB.QueryRow(`SELECT display, is_admin, password_hash, source FROM users WHERE username = ?`, user).Scan(&display, &admin, &hash, &source)
-	if err != nil || !hmac.Equal([]byte(stamp), []byte(s.Cipher.SessionStamp(hash))) {
+	u, err := s.userRow(s.DB, user)
+	if err != nil || !u.active() || !hmac.Equal([]byte(stamp), []byte(s.Cipher.SessionStamp(u.Hash))) {
 		return nil, ErrForbidden
 	}
-	return &Principal{User: user, Display: display, Admin: admin, Source: source}, nil
-}
-
-// Users lists all users (any logged in user may list, to add members).
-func (s *Service) Users() ([]User, error) {
-	rows, err := s.DB.Query(`SELECT username, display, is_admin, source, created_at FROM users ORDER BY username`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []User{}
-	for rows.Next() {
-		var u User
-		if err := rows.Scan(&u.Username, &u.Display, &u.Admin, &u.Source, &u.CreatedAt); err != nil {
-			return nil, err
-		}
-		out = append(out, u)
-	}
-	return out, rows.Err()
-}
-
-// CreateUser adds a user (admin only).
-func (s *Service) CreateUser(p *Principal, username, display, password string, admin bool) error {
-	if !p.Admin {
-		return ErrForbidden
-	}
-	if !nameRe.MatchString(username) {
-		return bad("用户名只能包含字母、数字和 _ . -")
-	}
-	if err := checkPassword(username, password); err != nil {
-		return err
-	}
-	h, err := secure.HashPassword(password)
-	if err != nil {
-		return err
-	}
-	if _, err := s.DB.Exec(`INSERT INTO users(username, display, password_hash, is_admin, created_at) VALUES(?,?,?,?,?)`,
-		username, display, h, admin, s.ts()); err != nil {
-		if isUnique(err) {
-			return conflict("用户 %s 已存在", username)
-		}
-		return err
-	}
-	s.audit(p, "user.create", Scope{}, map[string]any{"username": username, "admin": admin})
-	return nil
+	return u.principal(), nil
 }
 
 // Password rules shared by user creation and password changes.
@@ -373,6 +285,13 @@ const (
 	minPasswordLen = 8
 	maxPasswordLen = 72 // bcrypt uses at most 72 bytes
 )
+
+// weakPasswords are refused outright; admin123 was the old default.
+var weakPasswords = map[string]bool{
+	"admin123": true, "admin1234": true, "password": true, "password1": true, "12345678": true,
+	"123456789": true, "1234567890": true, "11111111": true, "00000000": true, "88888888": true,
+	"qwertyui": true, "qwerty123": true, "abcd1234": true, "1qaz2wsx": true, "abc12345": true,
+}
 
 func checkPassword(username, pw string) error {
 	switch {
@@ -384,6 +303,8 @@ func checkPassword(username, pw string) error {
 		return bad("密码首尾不能有空格")
 	case strings.EqualFold(pw, username):
 		return bad("密码不能和用户名相同")
+	case weakPasswords[strings.ToLower(pw)]:
+		return bad("这个密码太常见了，请换一个")
 	}
 	return nil
 }
@@ -403,6 +324,10 @@ func (s *Service) ChangePassword(p *Principal, oldPw, newPw string) error {
 		return bad("请输入当前密码")
 	}
 	if _, err := s.Login(p.User, oldPw); err != nil {
+		var le *LoginError
+		if errors.As(err, &le) && le.RetryAfter > 0 {
+			return bad("%s", le.Msg)
+		}
 		return bad("当前密码不正确")
 	}
 	if newPw == oldPw {
@@ -415,7 +340,7 @@ func (s *Service) ChangePassword(p *Principal, oldPw, newPw string) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.DB.Exec(`UPDATE users SET password_hash = ? WHERE username = ?`, h, p.User)
+	_, err = s.DB.Exec(`UPDATE users SET password_hash = ?, must_change_password = 0 WHERE username = ?`, h, p.User)
 	if err == nil {
 		s.audit(p, "user.password", Scope{}, nil)
 	}
@@ -490,6 +415,23 @@ func (s *Service) CreateEnv(p *Principal, e Env) error {
 	return nil
 }
 
+// UpdateEnv changes an environment's description and protection (admin
+// only). On a protected environment app editors may only read unless an
+// owner grants them editor there.
+func (s *Service) UpdateEnv(p *Principal, e Env) error {
+	if !p.Admin {
+		return ErrForbidden
+	}
+	if !s.envExists(e.Name) {
+		return ErrNotFound
+	}
+	if _, err := s.DB.Exec(`UPDATE envs SET description = ?, protected = ? WHERE name = ?`, e.Description, e.Protected, e.Name); err != nil {
+		return err
+	}
+	s.audit(p, "env.update", Scope{Env: e.Name}, e)
+	return nil
+}
+
 func (s *Service) envExists(env string) bool {
 	var n int
 	_ = s.DB.QueryRow(`SELECT COUNT(*) FROM envs WHERE name = ?`, env).Scan(&n)
@@ -548,6 +490,59 @@ func (s *Service) needEnv(p *Principal, env string) error {
 	return nil
 }
 
+// RoleIn returns p's role on app in one environment ("" when none):
+//
+//   - admins and app owners are owners in every environment;
+//   - an environment grant for the member (viewer or editor) decides;
+//   - otherwise the app role applies, except that on a protected
+//     environment (such as PRO) an editor may only read: only owners and
+//     members granted editor on that environment change drafts and publish.
+//
+// Open API tokens keep their scope; an unrestricted write token is the
+// owner's decision and works in every environment.
+func (s *Service) RoleIn(p *Principal, app, env string) string {
+	role := s.RoleOf(p, app)
+	if role == "" || role == RoleOwner || p.Admin || p.TokenApp != "" {
+		return role
+	}
+	var grant string
+	err := s.DB.QueryRow(`SELECT role FROM app_env_members WHERE app_id = ? AND env = ? AND username = ?`, app, env, p.User).Scan(&grant)
+	if err == nil && roleRank[grant] > 0 {
+		return grant
+	}
+	if role == RoleEditor && s.envProtected(env) {
+		return RoleViewer
+	}
+	return role
+}
+
+func (s *Service) envProtected(env string) bool {
+	var prot bool
+	_ = s.DB.QueryRow(`SELECT protected FROM envs WHERE name = ?`, env).Scan(&prot)
+	return prot
+}
+
+// tokenEnvFilter narrows a list query to the one environment an Open API
+// token is limited to ("" and no args for everyone else). col is the env
+// column, optionally with a table alias.
+func tokenEnvFilter(p *Principal, col string) (string, []any) {
+	if p == nil || p.TokenEnv == "" {
+		return "", nil
+	}
+	return ` AND ` + col + ` = ?`, []any{p.TokenEnv}
+}
+
+// needIn is need for one environment.
+func (s *Service) needIn(p *Principal, app, env, role string) error {
+	if err := s.need(p, app, RoleViewer); err != nil {
+		return err
+	}
+	if roleRank[s.RoleIn(p, app, env)] < roleRank[role] {
+		return ErrForbidden
+	}
+	return nil
+}
+
 func (s *Service) visibleAppIDs(p *Principal) ([]string, error) {
 	var rows *sql.Rows
 	var err error
@@ -596,6 +591,8 @@ type App struct {
 	CreatedAt        string `json:"createdAt"`
 	Role             string `json:"role,omitempty"`
 	Namespaces       int    `json:"namespaces"`
+	// EnvRoles is the caller's role in each environment (GetApp only).
+	EnvRoles map[string]string `json:"envRoles,omitempty"`
 
 	clientAuthSet bool // the request body had "clientAuth"
 }
@@ -688,6 +685,9 @@ func (s *Service) GetApp(p *Principal, id string) (*App, error) {
 	s.fillAuth(&a)
 	a.AnonymousClients = s.anonymousClients(map[string]bool{id: true})[id]
 	a.Role = s.RoleOf(p, id)
+	if a.EnvRoles, err = s.EnvRoles(p, id); err != nil {
+		return nil, err
+	}
 	return &a, nil
 }
 
@@ -815,11 +815,15 @@ func (s *Service) DeleteApp(p *Principal, id string) error {
 	return nil
 }
 
-// Member is a user's role on an app.
+// Member is a user's role on an app, with any environment grants.
 type Member struct {
 	Username string `json:"username"`
 	Display  string `json:"display"`
 	Role     string `json:"role"`
+	// EnvRoles are grants that replace Role in one environment.
+	EnvRoles map[string]string `json:"envRoles"`
+	// Disabled accounts keep their membership but cannot sign in.
+	Disabled bool `json:"disabled,omitempty"`
 }
 
 // Members lists app members.
@@ -827,20 +831,95 @@ func (s *Service) Members(p *Principal, app string) ([]Member, error) {
 	if err := s.need(p, app, RoleViewer); err != nil {
 		return nil, err
 	}
-	rows, err := s.DB.Query(`SELECT m.username, COALESCE(u.display, ''), m.role FROM app_members m LEFT JOIN users u ON u.username = m.username WHERE m.app_id = ? ORDER BY m.role DESC, m.username`, app)
+	rows, err := s.DB.Query(`SELECT m.username, COALESCE(u.display, ''), m.role, COALESCE(u.disabled, 0) FROM app_members m LEFT JOIN users u ON u.username = m.username WHERE m.app_id = ? ORDER BY m.role DESC, m.username`, app)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := []Member{}
+	idx := map[string]int{}
 	for rows.Next() {
-		var m Member
-		if err := rows.Scan(&m.Username, &m.Display, &m.Role); err != nil {
+		m := Member{EnvRoles: map[string]string{}}
+		if err := rows.Scan(&m.Username, &m.Display, &m.Role, &m.Disabled); err != nil {
 			return nil, err
 		}
+		idx[m.Username] = len(out)
 		out = append(out, m)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	g, err := s.DB.Query(`SELECT username, env, role FROM app_env_members WHERE app_id = ?`, app)
+	if err != nil {
+		return nil, err
+	}
+	defer g.Close()
+	for g.Next() {
+		var u, env, role string
+		if err := g.Scan(&u, &env, &role); err != nil {
+			return nil, err
+		}
+		if i, ok := idx[u]; ok {
+			out[i].EnvRoles[env] = role
+		}
+	}
+	return out, g.Err()
+}
+
+// EnvRoles returns p's role on app in every environment.
+func (s *Service) EnvRoles(p *Principal, app string) (map[string]string, error) {
+	if err := s.need(p, app, RoleViewer); err != nil {
+		return nil, err
+	}
+	envs, err := s.Envs()
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]string{}
+	for _, e := range envs {
+		out[e.Name] = s.RoleIn(p, app, e.Name)
+	}
+	return out, nil
+}
+
+// SetEnvMember grants a member a role in one environment, replacing their
+// app role there (owners only). role "" removes the grant. Granting editor
+// on a protected environment is how a non-owner gets to change it.
+func (s *Service) SetEnvMember(p *Principal, app, env, username, role string) error {
+	if err := s.need(p, app, RoleOwner); err != nil {
+		return err
+	}
+	if p.TokenApp != "" {
+		return ErrForbidden
+	}
+	if !s.envExists(env) {
+		return bad("环境 %s 不存在", env)
+	}
+	var cur string
+	if err := s.DB.QueryRow(`SELECT role FROM app_members WHERE app_id = ? AND username = ?`, app, username).Scan(&cur); err == sql.ErrNoRows {
+		return bad("%s 还不是应用成员，请先添加为成员", username)
+	} else if err != nil {
+		return err
+	}
+	if role == "" {
+		if _, err := s.DB.Exec(`DELETE FROM app_env_members WHERE app_id = ? AND env = ? AND username = ?`, app, env, username); err != nil {
+			return err
+		}
+		s.audit(p, "member.env_remove", Scope{App: app, Env: env}, map[string]string{"username": username})
+		return nil
+	}
+	if role != RoleEditor && role != RoleViewer {
+		return bad("环境权限只能是 editor 或 viewer")
+	}
+	if cur == RoleOwner {
+		return bad("%s 是负责人，在所有环境都有完整权限，不需要单独授权", username)
+	}
+	if _, err := s.DB.Exec(`INSERT INTO app_env_members(app_id, env, username, role) VALUES(?,?,?,?) ON CONFLICT(app_id, env, username) DO UPDATE SET role = excluded.role`, app, env, username, role); err != nil {
+		return err
+	}
+	s.audit(p, "member.env_set", Scope{App: app, Env: env}, map[string]string{"username": username, "role": role})
+	return nil
 }
 
 // SetMember adds or changes a member; role "" removes them.
@@ -854,6 +933,9 @@ func (s *Service) SetMember(p *Principal, app, username, role string) error {
 		if owners == 0 {
 			return conflict("应用至少需要一位负责人")
 		}
+		if _, err := s.DB.Exec(`DELETE FROM app_env_members WHERE app_id = ? AND username = ?`, app, username); err != nil {
+			return err
+		}
 		_, err := s.DB.Exec(`DELETE FROM app_members WHERE app_id = ? AND username = ?`, app, username)
 		if err == nil {
 			s.audit(p, "member.remove", Scope{App: app}, map[string]string{"username": username})
@@ -864,7 +946,7 @@ func (s *Service) SetMember(p *Principal, app, username, role string) error {
 		return bad("角色只能是 owner、editor 或 viewer")
 	}
 	var n int
-	_ = s.DB.QueryRow(`SELECT COUNT(*) FROM users WHERE username = ?`, username).Scan(&n)
+	_ = s.DB.QueryRow(`SELECT COUNT(*) FROM users WHERE username = ? AND deleted_at = ''`, username).Scan(&n)
 	if n == 0 {
 		return bad("用户 %s 不存在", username)
 	}
@@ -887,6 +969,9 @@ func (s *Service) SetMember(p *Principal, app, username, role string) error {
 // Clusters lists clusters of an app in an env.
 func (s *Service) Clusters(p *Principal, app, env string) ([]string, error) {
 	if err := s.need(p, app, RoleViewer); err != nil {
+		return nil, err
+	}
+	if err := s.needEnv(p, env); err != nil {
 		return nil, err
 	}
 	rows, err := s.DB.Query(`SELECT name FROM clusters WHERE app_id = ? AND env = ? ORDER BY CASE WHEN name = 'default' THEN 0 ELSE 1 END, name`, app, env)

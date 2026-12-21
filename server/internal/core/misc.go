@@ -207,8 +207,10 @@ func (s *Service) Search(p *Principal, q string) ([]SearchHit, error) {
 	for _, id := range ids {
 		args = append(args, id)
 	}
+	f, fa := tokenEnvFilter(p, "env")
+	args = append(args, fa...)
 	rows, err := s.DB.Query(`SELECT app_id, env, cluster, ns, key, value, secret FROM items
-		WHERE (LOWER(key) LIKE ? ESCAPE '\' OR (secret = 0 AND LOWER(value) LIKE ? ESCAPE '\')) AND app_id IN (`+placeholders(len(ids))+`)
+		WHERE (LOWER(key) LIKE ? ESCAPE '\' OR (secret = 0 AND LOWER(value) LIKE ? ESCAPE '\')) AND app_id IN (`+placeholders(len(ids))+`)`+f+`
 		ORDER BY app_id, env, cluster, ns, key LIMIT 200`, args...)
 	if err != nil {
 		return nil, err

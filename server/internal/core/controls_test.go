@@ -234,6 +234,7 @@ func TestReleaseWindowsAndFreezes(t *testing.T) {
 	dev := addUser(t, s, admin, "dev")
 	must(t, s.SetMember(admin, "shop", "owner", RoleOwner))
 	must(t, s.SetMember(admin, "shop", "dev", RoleEditor))
+	must(t, s.SetEnvMember(admin, "shop", "PRO", "dev", RoleEditor)) // PRO is protected
 	loc, _ := time.LoadLocation("Asia/Shanghai")
 	clock := time.Date(2026, 12, 19, 21, 0, 0, 0, loc) // Saturday 21:00
 	s.now = func() time.Time { return clock }

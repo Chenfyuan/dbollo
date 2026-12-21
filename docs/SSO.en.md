@@ -373,6 +373,6 @@ Unit tests need no outside services: `server/internal/sso/ssotest` is a fake OID
 - No SAML 2.0;
 - no logout pushed by the identity system (back-channel logout, CAS single logout);
 - groups and roles are synced at sign-in only, never fetched on a schedule;
-- users deleted or disabled in the identity system are not removed: they can no longer sign in, but their Dbollo account and existing sessions (up to 12 hours) remain;
-- LDAP sign-in has no attempt limit and relies on the directory's own lockout policy;
+- users deleted or disabled in the identity system are not removed: they can no longer sign in, but their Dbollo account and existing sessions (up to 12 hours) remain. To cut them off at once, an admin disables or deletes the account under Users & environments: their sessions end right away, single sign-on refuses them from then on, and a deleted account is never recreated;
+- LDAP sign-in has no per-account attempt limit and relies on the directory's own lockout policy; each replica slows down an address that keeps failing;
 - changing `auth.yaml` needs a restart.

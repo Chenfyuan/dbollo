@@ -18,7 +18,7 @@ import Compare from './pages/Compare'
 import Search from './pages/Search'
 import Audit from './pages/Audit'
 import Users from './pages/Users'
-import Account from './pages/Account'
+import Account, { PasswordForm } from './pages/Account'
 import ReleaseControls from './pages/ReleaseControls'
 
 interface Session { me: Me; setMe: (m: Me | null) => void; openRequests: number; refreshCounts: () => void }
@@ -38,7 +38,7 @@ export default function App() {
     get<Me>('/api/me').then(setMe).catch(() => setMe(null))
   }, [])
   const refreshCounts = () => { get('/api/requests?status=open').then((r: any[]) => setOpen(r.filter(x => x.canReview).length)).catch(() => {}) }
-  useEffect(() => { if (me) refreshCounts() }, [me, loc.pathname])
+  useEffect(() => { if (me && !me.mustChangePassword) refreshCounts() }, [me, loc.pathname])
   useEffect(() => setMobileNav(false), [loc.pathname])
 
   if (me === undefined) return null
@@ -48,6 +48,13 @@ export default function App() {
         <Route path="/login" element={<Login onLogin={m => { setMe(m); nav(new URLSearchParams(loc.search).get('next') || '/') }} />} />
         <Route path="*" element={<Navigate to={'/login' + (loc.pathname !== '/' && loc.pathname !== '/login' ? '?next=' + encodeURIComponent(loc.pathname + loc.search) : '')} replace />} />
       </Routes>
+    )
+  }
+  if (me.mustChangePassword) {
+    return (
+      <SessionCtx.Provider value={{ me, setMe, openRequests, refreshCounts }}>
+        <ForcedPasswordChange me={me} onDone={() => setMe({ ...me, mustChangePassword: false })} onLogout={async () => { await post('/api/logout'); setMe(null) }} />
+      </SessionCtx.Provider>
     )
   }
   return (
@@ -81,6 +88,22 @@ export default function App() {
         </div>
       </MobileNavCtx.Provider>
     </SessionCtx.Provider>
+  )
+}
+
+function ForcedPasswordChange({ me, onDone, onLogout }: { me: Me; onDone: () => void; onLogout: () => void }) {
+  return (
+    <div className="flex min-h-screen items-center justify-center bg-muted/30 p-6">
+      <div className="w-full max-w-md rounded-xl border bg-background p-8 shadow-sm">
+        <div className="mb-6 flex items-center gap-2.5"><Logo size={30} /><span className="font-semibold">Dbollo</span><span className="text-sm text-muted-foreground">大菠萝配置中心</span></div>
+        <h1 className="text-xl font-semibold tracking-tight">请先设置自己的密码</h1>
+        <p className="mb-6 mt-1.5 text-sm leading-relaxed text-muted-foreground">
+          {me.display || me.user}，你现在用的是一次性密码或旧的默认密码。设置新密码后才能继续使用控制台。
+        </p>
+        <PasswordForm forced onDone={onDone} />
+        <button type="button" className="mt-6 text-sm text-muted-foreground underline-offset-4 hover:underline" onClick={onLogout}>退出登录</button>
+      </div>
+    </div>
   )
 }
 

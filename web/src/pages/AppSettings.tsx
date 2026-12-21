@@ -124,18 +124,30 @@ function General({ a, isOwner, onSaved }: { a: App; isOwner: boolean; onSaved: (
   )
 }
 
+/** The role a member ends up with in one environment (mirrors RoleIn on the server). */
+export function effectiveEnvRole(m: Pick<Member, 'role' | 'envRoles'>, env: Env): string {
+  if (m.role === 'owner') return 'owner'
+  const g = m.envRoles?.[env.name]
+  if (g) return g
+  return m.role === 'editor' && env.protected ? 'viewer' : m.role
+}
+
 function Members({ app, isOwner }: { app: string; isOwner: boolean }) {
   const list = useLoad(() => get<Member[]>(`/api/apps/${enc(app)}/members`), [app])
   const users = useLoad(() => (isOwner ? get<User[]>('/api/users').catch(() => []) : Promise.resolve([] as User[])), [isOwner])
+  const envs = useLoad(() => get<Env[]>('/api/envs'), [])
   const [user, setUser] = useState('')
   const [role, setRole] = useState('editor')
+  const [grants, setGrants] = useState<Member | null>(null)
   const { busy, run } = useAction()
   const { me } = useSession()
   const set = (u: string, r: string) => run(() => (r ? put(`/api/apps/${enc(app)}/members/${enc(u)}`, { role: r }) : del(`/api/apps/${enc(app)}/members/${enc(u)}`)), r ? '权限已更新' : '已移除').then(list.reload)
   const candidates = (users.data || []).filter(u => !list.data?.some(m => m.username === u.username))
+  const protectedEnvs = (envs.data || []).filter(e => e.protected).map(e => e.name)
   return (
     <Card className="overflow-hidden">
-      <SectionHead title="成员与权限" description="负责人：管理成员、命名空间、令牌，审批发布 · 编辑者：修改和发布配置 · 只读：查看配置和历史（看不到敏感值）" />
+      <SectionHead title="成员与权限" description={<>负责人：管理成员、命名空间、令牌，审批发布 · 编辑者：修改和发布配置 · 只读：查看配置和历史（看不到敏感值）。
+        {protectedEnvs.length > 0 && <>受保护环境（{protectedEnvs.join('、')}）里编辑者默认只读，需要负责人单独授权才能修改和发布。</>}紫色标签是单独授权。</>} />
       {isOwner && <div className="flex flex-wrap items-center gap-2 border-t bg-muted/30 px-6 py-4">
         <NativeSelect wrapperClassName="w-full max-w-[240px]" value={user} onChange={e => setUser(e.target.value)}><option value="">选择用户…</option>{candidates.map(u => <option key={u.username} value={u.username}>{u.display || u.username} ({u.username})</option>)}</NativeSelect>
         <NativeSelect wrapperClassName="w-[140px]" value={role} onChange={e => setRole(e.target.value)}>{['owner', 'editor', 'viewer'].map(r => <option key={r} value={r}>{roleName[r]}</option>)}</NativeSelect>
@@ -143,26 +155,66 @@ function Members({ app, isOwner }: { app: string; isOwner: boolean }) {
       </div>}
       <div className="border-t">
         <Table>
-          <TableHeader><TableRow className="hover:bg-transparent"><TableHead className="pl-6">成员</TableHead><TableHead className={isOwner ? '' : 'pr-6'}>角色</TableHead>{isOwner && <TableHead className="w-px pr-6" />}</TableRow></TableHeader>
+          <TableHeader><TableRow className="hover:bg-transparent"><TableHead className="pl-6">成员</TableHead><TableHead>应用角色</TableHead><TableHead className={isOwner ? '' : 'pr-6'}>各环境权限</TableHead>{isOwner && <TableHead className="w-px pr-6" />}</TableRow></TableHeader>
           <TableBody>{list.data?.map(m => (
             <TableRow key={m.username}>
               <TableCell className="pl-6 align-middle">
                 <div className="flex items-center gap-3">
-                  <Avatar name={m.display || m.username} />
+                  <Avatar name={m.display || m.username} className={m.disabled ? 'opacity-50' : ''} />
                   <div className="min-w-0">
-                    <div className="font-medium">{m.display || m.username}{m.username === me.user && <span className="ml-1 font-normal text-muted-foreground">（你）</span>}</div>
+                    <div className="font-medium">{m.display || m.username}{m.username === me.user && <span className="ml-1 font-normal text-muted-foreground">（你）</span>}{m.disabled && <Tag tone="red" className="ml-2">已停用</Tag>}</div>
                     <div className="font-mono text-xs text-muted-foreground">{m.username}</div>
                   </div>
                 </div>
               </TableCell>
-              <TableCell className={isOwner ? 'align-middle' : 'pr-6 align-middle'}>{isOwner
+              <TableCell className="align-middle">{isOwner
                 ? <NativeSelect wrapperClassName="w-[130px]" className="h-8" value={m.role} onChange={e => set(m.username, e.target.value)}>{['owner', 'editor', 'viewer'].map(r => <option key={r} value={r}>{roleName[r]}</option>)}</NativeSelect>
                 : <Tag>{roleName[m.role]}</Tag>}</TableCell>
+              <TableCell className={isOwner ? 'align-middle' : 'pr-6 align-middle'}>
+                {m.role === 'owner' ? <span className="text-sm text-muted-foreground">所有环境完整权限</span> : (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {envs.data?.map(e => {
+                      const r = effectiveEnvRole(m, e)
+                      const granted = !!m.envRoles?.[e.name]
+                      return <Tag key={e.name} tone={r === 'editor' ? (granted ? 'indigo' : 'green') : ''} title={granted ? '单独授权' : e.protected && m.role === 'editor' ? '受保护环境，编辑者默认只读' : '跟随应用角色'}>
+                        <span className="font-mono">{e.name}</span>{r === 'editor' ? '可编辑' : '只读'}
+                      </Tag>
+                    })}
+                    {isOwner && <Button variant="ghost" size="sm" className="h-7 px-2 text-muted-foreground" onClick={() => setGrants(m)}><Icon name="edit" size={13} />调整</Button>}
+                  </div>)}
+              </TableCell>
               {isOwner && <TableCell className="w-px whitespace-nowrap pr-6 text-right align-middle"><Button variant="ghost-destructive" size="sm" onClick={() => set(m.username, '')}>移除</Button></TableCell>}
             </TableRow>))}</TableBody>
         </Table>
       </div>
+      {grants && envs.data && <EnvGrants app={app} member={list.data?.find(m => m.username === grants.username) || grants} envs={envs.data} onChanged={list.reload} onClose={() => setGrants(null)} />}
     </Card>
+  )
+}
+
+function EnvGrants({ app, member: m, envs, onChanged, onClose }: { app: string; member: Member; envs: Env[]; onChanged: () => void; onClose: () => void }) {
+  const { busy, run } = useAction()
+  const set = (env: string, role: string) => run(() => role
+    ? put(`/api/apps/${enc(app)}/members/${enc(m.username)}/envs/${enc(env)}`, { role })
+    : del(`/api/apps/${enc(app)}/members/${enc(m.username)}/envs/${enc(env)}`), '环境权限已更新').then(onChanged).catch(() => {})
+  return (
+    <Modal title={`${m.display || m.username} 的环境权限`} description={`应用角色是「${roleName[m.role]}」。单独授权会在这个环境里替代应用角色。`} onClose={onClose} footer={<Button onClick={onClose}>完成</Button>}>
+      <div className="divide-y rounded-lg border">
+        {envs.map(e => {
+          const base = m.role === 'editor' && e.protected ? 'viewer' : m.role
+          return (
+            <div key={e.name} className="flex items-center gap-3 px-4 py-2.5">
+              <span className="w-14 font-mono text-sm font-semibold">{e.name}</span>
+              {e.protected ? <Tag tone="amber"><Icon name="lock" />受保护</Tag> : <span className="text-xs text-muted-foreground">{e.description}</span>}
+              <NativeSelect wrapperClassName="ml-auto w-[200px]" className="h-8" disabled={busy} value={m.envRoles?.[e.name] || ''} onChange={ev => set(e.name, ev.target.value)}>
+                <option value="">跟随应用角色（{base === 'editor' ? '可编辑' : '只读'}）</option>
+                <option value="editor">可编辑</option>
+                <option value="viewer">只读</option>
+              </NativeSelect>
+            </div>)
+        })}
+      </div>
+    </Modal>
   )
 }
 

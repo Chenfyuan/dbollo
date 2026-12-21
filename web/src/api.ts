@@ -1,13 +1,13 @@
 // Thin typed client for the Dbollo management API.
 
-export interface Me { user: string; display: string; admin: boolean; source?: string }
+export interface Me { user: string; display: string; admin: boolean; source?: string; mustChangePassword?: boolean }
 /** Sign-in methods for the login page. source on a user is the single sign-on provider id. */
 export interface AuthProvider { id: string; type: 'oidc' | 'oauth2' | 'cas' | 'ldap'; name: string; redirect: boolean }
 export interface AuthMethods { passwordLogin: 'all' | 'admins' | 'off'; providers: AuthProvider[] }
 export interface Env { name: string; description: string; protected: boolean }
 export type ClientAuthMode = 'off' | 'warn' | 'enforce'
 /** clientAuth is true when clientAuthEffective is enforce; clientAuthEffective is clientAuthMode raised to the server-wide minimum. */
-export interface App { id: string; name: string; description: string; owner: string; clientAuth: boolean; clientAuthMode: ClientAuthMode; clientAuthEffective: ClientAuthMode; anonymousClients: number; createdAt: string; role?: string; namespaces: number }
+export interface App { id: string; name: string; description: string; owner: string; clientAuth: boolean; clientAuthMode: ClientAuthMode; clientAuthEffective: ClientAuthMode; anonymousClients: number; createdAt: string; role?: string; namespaces: number; envRoles?: Record<string, string> }
 export interface ClientAuthPolicy { default: ClientAuthMode; min: ClientAuthMode }
 export interface Namespace { app: string; name: string; format: Format; description: string; schema: string; requireApproval: boolean; createdAt: string; public?: boolean; linkApp?: string }
 export type Format = 'properties' | 'json' | 'yaml' | 'text'
@@ -21,8 +21,8 @@ export interface Gray { id: number; status: string; rules: GrayRules; releaseId:
 export interface ChangeRequest { id: number; scope: Scope; title: string; description: string; status: 'open' | 'approved' | 'rejected' | 'closed' | 'stale'; author: string; reviewer: string; reviewComment: string; baseReleaseId?: number; releaseId?: number; gray?: GrayRules; createdAt: string; updatedAt: string; changes?: Change[]; canReview: boolean; scheduledAt?: string; grayStrategy?: string; scheduleId?: number }
 export interface State { namespace: Namespace; scope: Scope; role: string; items: Item[]; head: Release | null; changes: Change[]; issues: Issue[]; gray: Gray | null; pendingRequest: ChangeRequest | null; instances: number; fallback: boolean; releases: number; envProtected: boolean; link?: LinkLayer; consumers?: string[]; schedule?: Schedule; gate?: Gate }
 export interface Instance { id: string; ip: string; labels: string[]; releaseId: number; version: number; gray: boolean; watching: boolean; anonymous: boolean; lastSeen: string }
-export interface Member { username: string; display: string; role: string }
-export interface User { username: string; display: string; admin: boolean; source?: string; createdAt: string }
+export interface Member { username: string; display: string; role: string; envRoles: Record<string, string>; disabled?: boolean }
+export interface User { username: string; display: string; admin: boolean; source?: string; createdAt: string; disabled?: boolean; locked?: boolean; lockedUntil?: string; mustChangePassword?: boolean; lastLoginAt?: string }
 export interface Token { id: number; app: string; name: string; prefix: string; scope: string; env: string; createdBy: string; createdAt: string; lastUsedAt: string; token?: string }
 export interface Webhook { id: number; app: string; url: string; secret?: string; enabled: boolean; createdAt: string; lastStatus: string }
 export type DeliveryStatus = 'pending' | 'sent' | 'failed' | 'cancelled'

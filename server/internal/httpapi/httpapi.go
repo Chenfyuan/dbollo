@@ -39,6 +39,8 @@ type Server struct {
 	draining     atomic.Bool
 	streamsDone  chan struct{}
 	closeStreams sync.Once
+
+	logins loginLimiter
 }
 
 // Drain starts a graceful shutdown: /healthz answers 503 so load balancers
@@ -106,6 +108,10 @@ func (h *Server) auth(next func(http.ResponseWriter, *http.Request)) http.Handle
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "请先登录"})
 			return
 		}
+		if p.MustChangePassword && !allowedBeforePasswordChange(r) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "请先修改密码", "code": "password_change_required"})
+			return
+		}
 		next(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, p)))
 	}
 }
@@ -169,18 +175,36 @@ func (h *Server) routes() {
 
 	// users & envs
 	m.HandleFunc("GET /api/users", a(func(w http.ResponseWriter, r *http.Request) {
-		u, err := h.S.Users()
+		u, err := h.S.Users(principal(r))
 		respond(w, u, err)
 	}))
 	m.HandleFunc("POST /api/users", a(func(w http.ResponseWriter, r *http.Request) {
-		var in struct {
-			Username, Display, Password string
-			Admin                       bool
-		}
+		var in core.NewUserInput
 		if !decode(w, r, &in) {
 			return
 		}
-		respond(w, map[string]bool{"ok": true}, h.S.CreateUser(principal(r), in.Username, in.Display, in.Password, in.Admin))
+		pw, err := h.S.CreateUserWith(principal(r), in)
+		respond(w, passwordResult(pw), err)
+	}))
+	m.HandleFunc("POST /api/users/{user}/disable", a(func(w http.ResponseWriter, r *http.Request) {
+		respond(w, map[string]bool{"ok": true}, h.S.SetUserDisabled(principal(r), r.PathValue("user"), true))
+	}))
+	m.HandleFunc("POST /api/users/{user}/enable", a(func(w http.ResponseWriter, r *http.Request) {
+		respond(w, map[string]bool{"ok": true}, h.S.SetUserDisabled(principal(r), r.PathValue("user"), false))
+	}))
+	m.HandleFunc("POST /api/users/{user}/unlock", a(func(w http.ResponseWriter, r *http.Request) {
+		respond(w, map[string]bool{"ok": true}, h.S.UnlockUser(principal(r), r.PathValue("user")))
+	}))
+	m.HandleFunc("POST /api/users/{user}/reset-password", a(func(w http.ResponseWriter, r *http.Request) {
+		var in core.ResetPasswordInput
+		if !decode(w, r, &in) {
+			return
+		}
+		pw, err := h.S.ResetPassword(principal(r), r.PathValue("user"), in)
+		respond(w, passwordResult(pw), err)
+	}))
+	m.HandleFunc("DELETE /api/users/{user}", a(func(w http.ResponseWriter, r *http.Request) {
+		respond(w, map[string]bool{"ok": true}, h.S.DeleteUser(principal(r), r.PathValue("user")))
 	}))
 	m.HandleFunc("GET /api/envs", a(func(w http.ResponseWriter, r *http.Request) {
 		e, err := h.S.Envs()
@@ -192,6 +216,14 @@ func (h *Server) routes() {
 			return
 		}
 		respond(w, map[string]bool{"ok": true}, h.S.CreateEnv(principal(r), in))
+	}))
+	m.HandleFunc("PUT /api/envs/{env}", a(func(w http.ResponseWriter, r *http.Request) {
+		var in core.Env
+		if !decode(w, r, &in) {
+			return
+		}
+		in.Name = r.PathValue("env")
+		respond(w, map[string]bool{"ok": true}, h.S.UpdateEnv(principal(r), in))
 	}))
 
 	// apps
@@ -235,6 +267,16 @@ func (h *Server) routes() {
 	}))
 	m.HandleFunc("DELETE /api/apps/{app}/members/{user}", a(func(w http.ResponseWriter, r *http.Request) {
 		respond(w, map[string]bool{"ok": true}, h.S.SetMember(principal(r), r.PathValue("app"), r.PathValue("user"), ""))
+	}))
+	m.HandleFunc("PUT /api/apps/{app}/members/{user}/envs/{env}", a(func(w http.ResponseWriter, r *http.Request) {
+		var in struct{ Role string }
+		if !decode(w, r, &in) {
+			return
+		}
+		respond(w, map[string]bool{"ok": true}, h.S.SetEnvMember(principal(r), r.PathValue("app"), r.PathValue("env"), r.PathValue("user"), in.Role))
+	}))
+	m.HandleFunc("DELETE /api/apps/{app}/members/{user}/envs/{env}", a(func(w http.ResponseWriter, r *http.Request) {
+		respond(w, map[string]bool{"ok": true}, h.S.SetEnvMember(principal(r), r.PathValue("app"), r.PathValue("env"), r.PathValue("user"), ""))
 	}))
 	m.HandleFunc("GET /api/apps/{app}/envs/{env}/clusters", a(func(w http.ResponseWriter, r *http.Request) {
 		x, err := h.S.Clusters(principal(r), r.PathValue("app"), r.PathValue("env"))
@@ -604,9 +646,26 @@ func (h *Server) login(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 403, map[string]string{"error": "已关闭密码登录，请使用单点登录"})
 		return
 	}
+	ip := loginIP(r)
+	if wait := h.logins.blocked(ip, time.Now()); wait > 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(int(wait/time.Second)+1))
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "登录失败次数过多，请稍后再试"})
+		return
+	}
 	p, err := h.S.Login(in.Username, in.Password)
 	if err != nil {
-		writeJSON(w, 401, map[string]string{"error": "用户名或密码不正确"})
+		var le *core.LoginError
+		if !errors.As(err, &le) {
+			writeErr(w, err)
+			return
+		}
+		h.logins.failed(ip, time.Now())
+		if le.RetryAfter > 0 {
+			w.Header().Set("Retry-After", strconv.Itoa(int(le.RetryAfter/time.Second)+1))
+			writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": le.Msg, "code": "locked"})
+			return
+		}
+		writeJSON(w, 401, map[string]string{"error": le.Msg})
 		return
 	}
 	if mode == sso.PasswordAdmins && !p.Admin {
@@ -616,6 +675,21 @@ func (h *Server) login(w http.ResponseWriter, r *http.Request) {
 	if h.setSession(w, r, p.User) {
 		writeJSON(w, 200, p)
 	}
+}
+
+// allowedBeforePasswordChange lists what a user who must change their
+// password may still do: see who they are and change it.
+func allowedBeforePasswordChange(r *http.Request) bool {
+	return (r.Method == http.MethodGet && r.URL.Path == "/api/me") ||
+		(r.Method == http.MethodPost && r.URL.Path == "/api/me/password")
+}
+
+func passwordResult(generated string) map[string]any {
+	out := map[string]any{"ok": true}
+	if generated != "" {
+		out["password"] = generated
+	}
+	return out
 }
 
 const sessionTTL = 12 * time.Hour
