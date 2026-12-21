@@ -41,11 +41,13 @@ class StarterIT {
     static Path tmp;
 
     static DbolloTestServer server;
+    static String token;
 
     @BeforeAll
     static void startServer() throws Exception {
         server = DbolloTestServer.start(tmp.resolve("server"));
-        server.createApp("orders");
+        server.createApp("orders"); // the server's default: clients need a token
+        token = server.createClientToken("orders");
         server.setItem("orders", "DEV", "application", "greeting", "hello from dbollo");
         server.setItem("orders", "DEV", "application", "pool.size", "8");
         server.setItem("orders", "DEV", "application", "orders.timeout", "5s");
@@ -71,6 +73,7 @@ class StarterIT {
                 "spring.application.name=orders",
                 "dbollo.server=" + server.url(),
                 "dbollo.env=DEV",
+                "dbollo.token=" + token,
                 "dbollo.namespaces=application,rules,flags",
                 "dbollo.cache-dir=" + cache,
                 "dbollo.max-backoff=500ms"));

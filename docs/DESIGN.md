@@ -357,6 +357,7 @@ order-service / PRO / default / common.redis  ← 关联层（只存 order-servi
 | 主题 | 做法 |
 | --- | --- |
 | 敏感配置 | AES-256-GCM 加密后入库，前缀 `enc:v1:`；界面显示为 `••••••`；“查看”需要编辑权限且写入审计 |
+| 客户端鉴权 | 每个应用一个模式：`enforce`（无有效 `client` 令牌返回 401）、`warn`（照常返回非敏感配置，响应带 `X-Dbollo-Auth-Warning`，实例标为匿名）、`off`。新应用默认 `enforce`（`-client-auth-default`），`-client-auth-min` 给所有应用设下限。模式存在 `apps.client_auth`（0 关闭、1 强制、2 观察，0 / 1 与旧版本的布尔值含义相同，升级不用迁移数据）；鉴权结果和令牌缓存 10 秒，修改时随 `app` 事件在所有副本上立即失效。详见 [CLIENT-AUTH.md](CLIENT-AUTH.md) |
 | 客户端读取敏感值 | 只有持有 `client` 令牌的客户端才拿到明文，匿名客户端拿不到 |
 | 主密钥 | 优先读环境变量 `DBOLLO_MASTER_KEY`（64 位十六进制），否则在数据目录生成 `master.key`（权限 0600） |
 | 登录会话 | HMAC 签名 Cookie `dbollo_session`，`HttpOnly`、`SameSite=Strict`，有效期 12 小时；Cookie 里带有由当前密码哈希派生的印记（HMAC，不可反推），每次请求比对，所以改密码后该用户在所有副本上的旧会话立即失效，不需要会话表 |
@@ -370,7 +371,7 @@ order-service / PRO / default / common.redis  ← 关联层（只存 order-servi
 
 ## 9. 接口一览
 
-### 9.1 客户端 API（无需登录）
+### 9.1 客户端 API（不需要控制台登录，按应用的客户端鉴权模式校验 `client` 令牌）
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
@@ -379,7 +380,7 @@ order-service / PRO / default / common.redis  ← 关联层（只存 order-servi
 | GET | `/v1/watch?app=&env=&cluster=&ns=名称:已知releaseId` | SSE 订阅，可同时订阅多个命名空间 |
 | GET | `/v1/notifications?app=&env=&ns=名称:已知releaseId&timeout=60` | 长轮询 |
 
-客户端可通过 `instance`（实例 ID）、`ip`、`labels`（逗号分隔）参数参与灰度；令牌放在 `Authorization: Bearer dbk_...` 或 `?token=`。
+客户端可通过 `instance`（实例 ID）、`ip`、`labels`（逗号分隔）参数参与灰度；令牌放在 `Authorization: Bearer dbk_...` 或 `?token=`。应用为 `enforce` 且没有本应用（对应环境）的有效令牌时返回 401；为 `warn` 时照常返回并带 `X-Dbollo-Auth-Warning`。
 
 ### 9.2 管理 / Open API
 

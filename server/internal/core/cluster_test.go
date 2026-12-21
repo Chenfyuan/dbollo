@@ -144,7 +144,8 @@ func TestClusterSharedInstances(t *testing.T) {
 	_, err = a.Publish(admin, sc, PublishInput{})
 	must(t, err)
 	// pod-on-b streams from b (a long poll or SSE watch marks it watching)
-	_, err = b.Changed("shop", "DEV", "default", ClientInfo{ID: "pod-on-b", IP: "10.0.0.2"}, map[string]int64{"application": 0})
+	// and has no client token
+	_, err = b.Changed("shop", "DEV", "default", ClientInfo{ID: "pod-on-b", IP: "10.0.0.2", Anonymous: true}, map[string]int64{"application": 0})
 	must(t, err)
 	_, err = a.FetchConfig(sc, ClientInfo{ID: "pod-on-a", IP: "10.0.0.1"}, false)
 	must(t, err)
@@ -154,14 +155,20 @@ func TestClusterSharedInstances(t *testing.T) {
 	})
 	in, _ := a.Instances(admin, sc)
 	for _, x := range in {
-		if x.ID == "pod-on-b" && !x.Watching {
-			t.Fatalf("streaming client on b not shown as watching: %+v", x)
+		if x.ID == "pod-on-b" && (!x.Watching || !x.Anonymous) {
+			t.Fatalf("streaming tokenless client on b not shown as watching and anonymous: %+v", x)
+		}
+		if x.ID == "pod-on-a" && x.Anonymous {
+			t.Fatalf("pod-on-a has a token: %+v", x)
 		}
 	}
 	o, err := a.Overview(admin)
 	must(t, err)
-	if o.OnlineInstances != 2 {
-		t.Fatalf("overview counts %d online, want 2", o.OnlineInstances)
+	if o.OnlineInstances != 2 || o.AnonymousInstances != 1 {
+		t.Fatalf("overview counts %d online, %d anonymous; want 2 and 1", o.OnlineInstances, o.AnonymousInstances)
+	}
+	if app, _ := a.GetApp(admin, "shop"); app.AnonymousClients != 1 {
+		t.Fatalf("app on a counts %d anonymous clients, want 1", app.AnonymousClients)
 	}
 	// b goes away: its streaming client is no longer shown as watching,
 	// but stays listed as recently seen

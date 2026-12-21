@@ -21,7 +21,9 @@ WAIT = 10.0
 @pytest.fixture(scope="module")
 def server(tmp_path_factory):
     s = DbolloTestServer(tmp_path_factory.mktemp("dbollo") / "server")
-    s.create_app("shop")
+    # "shop" lets tokenless clients in (they get everything but secrets);
+    # new apps enforce client auth by default, see the client auth tests
+    s.create_app("shop", client_auth="off")
     s.set_item("shop", "DEV", "application", "greeting", "hello")
     s.set_item("shop", "DEV", "application", "pool.size", "8")
     s.set_item("shop", "DEV", "application", "db.password", "s3cret", secret=True)
@@ -147,17 +149,43 @@ def test_async_client_against_the_real_server(server):
     asyncio.run(main())
 
 
-def test_app_requiring_client_auth_rejects_missing_token(server):
-    server.create_app("locked")
+def test_new_apps_require_a_client_token_by_default(server, tmp_path):
+    server.create_app("locked")  # the server's default: enforce
     server.set_item("locked", "DEV", "application", "k", "v")
+    server.set_item("locked", "DEV", "application", "pw", "s3cret", secret=True)
     server.publish("locked", "DEV", "application")
-    server.require_client_auth("locked")
     with pytest.raises(DbolloError) as e:
         DbolloClient.start(server=server.url, app="locked", env="DEV")
-    assert "HTTP 401" in str(e.value)
+    assert "HTTP 401" in str(e.value) and "访问令牌" in str(e.value)
     token = server.create_client_token("locked")
-    with DbolloClient.start(server=server.url, app="locked", env="DEV", token=token) as c:
+    with DbolloClient.start(server=server.url, app="locked", env="DEV", token=token, cache_dir=str(tmp_path)) as c:
         assert c.get("application", "k") == "v"
+        assert c.get("application", "pw") == "s3cret"
+        until(lambda: c.connected, "connected with a token", WAIT)
+    for transport in (Transport.SSE, Transport.LONG_POLLING):
+        with DbolloClient.start(server=server.url, app="locked", env="DEV", token=token, transport=transport, long_poll_timeout=1) as c:
+            until(lambda: c.connected, f"{transport.value} connected with a token", WAIT)
+            server.set_item("locked", "DEV", "application", "k", "v-" + transport.value)
+            server.publish("locked", "DEV", "application")
+            until(lambda: c.get("application", "k") == "v-" + transport.value, f"{transport.value} push", WAIT)
+
+
+def test_warn_mode_serves_tokenless_clients_and_logs_once(server, caplog):
+    server.create_app("watched", client_auth="warn")
+    server.set_item("watched", "DEV", "application", "k", "v")
+    server.publish("watched", "DEV", "application")
+    with caplog.at_level("WARNING", logger="dbollo"):
+        with DbolloClient.start(server=server.url, app="watched", env="DEV") as c:
+            assert c.get("application", "k") == "v"
+            until(lambda: c.connected, "connected", WAIT)
+            c.refresh()
+    warnings = [r for r in caplog.records if "without a valid token" in r.getMessage()]
+    assert len(warnings) == 1, [r.getMessage() for r in caplog.records]
+    # switching the app to enforce shuts tokenless clients out
+    server.set_client_auth("watched", "enforce")
+    with pytest.raises(DbolloError) as e:
+        DbolloClient.start(server=server.url, app="watched", env="DEV")
+    assert "HTTP 401" in str(e.value)
 
 
 def test_survives_server_outage_starts_from_cache_and_resyncs(server, tmp_path):

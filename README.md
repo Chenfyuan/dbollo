@@ -121,6 +121,7 @@ Apollo is one of the most widely used configuration centers in China and its mod
 - **Encrypted secrets** with AES-256-GCM, masked in the console, with every view audited.
 - **Roles and tokens.** Admins plus owner / editor / viewer per app. Access tokens come in three scopes (client, Open API read-only, Open API read-write) and can be limited to environments.
 - **Single sign-on.** OIDC / OAuth 2.0, CAS and LDAP / Active Directory: accounts are created on first sign-in, groups map to admin and app roles, and password login can be kept for admins only as the emergency way in ([guide](docs/SSO.en.md)).
+- **Client auth.** New apps require clients to send a token by default. Existing apps can go through warn mode first, where the console flags the instances that still have no token, and then switch to enforce ([client auth guide](docs/CLIENT-AUTH.en.md)).
 - **Audit log** for every write.
 - **Reliable webhooks.** HMAC-SHA256 signatures, written in the same transaction as the change, retried 7 times on failure, with a delivery log and manual retry in the console.
 
@@ -195,6 +196,8 @@ Subscribe from another terminal, then change a value in the console and publish 
 curl -N "http://localhost:8080/v1/watch?app=order-service&env=PRO&ns=application:0"
 ```
 
+The demo's order service runs client auth in **warn mode**, which is why this works without a token (the response carries an `X-Dbollo-Auth-Warning` header). Apps you create require a token by default; see the [client auth guide](docs/CLIENT-AUTH.en.md).
+
 ## Installation
 
 ### Release archives
@@ -264,6 +267,7 @@ Admins can check replica health and the current leader at `GET /api/cluster`.
 - [ ] Back up the master key (the `master.key` file or `DBOLLO_MASTER_KEY`); without it, encrypted secrets cannot be decrypted
 - [ ] Turn off proxy buffering for `/v1/watch` (Nginx: `proxy_buffering off;`) and set a read timeout longer than the server's 20-second heartbeat
 - [ ] Require approval on protected environments such as PRO, and set release windows where needed
+- [ ] Switch every app to enforce client auth (the console home page lists the ones left), then set `DBOLLO_CLIENT_AUTH_MIN=enforce`; see the [client auth guide](docs/CLIENT-AUTH.en.md)
 - [ ] Scrape `/metrics` with Prometheus and point load balancer health checks at `/healthz`
 - [ ] For high availability, use MySQL / PostgreSQL and make the database itself highly available (replication or a managed service)
 
@@ -343,6 +347,8 @@ The console's Release controls page lists all freezes and scheduled releases; re
 | Node.js | Node.js 20+ | `npm install dbollo` | TypeScript, ESM + CommonJS, `for await` | [sdk/node](sdk/node/README.md) |
 
 Every SDK supports SSE push, change callbacks, gray labels, access tokens and the local cache fallback. The Java, Python and Node.js SDKs are released together with the server and share its version number (from 1.2.0). The SDK READMEs are in Chinese.
+
+**New apps require clients to send a token by default.** Create a token with the client scope under App settings → Access tokens and hand it to the SDK through the `DBOLLO_TOKEN` environment variable, as all the examples below do. Requests without one get 401; existing apps keep their setting when you upgrade. The [client auth guide](docs/CLIENT-AUTH.en.md) covers the three modes, every SDK's options and how to switch existing apps over.
 
 ### Go
 
@@ -465,20 +471,22 @@ for await (const e of client.changes('risk-rules')) reloadRules(client.getDocume
 ### HTTP (any language)
 
 ```bash
+AUTH="Authorization: Bearer $DBOLLO_TOKEN"   # the app's client token
+
 # Fetch config as JSON; If-None-Match is supported
-curl -s http://localhost:8080/v1/configs/order-service/PRO/default/application
+curl -s -H "$AUTH" http://localhost:8080/v1/configs/order-service/PRO/default/application
 
 # Fetch the raw document: properties / json / yaml / text
-curl -s http://localhost:8080/v1/configs/order-service/PRO/default/application/raw
+curl -s -H "$AUTH" http://localhost:8080/v1/configs/order-service/PRO/default/application/raw
 
 # Subscribe over SSE (recommended). ns is name:knownReleaseId, comma-separated
-curl -N "http://localhost:8080/v1/watch?app=order-service&env=PRO&ns=application:0"
+curl -N -H "$AUTH" "http://localhost:8080/v1/watch?app=order-service&env=PRO&ns=application:0"
 
 # Subscribe with long polling
-curl -s "http://localhost:8080/v1/notifications?app=order-service&env=PRO&ns=application:0&timeout=60"
+curl -s -H "$AUTH" "http://localhost:8080/v1/notifications?app=order-service&env=PRO&ns=application:0&timeout=60"
 ```
 
-Clients join gray releases with the query parameters `instance` (instance ID), `ip` and `labels`. Pass tokens as `Authorization: Bearer dbk_...` or `?token=`.
+Clients join gray releases with the query parameters `instance` (instance ID), `ip` and `labels`. Pass tokens as `Authorization: Bearer dbk_...` or `?token=`. When the app requires a token and the request has none (or a wrong one) the answer is 401; in warn mode the request is served with an `X-Dbollo-Auth-Warning` header.
 
 For a linked public namespace, `configurations` is already merged, `releaseId` is a combined ID that changes when either side publishes, and an extra `layers` field lists the version of each layer. Clients that only compare `releaseId` need no changes.
 
@@ -530,6 +538,8 @@ Client setup for Claude Desktop, Cursor and VS Code, the tool list and the maski
 | `-master-key-file` | `DBOLLO_MASTER_KEY_FILE` | | Read the master key (64 hex characters) from a file, e.g. a mounted Kubernetes Secret |
 | `-node-id` | `DBOLLO_NODE_ID` | hostname + random suffix | Replica name shown in `/api/cluster` and `/healthz` |
 | `-advertise` | `DBOLLO_ADVERTISE` | | This replica's external address, for display only |
+| `-client-auth-default` | `DBOLLO_CLIENT_AUTH_DEFAULT` | `enforce` | Client auth mode of new apps that do not choose one: `enforce` (clients need a token), `warn` (tokenless clients are served but flagged) or `off`; see the [client auth guide](docs/CLIENT-AUTH.en.md) |
+| `-client-auth-min` | `DBOLLO_CLIENT_AUTH_MIN` | `off` | Every app runs at least in this mode. `warn` finds the tokenless clients of all apps at once; `enforce` requires tokens everywhere |
 | `-shutdown-delay` | `DBOLLO_SHUTDOWN_DELAY` | `0` | On SIGTERM, fail `/healthz` and refuse new streams but keep serving this long before closing streams and exiting, so the load balancer drops this replica first; `5s` in the Kubernetes manifest |
 | `-auth-config` | `DBOLLO_AUTH_CONFIG` | | YAML file with single sign-on providers (OIDC / OAuth2, CAS, LDAP); values may use `${VAR}` for secrets. See [docs/SSO.en.md](docs/SSO.en.md) |
 | `-demo` | | `false` | Load demo data into an empty database |
@@ -630,7 +640,7 @@ How things map:
 | Latest active release | Written as the draft and published as a new release whose comment records Apollo's release name and time |
 | Item comments | Item comments |
 
-Useful flags: `--apps` and `--envs` import a subset; `--no-publish` only writes drafts; `--secret-keys default` marks password- and token-like keys as secrets. Secrets can only be read by clients with a token, so set up the app's tokens first. See `dbollo import-apollo -h` for every flag.
+Useful flags: `--apps` and `--envs` import a subset; `--no-publish` only writes drafts; `--secret-keys default` marks password- and token-like keys as secrets. Secrets can only be read by clients with a token, so set up the app's tokens first. New apps get the server's default client auth mode (enforce out of the box), so their clients need a token; pass `--client-auth warn` or `off` to start them in another mode. Existing apps are not touched. See `dbollo import-apollo -h` for every flag.
 
 What keeps an import safe:
 
@@ -692,7 +702,7 @@ Every push to `main` runs 10 GitHub Actions jobs: server and console; all Go tes
 | cluster | Cross-replica push, shared instance list, single leader and takeover, scheduled release runs once, concurrent startup and publishes, refusing a mismatched master key, 3-process failover |
 | sso | Config parsing and `${VAR}`, group to role mapping, claims, CAS responses; full OIDC / OAuth2 / CAS flows against a fake identity system (forged callback, state reuse, wrong nonce, off-site redirect); LDAP against OpenLDAP; real Keycloak, CAS and OpenLDAP in `deploy/sso-dev` |
 | formats | properties round trips, validation of each format, diffs, JSON / YAML / text merge |
-| SDKs | Go, Java (26 tests), Python (27), Node.js (29): gray push, secrets and tokens, long polling, auth, starting from cache while the server is down and reconnecting, push latency |
+| SDKs | Go, Java (27 tests), Python (28), Node.js (30): gray push, secrets and tokens, long polling, auth, starting from cache while the server is down and reconnecting, push latency |
 | web | Path escaping, gray rule and release window descriptions, time formatting, error objects |
 
 ## Project layout

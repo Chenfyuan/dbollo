@@ -119,6 +119,7 @@ Apollo 是国内使用最广的配置中心之一，模型设计得很好，但�
 - **敏感配置加密**：AES-256-GCM，界面打码，查看留痕
 - **权限与令牌**：管理员 + 负责人 / 编辑者 / 只读者；访问令牌分客户端、Open API 只读、Open API 读写三种，可限定环境
 - **单点登录**：OIDC / OAuth 2.0、CAS、LDAP / Active Directory，首次登录自动建号，组映射到管理员和应用角色，账号密码登录可以只留给管理员作应急入口（[配置说明](docs/SSO.md)）
+- **客户端鉴权**：新应用默认要求客户端携带令牌；老应用可先切到观察模式，控制台标出还没带令牌的实例，再一键改成强制（[客户端鉴权指南](docs/CLIENT-AUTH.md)）
 - **审计日志**：所有写操作留痕
 - **可靠 Webhook**：HMAC-SHA256 签名，与变更同一事务落库，失败自动重试 7 次，控制台可看投递记录并手动重试
 
@@ -193,6 +194,8 @@ make build              # 构建前端并编译出 bin/dbollo
 curl -N "http://localhost:8080/v1/watch?app=order-service&env=PRO&ns=application:0"
 ```
 
+演示里的订单服务处于客户端鉴权的**观察模式**，所以上面不带令牌也能订阅，响应头里会有 `X-Dbollo-Auth-Warning` 提示；自己新建的应用默认要求令牌，见[客户端鉴权指南](docs/CLIENT-AUTH.md)。
+
 ## 安装部署
 
 ### 发行包
@@ -262,6 +265,7 @@ export DBOLLO_MASTER_KEY=$(openssl rand -hex 32)                      # 所有�
 - [ ] 备份主密钥（`master.key` 文件或 `DBOLLO_MASTER_KEY`），丢失后已加密的敏感配置无法解密
 - [ ] 反向代理对 `/v1/watch` 关闭缓冲（Nginx：`proxy_buffering off;`），读超时大于服务端 20 秒心跳
 - [ ] 受保护环境（如 PRO）开启发布审批，按需设置发布窗口
+- [ ] 所有应用都改成强制客户端鉴权（控制台首页会列出还没改的），然后设 `DBOLLO_CLIENT_AUTH_MIN=enforce`，见[客户端鉴权指南](docs/CLIENT-AUTH.md)
 - [ ] Prometheus 抓取 `/metrics`，负载均衡用 `/healthz` 做健康检查
 - [ ] 需要高可用时使用 MySQL / PostgreSQL，并为数据库本身配置主从或托管服务
 
@@ -341,6 +345,8 @@ cd web && npm ci && npm run dev    # Vite 开发服务器，自动代理 /api、
 | Node.js | Node.js 20+ | `npm install dbollo` | TypeScript，ESM + CommonJS，`for await` | [sdk/node](sdk/node/README.md) |
 
 所有 SDK 都支持 SSE 实时推送、变更回调、灰度标签、访问令牌和本地缓存兜底。
+
+**新建的应用默认要求客户端携带令牌**：在控制台「应用设置 → 访问令牌」创建权限为“客户端读取配置”的令牌，通过环境变量 `DBOLLO_TOKEN` 交给 SDK（下面的示例都这样写）。没带令牌的请求会收到 401；老应用的设置升级后不变。三种模式、各 SDK 的配置方式和老应用的切换步骤见[客户端鉴权指南](docs/CLIENT-AUTH.md)。
 
 ### Go
 
@@ -463,20 +469,22 @@ for await (const e of client.changes('risk-rules')) reloadRules(client.getDocume
 ### HTTP（任意语言）
 
 ```bash
+AUTH="Authorization: Bearer $DBOLLO_TOKEN"   # 应用的 client 令牌
+
 # 拉取配置（JSON），支持 If-None-Match
-curl -s http://localhost:8080/v1/configs/order-service/PRO/default/application
+curl -s -H "$AUTH" http://localhost:8080/v1/configs/order-service/PRO/default/application
 
 # 拉取原文：properties / json / yaml / text
-curl -s http://localhost:8080/v1/configs/order-service/PRO/default/application/raw
+curl -s -H "$AUTH" http://localhost:8080/v1/configs/order-service/PRO/default/application/raw
 
 # 订阅变更（SSE，推荐）。ns 格式为 名称:已知版本ID，多个用逗号分隔
-curl -N "http://localhost:8080/v1/watch?app=order-service&env=PRO&ns=application:0"
+curl -N -H "$AUTH" "http://localhost:8080/v1/watch?app=order-service&env=PRO&ns=application:0"
 
 # 订阅变更（长轮询）
-curl -s "http://localhost:8080/v1/notifications?app=order-service&env=PRO&ns=application:0&timeout=60"
+curl -s -H "$AUTH" "http://localhost:8080/v1/notifications?app=order-service&env=PRO&ns=application:0&timeout=60"
 ```
 
-客户端可通过查询参数 `instance`（实例 ID）、`ip`、`labels` 参与灰度；令牌放在 `Authorization: Bearer dbk_...` 或 `?token=` 中。
+客户端可通过查询参数 `instance`（实例 ID）、`ip`、`labels` 参与灰度；令牌放在 `Authorization: Bearer dbk_...` 或 `?token=` 中。应用要求令牌而请求没带（或带错）时返回 401；应用处于观察模式时照常返回，但响应头带 `X-Dbollo-Auth-Warning`。
 
 关联了公共命名空间时，返回的 `configurations` 已经是合并后的结果，`releaseId` 是由公共版本和本应用版本算出的组合 ID（任一方发布都会变化），另外多一个 `layers` 字段列出两层各自的版本。只比较 `releaseId` 是否变化的客户端无需改动。
 
@@ -528,6 +536,8 @@ Claude Desktop、Cursor、VS Code 的配置，工具列表和打码规则见 [MC
 | `-master-key-file` | `DBOLLO_MASTER_KEY_FILE` | | 从文件读取主密钥（64 位十六进制），适合 Kubernetes Secret 挂载 |
 | `-node-id` | `DBOLLO_NODE_ID` | 主机名 + 随机后缀 | 副本名称，显示在 `/api/cluster` 和 `/healthz` 中 |
 | `-advertise` | `DBOLLO_ADVERTISE` | | 本副本对外地址，仅用于展示 |
+| `-client-auth-default` | `DBOLLO_CLIENT_AUTH_DEFAULT` | `enforce` | 新建应用没指定时的客户端鉴权模式：`enforce`（客户端必须带令牌）、`warn`（观察：不带也能拉取，但会被标出）或 `off`，见[客户端鉴权指南](docs/CLIENT-AUTH.md) |
+| `-client-auth-min` | `DBOLLO_CLIENT_AUTH_MIN` | `off` | 所有应用至少按这个模式执行；设为 `warn` 可以一次性找出所有应用里没带令牌的客户端，设为 `enforce` 即全局强制 |
 | `-shutdown-delay` | `DBOLLO_SHUTDOWN_DELAY` | `0` | 收到 SIGTERM 后先让 `/healthz` 返回 503、拒绝新订阅，继续服务这么久再关闭订阅并退出，让负载均衡先把本副本摘掉；Kubernetes 清单里设为 `5s` |
 | `-auth-config` | `DBOLLO_AUTH_CONFIG` | | 单点登录配置文件（YAML，OIDC / OAuth2、CAS、LDAP），密钥可写成 `${环境变量}`，见 [docs/SSO.md](docs/SSO.md) |
 | `-demo` | | `false` | 空库启动时导入演示数据 |
@@ -628,7 +638,7 @@ dbollo import-apollo \
 | 最新一次有效发布 | 写入草稿后发布为新版本，版本备注里记下 Apollo 的发布名和时间 |
 | 配置项注释 | 配置项注释 |
 
-常用参数：`--apps`、`--envs` 只导入一部分；`--no-publish` 只写草稿不发布；`--secret-keys default` 把密码、token 一类的 key 设为敏感配置。注意敏感配置只有带令牌的客户端才能读到，先给应用配好令牌再用。完整参数见 `dbollo import-apollo -h`。
+常用参数：`--apps`、`--envs` 只导入一部分；`--no-publish` 只写草稿不发布；`--secret-keys default` 把密码、token 一类的 key 设为敏感配置。注意敏感配置只有带令牌的客户端才能读到，先给应用配好令牌再用。新建的应用按服务端默认要求客户端令牌（出厂为强制），想先不要求可以加 `--client-auth warn` 或 `off`，已有应用不受影响。完整参数见 `dbollo import-apollo -h`。
 
 导入过程的保护：
 
@@ -690,7 +700,7 @@ make bench          # 完整压测（docs/BENCHMARK.md），独立进程，Postg
 | 集群 | 跨副本推送、共享在线实例、主节点唯一与接管、定时发布只执行一次、并发启动与并发发布、主密钥不一致拒绝启动、3 进程故障切换 |
 | sso | 配置解析与 `${变量}`、组到角色映射、声明读取、CAS 响应解析；对假身份系统跑完整的 OIDC / OAuth2 / CAS 登录（伪造回调、state 重放、nonce 错误、跳转到外部地址）；对 OpenLDAP 跑 LDAP；`deploy/sso-dev` 对真实 Keycloak、CAS、OpenLDAP 端到端检查 |
 | formats | properties 往返、各格式校验、差异计算、JSON / YAML / text 合并 |
-| SDK | Go、Java（26 个）、Python（27 个）、Node.js（29 个）：灰度推送、敏感配置与令牌、长轮询、鉴权、宕机从缓存启动后自动重连、推送延迟 |
+| SDK | Go、Java（27 个）、Python（28 个）、Node.js（30 个）：灰度推送、敏感配置与令牌、长轮询、鉴权、宕机从缓存启动后自动重连、推送延迟 |
 | web | 路径转义、灰度规则描述、发布窗口描述、时间格式化、错误对象 |
 
 ## 项目结构

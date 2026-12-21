@@ -126,7 +126,7 @@ func TestConfigDBSource(t *testing.T) {
 	if err != nil || rep.Failed() || rep.Summary.Published != 4 {
 		t.Fatalf("import: %v\n%s", err, render(rep))
 	}
-	if code, got := fetch(t, srv.URL, "", "sampleapp", "DEV", "default", "TEST1.redis"); code != 200 || got["host"] != "redis-dev" {
+	if code, got := fetch(t, srv.URL, clientToken(t, d, "sampleapp"), "sampleapp", "DEV", "default", "TEST1.redis"); code != 200 || got["host"] != "redis-dev" {
 		t.Fatalf("association: %d %v", code, got)
 	}
 }

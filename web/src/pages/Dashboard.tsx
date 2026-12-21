@@ -1,9 +1,10 @@
 import { useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { App, ApiError, AuditEntry, get, Overview, post } from '../api'
+import { App, ApiError, AuditEntry, ClientAuthMode, get, Overview, post } from '../api'
 import { Topbar } from '../App'
 import { AppIcon, Banner, Content, Empty, Field, Icon, Modal, PageHeader, roleName, Tag, timeAgo, useAction, useLoad } from '../ui'
 import { actionText } from './Audit'
+import { AuthModePicker, AuthTag } from './ClientAuth'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -16,8 +17,11 @@ export default function Dashboard({ appsOnly }: { appsOnly?: boolean }) {
   const recent = useLoad(() => (appsOnly ? Promise.resolve([]) : get<AuditEntry[]>('/api/audit?limit=8')), [appsOnly])
   const [creating, setCreating] = useState(false)
   const [filter, setFilter] = useState('')
-  const list = (apps.data || []).filter(a => !filter || (a.id + a.name + a.description).toLowerCase().includes(filter.toLowerCase()))
+  const [unprotected, setUnprotected] = useState(false)
+  const open = (apps.data || []).filter(a => a.clientAuthEffective !== 'enforce')
+  const list = (apps.data || []).filter(a => (!filter || (a.id + a.name + a.description).toLowerCase().includes(filter.toLowerCase())) && (!unprotected || a.clientAuthEffective !== 'enforce'))
   const o = ov.data
+  const openAnon = open.reduce((n, a) => n + a.anonymousClients, 0)
 
   return (
     <>
@@ -33,10 +37,17 @@ export default function Dashboard({ appsOnly }: { appsOnly?: boolean }) {
             <Stat l="在线实例" n={o.onlineInstances} icon="server" sub={`${o.watchers} 个实时连接`} />
           </div>
         )}
+        {open.length > 0 && (
+          <Banner tone="amber" actions={<Button size="sm" variant="outline" onClick={() => setUnprotected(!unprotected)}>{unprotected ? '显示全部应用' : '只看这些应用'}</Button>}>
+            <b>{open.length} 个应用还没有强制客户端鉴权</b>，内网任何人都能读到它们的非敏感配置{openAnon > 0 && <>，其中 {openAnon} 个在线实例没带令牌</>}。
+            给这些应用的客户端配好 client 令牌后，在「应用设置 → 基本信息」改成强制；不确定还有谁在用，可以先切到观察模式。
+          </Banner>
+        )}
         <div className={cn('grid items-start gap-6', !appsOnly && 'xl:grid-cols-[minmax(0,1fr)_360px]')}>
           <div className="min-w-0">
             <div className="mb-3 flex items-center gap-3">
               {!appsOnly && <h2 className="text-base font-semibold">应用</h2>}
+              {unprotected && <Tag tone="amber">只看未强制鉴权的应用<button type="button" aria-label="清除筛选" className="ml-1 opacity-70 hover:opacity-100" onClick={() => setUnprotected(false)}><Icon name="x" size={11} /></button></Tag>}
               {(apps.data?.length || 0) > 6 && (
                 <div className="relative ml-auto w-full max-w-xs">
                   <Icon name="search" size={15} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" />
@@ -64,7 +75,7 @@ export default function Dashboard({ appsOnly }: { appsOnly?: boolean }) {
                       <div className="line-clamp-2 min-h-[20px] text-sm text-muted-foreground">{a.description || <span className="text-muted-foreground/60">暂无描述</span>}</div>
                       <div className="mt-auto flex items-center gap-2 border-t pt-3 text-xs text-muted-foreground">
                         <span>{a.namespaces} 个命名空间</span><span className="text-muted-foreground/40">·</span><span className="truncate">负责人 {a.owner}</span>
-                        {a.clientAuth && <Tag tone="indigo" className="ml-auto"><Icon name="lock" size={11} />客户端鉴权</Tag>}
+                        <AuthTag app={a} className="ml-auto shrink-0" />
                       </div>
                     </Card>
                   </Link>
@@ -113,15 +124,18 @@ function Stat({ l, n, sub, warn, icon }: { l: string; n: number; sub?: string; w
 }
 
 function CreateApp({ onClose }: { onClose: () => void }) {
-  const [f, setF] = useState({ id: '', name: '', description: '' })
+  const [f, setF] = useState<{ id: string; name: string; description: string; clientAuthMode?: ClientAuthMode }>({ id: '', name: '', description: '' })
+  // the server decides the default; preselect it once known
+  const policy = useLoad(() => get<Overview>('/api/overview').then(o => o.clientAuth).catch(() => null), [])
+  const mode = f.clientAuthMode || policy.data?.default || 'enforce'
   const [err, setErr] = useState('')
   const { busy, run } = useAction()
   const nav = useNavigate()
   const submit = async () => {
     setErr('')
     try {
-      await run(() => post('/api/apps', f), '应用已创建')
-      nav('/apps/' + f.id)
+      await run(() => post('/api/apps', { ...f, clientAuthMode: mode }), '应用已创建')
+      nav(mode === 'off' ? '/apps/' + f.id : `/apps/${f.id}/settings?tab=tokens`)
     } catch (e) { if (e instanceof ApiError) setErr(e.message) }
   }
   return (
@@ -129,6 +143,9 @@ function CreateApp({ onClose }: { onClose: () => void }) {
       <Field label="应用 ID" hint="客户端用它拉取配置，创建后不能修改。小写字母、数字、- 和 _。"><Input className="font-mono" autoFocus placeholder="order-service" value={f.id} onChange={e => setF({ ...f, id: e.target.value.trim() })} /></Field>
       <Field label="名称"><Input placeholder="订单服务" value={f.name} onChange={e => setF({ ...f, name: e.target.value })} /></Field>
       <Field label="描述"><Input value={f.description} onChange={e => setF({ ...f, description: e.target.value })} /></Field>
+      <Field label="客户端鉴权" hint={mode === 'off' ? undefined : '创建后会打开「访问令牌」页，给客户端创建 client 令牌。'}>
+        <AuthModePicker value={mode} defaultMode={policy.data?.default} onChange={m => setF({ ...f, clientAuthMode: m })} />
+      </Field>
       {err && <Banner tone="red" className="mb-0">{err}</Banner>}
     </Modal>
   )

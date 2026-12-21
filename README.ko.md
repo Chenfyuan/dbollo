@@ -348,6 +348,8 @@ cd web && npm ci && npm run dev    # Vite 개발 서버. /api와 /v1을 프록�
 
 모든 SDK가 SSE 푸시, 변경 콜백, 그레이 라벨, 액세스 토큰, 로컬 캐시 대체를 지원합니다. 각 SDK의 README는 중국어입니다.
 
+**새로 만든 앱은 기본적으로 클라이언트에 토큰을 요구합니다.** 콘솔의 "앱 설정 → 액세스 토큰"에서 client 범위의 토큰을 만들고 환경 변수 `DBOLLO_TOKEN`으로 SDK에 전달하세요. 토큰이 없는 요청은 401을 받습니다. 기존 앱의 설정은 업그레이드 후에도 그대로입니다. 세 가지 모드(enforce / warn / off)와 기존 앱 전환 절차는 [클라이언트 인증 가이드(영어)](docs/CLIENT-AUTH.en.md)를 참고하세요.
+
 ### Go
 
 ```bash
@@ -534,6 +536,8 @@ Claude Desktop, Cursor, VS Code 설정, 도구 목록, 마스킹 규칙은 [MCP 
 | `-master-key-file` | `DBOLLO_MASTER_KEY_FILE` | | 마스터 키(16진수 64자)를 파일에서 읽음. Kubernetes Secret 마운트용 |
 | `-node-id` | `DBOLLO_NODE_ID` | 호스트 이름 + 무작위 접미사 | `/api/cluster`와 `/healthz`에 표시되는 레플리카 이름 |
 | `-advertise` | `DBOLLO_ADVERTISE` | | 이 레플리카의 외부 주소(표시 전용) |
+| `-client-auth-default` | `DBOLLO_CLIENT_AUTH_DEFAULT` | `enforce` | 모드를 지정하지 않고 만든 앱의 클라이언트 인증 모드: `enforce`(토큰 필수), `warn`(토큰 없이도 조회되지만 콘솔에 표시), `off`. [가이드](docs/CLIENT-AUTH.en.md) |
+| `-client-auth-min` | `DBOLLO_CLIENT_AUTH_MIN` | `off` | 모든 앱에 적용되는 최소 모드. `warn`으로 모든 앱의 토큰 없는 클라이언트를 찾고, `enforce`로 전체 강제 |
 | `-shutdown-delay` | `DBOLLO_SHUTDOWN_DELAY` | `0` | SIGTERM을 받으면 `/healthz`를 503으로 바꾸고 새 구독을 거절한 채 이 시간만큼 계속 처리한 뒤 구독을 닫고 종료. 로드 밸런서가 먼저 이 레플리카를 빼도록 하기 위함. Kubernetes 매니페스트에서는 `5s` |
 | `-auth-config` | `DBOLLO_AUTH_CONFIG` | | 싱글 사인온(OIDC / OAuth2, CAS, LDAP) YAML 설정 파일. 비밀 값은 `${환경변수}`로 쓸 수 있음. [docs/SSO.en.md](docs/SSO.en.md)(영어) 참고 |
 | `-demo` | | `false` | 빈 데이터베이스에 데모 데이터를 넣음 |
@@ -696,7 +700,7 @@ make bench          # 전체 벤치마크(docs/BENCHMARK.en.md). 독립 프로�
 | 클러스터 | 레플리카 간 푸시, 인스턴스 목록 공유, 유일한 리더와 인계, 예약 게시가 한 번만 실행됨, 동시 시작과 동시 게시, 다른 마스터 키 거부, 프로세스 3개 장애 조치 |
 | sso | 설정 파싱과 `${VAR}`, 그룹-역할 연결, 클레임, CAS 응답 파싱. 가짜 인증 시스템에 대한 OIDC / OAuth2 / CAS 전체 로그인(위조된 콜백, state 재사용, 잘못된 nonce, 외부 리다이렉트). OpenLDAP 대상 LDAP. `deploy/sso-dev`에서 실제 Keycloak, CAS, OpenLDAP에 대한 E2E |
 | formats | properties 왕복 변환, 형식별 검증, diff, JSON / YAML / text 병합 |
-| SDK | Go, Java(26건), Python(27건), Node.js(29건): 그레이 푸시, 민감한 설정과 토큰, 롱 폴링, 인증, 서버 중단 중 캐시로 시작과 재연결, 푸시 지연 |
+| SDK | Go, Java(27건), Python(28건), Node.js(30건): 그레이 푸시, 민감한 설정과 토큰, 롱 폴링, 인증, 서버 중단 중 캐시로 시작과 재연결, 푸시 지연 |
 | web | 경로 이스케이프, 그레이 규칙과 릴리스 윈도 문구, 시간 형식, 오류 객체 |
 
 ## 디렉터리 구조

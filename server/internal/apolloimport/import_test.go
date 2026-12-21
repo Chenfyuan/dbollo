@@ -275,15 +275,21 @@ func TestImportFromOpenAPI(t *testing.T) {
 	if rep.Summary.Published != 16 || rep.Summary.Failed != 1 || st["SampleApp/DEV/default/legacy"] != StatusFailed || len(rep.Errors) != 0 {
 		t.Fatalf("summary %+v\n%s", rep.Summary, render(rep))
 	}
-	// what clients now read
-	tok := clientToken(t, d, "sampleapp")
+	// new apps enforce client auth by default, and the report says so
+	if !strings.Contains(strings.Join(rep.Warnings, ""), "client 令牌") {
+		t.Fatalf("no token hint:\n%s", render(rep))
+	}
+	if code, _ := fetch(t, srv.URL, "", "sampleapp", "PRO", "default", "application"); code != 401 {
+		t.Fatalf("tokenless client of a new app: %d, want 401", code)
+	}
+	// what clients with a token now read
+	toks := map[string]string{}
 	check := func(app, env, cluster, ns string, want map[string]string) {
 		t.Helper()
-		token := ""
-		if app == "sampleapp" {
-			token = tok
+		if toks[app] == "" {
+			toks[app] = clientToken(t, d, app)
 		}
-		code, got := fetch(t, srv.URL, token, app, env, cluster, ns)
+		code, got := fetch(t, srv.URL, toks[app], app, env, cluster, ns)
 		if code != 200 || !reflect.DeepEqual(got, want) {
 			t.Fatalf("%s/%s/%s/%s = %d %v, want %v", app, env, cluster, ns, code, got, want)
 		}
@@ -296,12 +302,15 @@ func TestImportFromOpenAPI(t *testing.T) {
 	check("sampleapp", "PRO", "default", "TEST1.redis", map[string]string{"redis.host": "redis-sample", "redis.port": "6379"})
 	check("sampleapp", "DEV", "default", "TEST1.redis", map[string]string{"redis.host": "redis-dev", "redis.port": "6379"})
 	check("order-service", "PRO", "default", "TEST1.redis", map[string]string{"redis.host": "redis-pro", "redis.port": "6379"})
-	if code, _ := fetch(t, srv.URL, "", "emptyapp", "DEV", "default", "application"); code != 404 {
+	if code, _ := fetch(t, srv.URL, clientToken(t, d, "emptyapp"), "emptyapp", "DEV", "default", "application"); code != 404 {
 		t.Fatalf("never-published namespace: %d", code)
 	}
-	// secrets are hidden from anonymous clients
-	if _, got := fetch(t, srv.URL, "", "sampleapp", "PRO", "default", "application"); got["db.password"] != "" {
-		t.Fatalf("secret leaked: %v", got)
+	// secrets are hidden from tokenless clients (once the app lets them in)
+	if err := d.do(ctx, "PUT", "/api/apps/sampleapp", map[string]string{"name": "SampleApp", "clientAuthMode": "warn"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if code, got := fetch(t, srv.URL, "", "sampleapp", "PRO", "default", "application"); code != 200 || got["db.password"] != "" || got["server.port"] != "8080" {
+		t.Fatalf("tokenless fetch in warn mode: %d %v", code, got)
 	}
 	// comments come from Apollo's working items; formats and descriptions too
 	stt, err := d.state(ctx, "sampleapp", "DEV", "default", "datasource.json")
@@ -404,7 +413,7 @@ func TestImportOldOpenAPIGuessesOwners(t *testing.T) {
 	if rep.Failed() || rep.Summary.Published != 6 {
 		t.Fatalf("with owners: %+v\n%s", rep.Summary, render(rep))
 	}
-	if code, got := fetch(t, srv.URL, "", "order-service", "PRO", "default", "TEST1.log.yaml"); code != 200 || got["content"] == "" {
+	if code, got := fetch(t, srv.URL, clientToken(t, d, "order-service"), "order-service", "PRO", "default", "TEST1.log.yaml"); code != 200 || got["content"] == "" {
 		t.Fatalf("link to yaml: %d %v", code, got)
 	}
 
@@ -427,9 +436,13 @@ func TestImportMapsAndEnvs(t *testing.T) {
 	if !rep.Failed() || rep.Summary.Skipped == 0 || !strings.Contains(strings.Join(rep.Errors, ""), "Dbollo 没有环境 PROD") {
 		t.Fatalf("missing env:\n%s", render(rep))
 	}
-	rep, _ = Import(ctx, d, snap, Options{Publish: true, EnvMap: map[string]string{"PRO": "PROD"}, AppMap: map[string]string{"SampleApp": "sample"}, Envs: []string{"PRO"}, CreateEnvs: true, SkipInvalidKeys: true})
+	rep, _ = Import(ctx, d, snap, Options{Publish: true, EnvMap: map[string]string{"PRO": "PROD"}, AppMap: map[string]string{"SampleApp": "sample"}, Envs: []string{"PRO"}, CreateEnvs: true, SkipInvalidKeys: true, ClientAuth: "warn"})
 	if rep.Failed() {
 		t.Fatalf("create env:\n%s", render(rep))
+	}
+	// --client-auth warn: the new apps let tokenless clients in, and no token hint
+	if !strings.Contains(render(rep), "客户端鉴权：观察") || strings.Contains(strings.Join(rep.Warnings, ""), "client 令牌") {
+		t.Fatalf("client auth warn:\n%s", render(rep))
 	}
 	if code, got := fetch(t, srv.URL, "", "sample", "PROD", "SHAJQ", "application"); code != 200 || got["server.port"] != "9090" {
 		t.Fatalf("mapped app/env: %d %v", code, got)

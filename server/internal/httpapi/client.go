@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -41,16 +42,13 @@ func clientToken(r *http.Request) string {
 func (h *Server) fetch(raw bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		sc := scope(r)
-		authorized, err := h.S.ClientAuth(sc.App, sc.Env, clientToken(r))
-		if err != nil {
-			if err == core.ErrForbidden {
-				writeJSON(w, 401, map[string]string{"error": "该应用要求客户端携带有效的 access token"})
-				return
-			}
-			writeErr(w, err)
+		acc, ok := h.checkClient(w, r, sc.App, sc.Env)
+		if !ok {
 			return
 		}
-		f, err := h.S.Fetch(sc, clientInfo(r), authorized)
+		ci := clientInfo(r)
+		ci.Anonymous = !acc.Authorized
+		f, err := h.S.Fetch(sc, ci, acc.Authorized)
 		if err != nil {
 			writeErr(w, err)
 			return
@@ -99,23 +97,46 @@ func parseKnown(v string) map[string]int64 {
 	return out
 }
 
-func (h *Server) clientScope(w http.ResponseWriter, r *http.Request) (app, env, cluster string, known map[string]int64, ok bool) {
+// AuthWarningHeader carries the reason a client request was served only
+// because its app's client auth is in warn mode. SDKs log it.
+const AuthWarningHeader = "X-Dbollo-Auth-Warning"
+
+// checkClient applies the app's client auth mode. On a rejection it has
+// already answered 401 (or the lookup error); in warn mode it sets the
+// warning header.
+func (h *Server) checkClient(w http.ResponseWriter, r *http.Request, app, env string) (core.ClientAccess, bool) {
+	acc, err := h.S.CheckClient(app, env, clientToken(r))
+	if err != nil {
+		var ae *core.ClientAuthError
+		if errors.As(err, &ae) {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="dbollo"`)
+			writeJSON(w, 401, map[string]string{"error": ae.Error()})
+		} else {
+			writeErr(w, err)
+		}
+		return acc, false
+	}
+	if acc.Warning != "" {
+		w.Header().Set(AuthWarningHeader, acc.Warning)
+	}
+	return acc, true
+}
+
+func (h *Server) clientScope(w http.ResponseWriter, r *http.Request) (app, env, cluster string, known map[string]int64, ci core.ClientInfo, ok bool) {
 	q := r.URL.Query()
 	app, env, cluster = q.Get("app"), q.Get("env"), def(q.Get("cluster"))
 	known = parseKnown(q.Get("ns"))
 	if app == "" || env == "" || len(known) == 0 {
 		writeJSON(w, 400, map[string]string{"error": "需要 app、env 和 ns 参数"})
-		return "", "", "", nil, false
+		return "", "", "", nil, ci, false
 	}
-	if _, err := h.S.ClientAuth(app, env, clientToken(r)); err != nil {
-		if err == core.ErrForbidden {
-			writeJSON(w, 401, map[string]string{"error": "该应用要求客户端携带有效的 access token"})
-		} else {
-			writeErr(w, err)
-		}
-		return "", "", "", nil, false
+	acc, ok := h.checkClient(w, r, app, env)
+	if !ok {
+		return "", "", "", nil, ci, false
 	}
-	return app, env, cluster, known, true
+	ci = clientInfo(r)
+	ci.Anonymous = !acc.Authorized
+	return app, env, cluster, known, ci, true
 }
 
 // longPoll answers as soon as any namespace differs from what the client
@@ -127,11 +148,10 @@ func (h *Server) longPoll(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 503, map[string]string{"error": "replica is shutting down"})
 		return
 	}
-	app, env, cluster, known, ok := h.clientScope(w, r)
+	app, env, cluster, known, ci, ok := h.clientScope(w, r)
 	if !ok {
 		return
 	}
-	ci := clientInfo(r)
 	names := make([]string, 0, len(known))
 	for k := range known {
 		names = append(names, k)
@@ -186,7 +206,7 @@ func (h *Server) watch(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 503, map[string]string{"error": "replica is shutting down"})
 		return
 	}
-	app, env, cluster, known, ok := h.clientScope(w, r)
+	app, env, cluster, known, ci, ok := h.clientScope(w, r)
 	if !ok {
 		return
 	}
@@ -195,7 +215,6 @@ func (h *Server) watch(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 500, map[string]string{"error": "streaming unsupported"})
 		return
 	}
-	ci := clientInfo(r)
 	names := make([]string, 0, len(known))
 	for k := range known {
 		names = append(names, k)

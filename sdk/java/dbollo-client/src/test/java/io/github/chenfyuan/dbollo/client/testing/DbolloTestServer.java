@@ -162,13 +162,19 @@ public final class DbolloTestServer implements AutoCloseable {
         return "/api/apps/" + seg(app) + "/envs/" + seg(env) + "/clusters/default/namespaces/" + seg(ns);
     }
 
+    /** Creates an app with the server's default client auth mode (enforce: clients need a token). */
     public void createApp(String app) throws Exception {
         call("POST", "/api/apps", Map.of("id", app, "name", app));
     }
 
-    /** Turns on "clients must send a valid token" for an app. */
-    public void requireClientAuth(String app) throws Exception {
-        call("PUT", "/api/apps/" + seg(app), Map.of("name", app, "clientAuth", true));
+    /** Creates an app with a client auth mode: off, warn or enforce. */
+    public void createApp(String app, String clientAuthMode) throws Exception {
+        call("POST", "/api/apps", Map.of("id", app, "name", app, "clientAuthMode", clientAuthMode));
+    }
+
+    /** Changes an app's client auth mode: off, warn or enforce. */
+    public void setClientAuth(String app, String mode) throws Exception {
+        call("PUT", "/api/apps/" + seg(app), Map.of("name", app, "clientAuthMode", mode));
     }
 
     public void createNamespace(String app, String ns, String format) throws Exception {

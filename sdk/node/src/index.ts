@@ -1,4 +1,4 @@
-export { DbolloClient, VERSION, resolveOptions, type ChangeListener } from './client.js';
+export { AUTH_WARNING_HEADER, DbolloClient, VERSION, resolveOptions, type ChangeListener } from './client.js';
 export { flatten, parseDocument, type YamlParser } from './flatten.js';
 export {
   CONTENT_KEY,

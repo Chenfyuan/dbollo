@@ -34,7 +34,9 @@ class DbolloClientIT {
     @BeforeAll
     static void startServer() throws Exception {
         server = DbolloTestServer.start(dataDir.resolve("server"));
-        server.createApp("shop");
+        // "shop" lets tokenless clients in (they get everything but secrets);
+        // new apps enforce client auth by default, see the client auth tests
+        server.createApp("shop", "off");
         server.setItem("shop", "DEV", "application", "greeting", "hello");
         server.setItem("shop", "DEV", "application", "pool.size", "8");
         server.setSecret("shop", "DEV", "application", "db.password", "s3cret");
@@ -129,20 +131,56 @@ class DbolloClientIT {
     }
 
     @Test
-    void appRequiringClientAuthRejectsMissingToken() throws Exception {
-        server.createApp("locked");
+    void newAppsRequireAClientTokenByDefault() throws Exception {
+        server.createApp("locked"); // the server's default: enforce
         server.setItem("locked", "DEV", "application", "k", "v");
+        server.setSecret("locked", "DEV", "application", "pw", "s3cret");
         server.publish("locked", "DEV", "application");
-        server.requireClientAuth("locked");
         DbolloException e = assertThrows(DbolloException.class, () -> DbolloClient.start(DbolloOptions.builder()
                 .server(server.url()).app("locked").env("DEV").build()));
-        assertTrue(e.getMessage().contains("HTTP 401"), e.getMessage());
+        assertTrue(e.getMessage().contains("HTTP 401") && e.getMessage().contains("访问令牌"), e.getMessage());
 
         String token = server.createClientToken("locked");
-        try (DbolloClient c = DbolloClient.start(DbolloOptions.builder()
-                .server(server.url()).app("locked").env("DEV").token(token).build())) {
-            assertEquals("v", c.getProperty("application", "k"));
+        for (Transport t : new Transport[] {Transport.SSE, Transport.LONG_POLLING}) {
+            try (DbolloClient c = DbolloClient.start(DbolloOptions.builder().server(server.url()).app("locked").env("DEV")
+                    .token(token).transport(t).longPollTimeout(Duration.ofSeconds(1)).build())) {
+                assertEquals("s3cret", c.getProperty("application", "pw"));
+                Await.until(WAIT, c::isConnected, t + " connected with a token");
+                server.setItem("locked", "DEV", "application", "k", "v-" + t);
+                server.publish("locked", "DEV", "application");
+                Await.until(WAIT, () -> ("v-" + t).equals(c.getProperty("application", "k")), t + " push");
+            }
         }
+    }
+
+    @Test
+    void warnModeServesTokenlessClientsAndLogsOnce() throws Exception {
+        server.createApp("watched", "warn");
+        server.setItem("watched", "DEV", "application", "k", "v");
+        server.publish("watched", "DEV", "application");
+        java.util.logging.Logger jul = java.util.logging.Logger.getLogger("io.github.chenfyuan.dbollo");
+        List<String> warnings = new java.util.concurrent.CopyOnWriteArrayList<>();
+        java.util.logging.Handler h = new java.util.logging.Handler() {
+            @Override public void publish(java.util.logging.LogRecord r) {
+                String m = java.text.MessageFormat.format(r.getMessage(), r.getParameters() == null ? new Object[0] : r.getParameters());
+                if (m.contains("without a valid token")) warnings.add(m);
+            }
+            @Override public void flush() {}
+            @Override public void close() {}
+        };
+        jul.addHandler(h);
+        try (DbolloClient c = DbolloClient.start(DbolloOptions.builder().server(server.url()).app("watched").env("DEV").build())) {
+            assertEquals("v", c.getProperty("application", "k"));
+            Await.until(WAIT, c::isConnected, "connected");
+            c.refresh();
+        } finally {
+            jul.removeHandler(h);
+        }
+        assertEquals(1, warnings.size(), warnings.toString());
+        server.setClientAuth("watched", "enforce");
+        DbolloException e = assertThrows(DbolloException.class, () -> DbolloClient.start(DbolloOptions.builder()
+                .server(server.url()).app("watched").env("DEV").build()));
+        assertTrue(e.getMessage().contains("HTTP 401"), e.getMessage());
     }
 
     @Test

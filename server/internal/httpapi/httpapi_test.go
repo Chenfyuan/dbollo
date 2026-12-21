@@ -33,7 +33,16 @@ type env struct {
 	c   *http.Client
 }
 
+// setup starts a server whose new apps leave client auth off, since most
+// tests here are about publishing and pushing and read configs without a
+// token; clientauth_test.go covers the real default (enforce) with
+// setupWith.
 func setup(t *testing.T) *env {
+	t.Helper()
+	return setupWith(t, core.Options{ClientAuth: core.AuthPolicy{Default: core.AuthOff}})
+}
+
+func setupWith(t *testing.T, opt core.Options) *env {
 	t.Helper()
 	db, err := core.Open(testdb.DSN(t))
 	if err != nil {
@@ -41,7 +50,7 @@ func setup(t *testing.T) *env {
 	}
 	key, _ := secure.LoadOrCreateKey(t.TempDir())
 	ci, _ := secure.NewCipher(key)
-	svc, err := core.New(db, ci)
+	svc, err := core.NewWithOptions(db, ci, opt)
 	if err != nil {
 		t.Fatal(err)
 	}

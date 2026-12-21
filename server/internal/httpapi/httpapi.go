@@ -651,6 +651,8 @@ func (h *Server) metrics(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintf(w, "# TYPE dbollo_webhook_errors_total counter\ndbollo_webhook_errors_total %d\n", m.WebhookErrors.Load())
 	fmt.Fprintf(w, "# TYPE dbollo_webhooks_pending gauge\ndbollo_webhooks_pending %d\n", h.S.PendingWebhooks())
 	fmt.Fprintf(w, "# TYPE dbollo_watchers gauge\ndbollo_watchers %d\n", h.S.Hub.Count())
+	fmt.Fprintf(w, "# HELP dbollo_client_unauthenticated_total Client requests without a valid token to apps whose client auth is warn or enforce.\n# TYPE dbollo_client_unauthenticated_total counter\ndbollo_client_unauthenticated_total %d\n", m.Unauthenticated.Load())
+	fmt.Fprintf(w, "# HELP dbollo_client_rejected_total Client requests rejected with 401 by client auth.\n# TYPE dbollo_client_rejected_total counter\ndbollo_client_rejected_total %d\n", m.Rejected.Load())
 	leader := 0
 	if h.S.IsLeader() {
 		leader = 1

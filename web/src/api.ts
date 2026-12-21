@@ -5,7 +5,10 @@ export interface Me { user: string; display: string; admin: boolean; source?: st
 export interface AuthProvider { id: string; type: 'oidc' | 'oauth2' | 'cas' | 'ldap'; name: string; redirect: boolean }
 export interface AuthMethods { passwordLogin: 'all' | 'admins' | 'off'; providers: AuthProvider[] }
 export interface Env { name: string; description: string; protected: boolean }
-export interface App { id: string; name: string; description: string; owner: string; clientAuth: boolean; createdAt: string; role?: string; namespaces: number }
+export type ClientAuthMode = 'off' | 'warn' | 'enforce'
+/** clientAuth is true when clientAuthEffective is enforce; clientAuthEffective is clientAuthMode raised to the server-wide minimum. */
+export interface App { id: string; name: string; description: string; owner: string; clientAuth: boolean; clientAuthMode: ClientAuthMode; clientAuthEffective: ClientAuthMode; anonymousClients: number; createdAt: string; role?: string; namespaces: number }
+export interface ClientAuthPolicy { default: ClientAuthMode; min: ClientAuthMode }
 export interface Namespace { app: string; name: string; format: Format; description: string; schema: string; requireApproval: boolean; createdAt: string; public?: boolean; linkApp?: string }
 export type Format = 'properties' | 'json' | 'yaml' | 'text'
 export interface Scope { app: string; env: string; cluster: string; namespace: string }
@@ -17,7 +20,7 @@ export interface GrayRules { ips: string[]; labels: string[]; percent: number }
 export interface Gray { id: number; status: string; rules: GrayRules; releaseId: number; version: number; createdBy: string; createdAt: string; updatedAt: string; instances: number }
 export interface ChangeRequest { id: number; scope: Scope; title: string; description: string; status: 'open' | 'approved' | 'rejected' | 'closed' | 'stale'; author: string; reviewer: string; reviewComment: string; baseReleaseId?: number; releaseId?: number; gray?: GrayRules; createdAt: string; updatedAt: string; changes?: Change[]; canReview: boolean; scheduledAt?: string; grayStrategy?: string; scheduleId?: number }
 export interface State { namespace: Namespace; scope: Scope; role: string; items: Item[]; head: Release | null; changes: Change[]; issues: Issue[]; gray: Gray | null; pendingRequest: ChangeRequest | null; instances: number; fallback: boolean; releases: number; envProtected: boolean; link?: LinkLayer; consumers?: string[]; schedule?: Schedule; gate?: Gate }
-export interface Instance { id: string; ip: string; labels: string[]; releaseId: number; version: number; gray: boolean; watching: boolean; lastSeen: string }
+export interface Instance { id: string; ip: string; labels: string[]; releaseId: number; version: number; gray: boolean; watching: boolean; anonymous: boolean; lastSeen: string }
 export interface Member { username: string; display: string; role: string }
 export interface User { username: string; display: string; admin: boolean; source?: string; createdAt: string }
 export interface Token { id: number; app: string; name: string; prefix: string; scope: string; env: string; createdBy: string; createdAt: string; lastUsedAt: string; token?: string }
@@ -25,7 +28,7 @@ export interface Webhook { id: number; app: string; url: string; secret?: string
 export type DeliveryStatus = 'pending' | 'sent' | 'failed' | 'cancelled'
 export interface WebhookDelivery { id: number; hookId: number; hookUrl: string; event: string; status: DeliveryStatus; attempts: number; maxAttempts: number; nextAt?: string; lastStatus: string; responseCode: number; error?: string; payload?: any; createdAt: string; updatedAt: string }
 export interface AuditEntry { id: number; ts: string; actor: string; action: string; app: string; env: string; cluster: string; namespace: string; detail: any }
-export interface Overview { apps: number; namespaces: number; releasesToday: number; openRequests: number; activeGrays: number; onlineInstances: number; watchers: number }
+export interface Overview { apps: number; namespaces: number; releasesToday: number; openRequests: number; activeGrays: number; onlineInstances: number; watchers: number; clientAuth: ClientAuthPolicy; appsWithoutAuth: number; anonymousInstances: number }
 export interface SearchHit { scope: Scope; key: string; value: string; secret: boolean }
 export interface CompareRow { key: string; left: string; right: string; inLeft: boolean; inRight: boolean; same: boolean; secret: boolean }
 export interface PublishResult { release?: Release; request?: ChangeRequest; schedule?: Schedule }

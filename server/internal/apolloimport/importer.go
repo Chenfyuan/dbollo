@@ -38,6 +38,10 @@ type Options struct {
 	// SecretKeys marks matching properties keys as secrets (encrypted,
 	// masked, only readable by clients with a token).
 	SecretKeys *regexp.Regexp
+	// ClientAuth is the client auth mode (off, warn or enforce) of apps
+	// this import creates; empty uses the Dbollo server's default, which
+	// is enforce unless its operator changed it. Existing apps keep theirs.
+	ClientAuth string
 	Logf       func(format string, a ...any)
 }
 
@@ -130,6 +134,8 @@ type importer struct {
 	newApps map[string]bool                  // created in this run
 	nsCache map[string]map[string]dNamespace // Dbollo app -> name -> namespace
 	nsBad   map[string]string                // "app/ns" -> why the namespace could not be set up
+	// apps created in this run whose clients need a token
+	tokenApps []string
 }
 
 // Import copies snap into Dbollo.
@@ -362,10 +368,22 @@ func (im *importer) setupApp(ctx context.Context, a *App) {
 		if name == "" {
 			name = a.ID
 		}
+		detail := "Apollo " + a.ID + "（" + name + "）"
 		if !im.opt.DryRun {
-			err = im.d.createApp(ctx, dApp{ID: id, Name: name, Description: desc})
+			var created *dApp
+			created, err = im.d.createApp(ctx, dApp{ID: id, Name: name, Description: desc, ClientAuthMode: im.opt.ClientAuth})
+			if err == nil {
+				if t := authModeText[created.ClientAuthEffective]; t != "" {
+					detail += "，客户端鉴权：" + t
+				}
+				if created.ClientAuthEffective == "enforce" {
+					im.tokenApps = append(im.tokenApps, id)
+				}
+			}
+		} else if t := authModeText[im.opt.ClientAuth]; t != "" {
+			detail += "，客户端鉴权：" + t
 		}
-		im.action("app", id, "Apollo "+a.ID+"（"+name+"）", err)
+		im.action("app", id, detail, err)
 		if err != nil {
 			im.appIDs[a.ID] = ""
 			return
@@ -753,8 +771,14 @@ func (im *importer) finish(apps int) {
 			im.rep.Errors = append(im.rep.Errors, fmt.Sprintf("创建%s %s 失败: %s", kindName(a.Kind), a.Target, a.Error))
 		}
 	}
+	if n := len(im.tokenApps); n > 0 {
+		im.warn("新建的 %d 个应用（%s）开启了客户端鉴权，客户端要带令牌才能拉取配置：业务切到 Dbollo 之前，在控制台「应用设置 → 访问令牌」给每个应用创建 client 令牌并配置到 SDK；想先观察，可以把这些应用改成观察模式（warn），或导入时加 --client-auth warn",
+			n, strings.Join(im.tokenApps, "、"))
+	}
 	im.rep.FinishedAt = time.Now().UTC().Format(time.RFC3339)
 }
+
+var authModeText = map[string]string{"off": "关闭", "warn": "观察（不带令牌也能拉取，控制台标出）", "enforce": "强制（客户端要带令牌）"}
 
 func kindName(k string) string {
 	switch k {

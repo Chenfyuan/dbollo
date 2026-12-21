@@ -141,9 +141,17 @@ interface Registration {
  * when a proxy breaks the event stream. Values are kept in memory, so the
  * getters never touch the network.
  */
+/**
+ * Set by the server when the app's client auth is in warn mode and the
+ * request had no valid token: it was served, but will be refused once the
+ * app enforces client auth.
+ */
+export const AUTH_WARNING_HEADER = 'X-Dbollo-Auth-Warning';
+
 export class DbolloClient {
   readonly options: ResolvedOptions;
   private readonly log: Logger;
+  private authWarned = false;
   private readonly fetchFn: typeof fetch;
   private readonly yaml: YamlParser | undefined;
   private readonly cache: LocalCache;
@@ -416,7 +424,8 @@ export class DbolloClient {
             failures.push(`${ns}: ${describe(e)}${this.cache.enabled ? ' (no local cache)' : ' (cache disabled)'}`);
             return;
           }
-          this.log.warn(`dbollo: server unavailable for ${ns}, using cached v${cached.version}: ${describe(e)}`);
+          const what = e instanceof HttpStatusError && e.status === 401 ? 'server refused the client token' : 'server unavailable';
+          this.log.warn(`dbollo: ${what} for ${ns}, using cached v${cached.version}: ${describe(e)}`);
           this.snaps.set(ns, cached);
         }
       }),
@@ -490,6 +499,14 @@ export class DbolloClient {
         redirect: 'follow',
       });
       clearTimeout(timer);
+      const warning = res.headers.get(AUTH_WARNING_HEADER);
+      if (warning && !this.authWarned) {
+        this.authWarned = true;
+        this.log.warn(
+          `dbollo: app ${this.options.app} served this client without a valid token (${warning}). ` +
+            'Set the token option to a client token from the console (app settings > access tokens) before the app switches to enforce',
+        );
+      }
       return { res, ctl, dispose };
     } catch (e) {
       dispose();

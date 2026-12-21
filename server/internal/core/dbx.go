@@ -444,6 +444,8 @@ var remoteMigrations = []func(db *DB) error{
 		}
 		return remoteAddColumn(db, "app_members", "source", "VARCHAR(16) NOT NULL DEFAULT ''")
 	},
+	// 3: instances remember whether they called without a client token
+	func(db *DB) error { return remoteAddColumn(db, "dbollo_instances", "anon", "INT NOT NULL DEFAULT 0") },
 }
 
 // remoteAddColumn adds a column unless the table already has it (a database

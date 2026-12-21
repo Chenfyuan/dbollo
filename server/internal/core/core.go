@@ -95,9 +95,11 @@ type Service struct {
 	cacheGen atomic.Int64
 	cl       *cluster // nil when standalone (SQLite)
 
-	closeOnce sync.Once
-	auth      authCache
-	loads     flight
+	closeOnce  sync.Once
+	auth       authCache
+	authPolicy AuthPolicy
+	tokenless  tokenless
+	loads      flight
 }
 
 // Metrics are simple counters exported on /metrics.
@@ -108,6 +110,10 @@ type Metrics struct {
 	PushesSent    atomic.Int64
 	WebhooksSent  atomic.Int64
 	WebhookErrors atomic.Int64
+	// client requests without a valid token to apps in warn or enforce
+	// mode, and those of them rejected (enforce)
+	Unauthenticated atomic.Int64
+	Rejected        atomic.Int64
 }
 
 // New builds the service and bootstraps default data.
@@ -116,7 +122,12 @@ func New(db *DB, c *secure.Cipher) (*Service, error) { return NewWithOptions(db,
 // NewWithOptions is New with cluster settings. On MySQL or PostgreSQL the
 // service joins the replicas sharing that database.
 func NewWithOptions(db *DB, c *secure.Cipher, opt Options) (*Service, error) {
+	if err := opt.ClientAuth.Validate(); err != nil {
+		return nil, err
+	}
+	opt.ClientAuth.fill()
 	s := &Service{DB: db, Cipher: c, Hub: push.New(), instances: newRegistry(), now: time.Now}
+	s.authPolicy = AuthPolicy{Default: mustMode(opt.ClientAuth.Default), Min: mustMode(opt.ClientAuth.Min)}
 	if err := db.WithInitLock(s.bootstrap); err != nil {
 		return nil, err
 	}
@@ -571,10 +582,39 @@ type App struct {
 	Name        string `json:"name"`
 	Description string `json:"description"`
 	Owner       string `json:"owner"`
-	ClientAuth  bool   `json:"clientAuth"`
-	CreatedAt   string `json:"createdAt"`
-	Role        string `json:"role,omitempty"`
-	Namespaces  int    `json:"namespaces"`
+	// ClientAuthMode is the app's own client auth mode: off, warn or
+	// enforce. ClientAuthEffective is what applies after the server-wide
+	// minimum, and ClientAuth is true when that is enforce (the meaning
+	// the field had before modes existed; requests may still set it
+	// instead of ClientAuthMode).
+	ClientAuth          bool   `json:"clientAuth"`
+	ClientAuthMode      string `json:"clientAuthMode"`
+	ClientAuthEffective string `json:"clientAuthEffective"`
+	// AnonymousClients counts live client instances that last called
+	// without a valid token.
+	AnonymousClients int    `json:"anonymousClients"`
+	CreatedAt        string `json:"createdAt"`
+	Role             string `json:"role,omitempty"`
+	Namespaces       int    `json:"namespaces"`
+
+	clientAuthSet bool // the request body had "clientAuth"
+}
+
+// UnmarshalJSON notes whether the body set clientAuth, so that an app
+// created without it gets the server's default mode rather than off.
+func (a *App) UnmarshalJSON(b []byte) error {
+	type plain App
+	var probe struct {
+		ClientAuth *bool `json:"clientAuth"`
+	}
+	if err := json.Unmarshal(b, (*plain)(a)); err != nil {
+		return err
+	}
+	if err := json.Unmarshal(b, &probe); err != nil {
+		return err
+	}
+	a.clientAuthSet = probe.ClientAuth != nil
+	return nil
 }
 
 var appIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_.\-]{1,63}$`)
@@ -606,16 +646,25 @@ func (s *Service) Apps(p *Principal) ([]App, error) {
 	out := []App{}
 	for rows.Next() {
 		var a App
-		if err := rows.Scan(&a.ID, &a.Name, &a.Description, &a.Owner, &a.ClientAuth, &a.CreatedAt, &a.Namespaces); err != nil {
+		var mode int
+		if err := rows.Scan(&a.ID, &a.Name, &a.Description, &a.Owner, &mode, &a.CreatedAt, &a.Namespaces); err != nil {
 			return nil, err
 		}
+		a.ClientAuthMode = authFromDB(mode)
+		s.fillAuth(&a)
 		out = append(out, a)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	set := make(map[string]bool, len(out))
+	for _, a := range out {
+		set[a.ID] = true
+	}
+	anon := s.anonymousClients(set)
 	for i := range out {
 		out[i].Role = s.RoleOf(p, out[i].ID)
+		out[i].AnonymousClients = anon[out[i].ID]
 	}
 	return out, nil
 }
@@ -626,13 +675,20 @@ func (s *Service) GetApp(p *Principal, id string) (*App, error) {
 		return nil, err
 	}
 	var a App
+	var mode int
 	err := s.DB.QueryRow(`SELECT id, name, description, owner, client_auth, created_at, (SELECT COUNT(*) FROM namespaces WHERE app_id = apps.id) FROM apps WHERE id = ?`, id).
-		Scan(&a.ID, &a.Name, &a.Description, &a.Owner, &a.ClientAuth, &a.CreatedAt, &a.Namespaces)
+		Scan(&a.ID, &a.Name, &a.Description, &a.Owner, &mode, &a.CreatedAt, &a.Namespaces)
 	if err == sql.ErrNoRows {
 		return nil, ErrNotFound
 	}
+	if err != nil {
+		return nil, err
+	}
+	a.ClientAuthMode = authFromDB(mode)
+	s.fillAuth(&a)
+	a.AnonymousClients = s.anonymousClients(map[string]bool{id: true})[id]
 	a.Role = s.RoleOf(p, id)
-	return &a, err
+	return &a, nil
 }
 
 // CreateApp creates an app with a default cluster in each env and a
@@ -648,6 +704,11 @@ func (s *Service) CreateApp(p *Principal, a App) (*App, error) {
 	if strings.TrimSpace(a.Name) == "" {
 		a.Name = a.ID
 	}
+	mode, err := s.resolveCreateAuth(a)
+	if err != nil {
+		return nil, err
+	}
+	a.ClientAuthMode = mode
 	envs, err := s.Envs()
 	if err != nil {
 		return nil, err
@@ -658,7 +719,7 @@ func (s *Service) CreateApp(p *Principal, a App) (*App, error) {
 		return nil, err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(`INSERT INTO apps(id, name, description, owner, client_auth, created_at) VALUES(?,?,?,?,?,?)`, a.ID, a.Name, a.Description, p.User, a.ClientAuth, now); err != nil {
+	if _, err := tx.Exec(`INSERT INTO apps(id, name, description, owner, client_auth, created_at) VALUES(?,?,?,?,?,?)`, a.ID, a.Name, a.Description, p.User, authToDB(mode), now); err != nil {
 		if isUnique(err) {
 			return nil, conflict("AppId %s 已存在", a.ID)
 		}
@@ -678,18 +739,47 @@ func (s *Service) CreateApp(p *Principal, a App) (*App, error) {
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
-	s.audit(p, "app.create", Scope{App: a.ID}, a)
+	s.audit(p, "app.create", Scope{App: a.ID}, map[string]any{"id": a.ID, "name": a.Name, "description": a.Description, "clientAuthMode": mode})
 	return s.GetApp(p, a.ID)
 }
 
-// UpdateApp changes name, description and client auth.
+// UpdateApp changes name, description and client auth. A request that
+// sets neither clientAuthMode nor clientAuth keeps the current mode.
 func (s *Service) UpdateApp(p *Principal, a App) error {
 	if err := s.need(p, a.ID, RoleOwner); err != nil {
 		return err
 	}
-	_, err := s.DB.Exec(`UPDATE apps SET name = ?, description = ?, client_auth = ? WHERE id = ?`, a.Name, a.Description, a.ClientAuth, a.ID)
+	var cur int
+	if err := s.DB.QueryRow(`SELECT client_auth FROM apps WHERE id = ?`, a.ID).Scan(&cur); err != nil {
+		if err == sql.ErrNoRows {
+			return ErrNotFound
+		}
+		return err
+	}
+	old := authFromDB(cur)
+	mode := old
+	switch {
+	case a.ClientAuthMode != "":
+		m, err := ParseAuthMode(a.ClientAuthMode)
+		if err != nil {
+			return err
+		}
+		mode = m
+	case a.clientAuthSet && a.ClientAuth:
+		mode = AuthEnforce
+	case a.clientAuthSet:
+		mode = AuthOff
+	}
+	if strings.TrimSpace(a.Name) == "" {
+		a.Name = a.ID
+	}
+	_, err := s.DB.Exec(`UPDATE apps SET name = ?, description = ?, client_auth = ? WHERE id = ?`, a.Name, a.Description, authToDB(mode), a.ID)
 	if err == nil {
-		s.audit(p, "app.update", Scope{App: a.ID}, a)
+		detail := map[string]any{"name": a.Name, "description": a.Description, "clientAuthMode": mode}
+		if mode != old {
+			detail["oldClientAuthMode"] = old
+		}
+		s.audit(p, "app.update", Scope{App: a.ID}, detail)
 		s.invalidateApp(a.ID)
 	}
 	return err
@@ -1022,6 +1112,11 @@ type Overview struct {
 	ActiveGrays     int `json:"activeGrays"`
 	OnlineInstances int `json:"onlineInstances"`
 	Watchers        int `json:"watchers"`
+	// Client auth: the server-wide policy, how many visible apps do not
+	// enforce it yet, and how many live instances call without a token.
+	ClientAuth         AuthPolicy `json:"clientAuth"`
+	AppsWithoutAuth    int        `json:"appsWithoutAuth"`
+	AnonymousInstances int        `json:"anonymousInstances"`
 }
 
 // Overview counts things visible to p.
@@ -1030,7 +1125,7 @@ func (s *Service) Overview(p *Principal) (*Overview, error) {
 	if err != nil {
 		return nil, err
 	}
-	o := &Overview{Apps: len(ids), Watchers: s.Hub.Count()}
+	o := &Overview{Apps: len(ids), Watchers: s.Hub.Count(), ClientAuth: s.authPolicy}
 	if len(ids) == 0 {
 		return o, nil
 	}
@@ -1049,6 +1144,18 @@ func (s *Service) Overview(p *Principal) (*Overview, error) {
 		set[id] = true
 	}
 	o.OnlineInstances = s.countOnline(set)
+	for _, n := range s.anonymousClients(set) {
+		o.AnonymousInstances += n
+	}
+	if rows, err := s.DB.Query(`SELECT client_auth FROM apps WHERE id IN (`+in+`)`, args...); err == nil {
+		for rows.Next() {
+			var m int
+			if rows.Scan(&m) == nil && s.effectiveAuth(authFromDB(m)) != AuthEnforce {
+				o.AppsWithoutAuth++
+			}
+		}
+		rows.Close()
+	}
 	return o, nil
 }
 

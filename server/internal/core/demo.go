@@ -39,7 +39,7 @@ func (s *Service) seedDemo(adminUser string) error {
 	}
 
 	// order-service: properties, secrets, schema, approval in PRO
-	_, e := s.CreateApp(admin, App{ID: "order-service", Name: "订单服务", Description: "下单、支付回调与订单状态流转"})
+	_, e := s.CreateApp(admin, App{ID: "order-service", Name: "订单服务", Description: "下单、支付回调与订单状态流转", ClientAuthMode: AuthWarn})
 	step(e)
 	step(s.SetMember(admin, "order-service", "lihua", RoleEditor))
 	step(s.SetMember(admin, "order-service", "wangfang", RoleOwner))
@@ -82,7 +82,7 @@ func (s *Service) seedDemo(adminUser string) error {
 	step(e)
 
 	// payment-gateway: json with schema, cluster override
-	_, e = s.CreateApp(admin, App{ID: "payment-gateway", Name: "支付网关", Description: "对接微信、支付宝和银联", ClientAuth: true})
+	_, e = s.CreateApp(admin, App{ID: "payment-gateway", Name: "支付网关", Description: "对接微信、支付宝和银联", ClientAuthMode: AuthEnforce})
 	step(e)
 	step(s.CreateNamespace(admin, Namespace{App: "payment-gateway", Name: "channels", Format: "json", Description: "支付渠道路由",
 		Schema: `{"type":"object","required":["defaultChannel","timeoutMs"],"properties":{"defaultChannel":{"enum":["wechat","alipay","unionpay"]},"timeoutMs":{"type":"integer","minimum":500,"maximum":10000},"channels":{"type":"array"}}}`}))
@@ -102,7 +102,7 @@ func (s *Service) seedDemo(adminUser string) error {
 	pub(sh, "上海机房优先走支付宝", nil)
 
 	// search-service: gray release in progress
-	_, e = s.CreateApp(admin, App{ID: "search-service", Name: "商品搜索", Description: "搜索召回与排序"})
+	_, e = s.CreateApp(admin, App{ID: "search-service", Name: "商品搜索", Description: "搜索召回与排序", ClientAuthMode: AuthOff})
 	step(e)
 	step(s.SetMember(admin, "search-service", "lihua", RoleOwner))
 	for _, env := range []string{"DEV", "PRO"} {
@@ -128,7 +128,7 @@ func (s *Service) seedDemo(adminUser string) error {
 		_, _ = s.FetchConfig(Scope{"order-service", "PRO", "default", "application"}, ClientInfo{ID: fmt.Sprintf("order-%d", i), IP: fmt.Sprintf("10.20.1.%d", 20+i), Labels: []string{"zone-a"}}, false)
 	}
 	// infra-common: a public namespace that other apps associate and override
-	_, e = s.CreateApp(admin, App{ID: "infra-common", Name: "基础设施公共配置", Description: "Redis、MQ 等多个服务共用的连接参数"})
+	_, e = s.CreateApp(admin, App{ID: "infra-common", Name: "基础设施公共配置", Description: "Redis、MQ 等多个服务共用的连接参数", ClientAuthMode: AuthEnforce})
 	step(e)
 	step(s.SetMember(admin, "infra-common", "wangfang", RoleOwner))
 	step(s.CreateNamespace(admin, Namespace{App: "infra-common", Name: "common.redis", Public: true, Description: "公共 Redis 连接参数，关联后可按应用覆盖"}))

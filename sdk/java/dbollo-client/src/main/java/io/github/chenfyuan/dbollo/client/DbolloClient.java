@@ -67,6 +67,12 @@ import java.util.concurrent.locks.ReentrantLock;
 public final class DbolloClient implements AutoCloseable {
 
     private static final System.Logger LOG = System.getLogger("io.github.chenfyuan.dbollo");
+
+    /**
+     * Set by the server when the app's client auth is in warn mode and the request had no valid token:
+     * it was served, but will be refused once the app enforces client auth.
+     */
+    public static final String AUTH_WARNING_HEADER = "X-Dbollo-Auth-Warning";
     private static final Duration MIN_BACKOFF = Duration.ofSeconds(1);
     private static final int BROKEN_STREAMS_BEFORE_FALLBACK = 3;
 
@@ -74,6 +80,7 @@ public final class DbolloClient implements AutoCloseable {
     }
 
     private final DbolloOptions opt;
+    private final java.util.concurrent.atomic.AtomicBoolean authWarned = new java.util.concurrent.atomic.AtomicBoolean();
     private final HttpClient http;
     private final LocalCache cache;
     private final Map<String, ConfigSnapshot> snaps = new ConcurrentHashMap<>();
@@ -351,8 +358,10 @@ public final class DbolloClient implements AutoCloseable {
                     failures.add(ns + ": " + describe(e) + (cache.enabled() ? " (no local cache)" : " (cache disabled)"));
                     continue;
                 }
-                LOG.log(Level.WARNING, "dbollo: server unavailable for {0}, using cached v{1}: {2}",
-                        ns, cached.version(), describe(e));
+                String what = e instanceof HttpStatusException hs && hs.status() == 401
+                        ? "server refused the client token" : "server unavailable";
+                LOG.log(Level.WARNING, "dbollo: {0} for {1}, using cached v{2}: {3}",
+                        what, ns, cached.version(), describe(e));
                 snaps.put(ns, cached);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
@@ -418,6 +427,17 @@ public final class DbolloClient implements AutoCloseable {
         }
     }
 
+    /** Logs the server's warn-mode client auth warning, once per client. */
+    private void authWarning(HttpResponse<?> resp) {
+        resp.headers().firstValue(AUTH_WARNING_HEADER).ifPresent(w -> {
+            if (authWarned.compareAndSet(false, true)) {
+                LOG.log(Level.WARNING, "dbollo: app {0} served this client without a valid token ({1}). Set the token "
+                        + "option (dbollo.token in Spring Boot) to a client token from the console (app settings > access tokens) "
+                        + "before the app switches to enforce", opt.app(), w);
+            }
+        });
+    }
+
     private HttpRequest.Builder request(URI uri) {
         HttpRequest.Builder b = HttpRequest.newBuilder(uri)
                 .header("User-Agent", "dbollo-java/" + version())
@@ -479,6 +499,7 @@ public final class DbolloClient implements AutoCloseable {
             rb.header("If-None-Match", etag);
         }
         HttpResponse<String> resp = http.send(rb.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        authWarning(resp);
         if (resp.statusCode() == 304) {
             return null;
         }
@@ -675,6 +696,7 @@ public final class DbolloClient implements AutoCloseable {
                 .header("Cache-Control", "no-cache")
                 .build();
         HttpResponse<InputStream> resp = http.send(req, HttpResponse.BodyHandlers.ofInputStream());
+        authWarning(resp);
         InputStream in = resp.body();
         int st = resp.statusCode();
         if (st != 200) {
@@ -750,6 +772,7 @@ public final class DbolloClient implements AutoCloseable {
         URI uri = URI.create(opt.server() + "/v1/notifications?" + watchQuery() + "&timeout=" + secs);
         HttpRequest req = request(uri).timeout(opt.longPollTimeout().plusSeconds(15)).build();
         HttpResponse<String> resp = http.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        authWarning(resp);
         if (resp.statusCode() == 304) {
             connected = true;
             return;

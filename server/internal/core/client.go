@@ -19,6 +19,10 @@ type ClientInfo struct {
 	ID     string   `json:"id"`
 	IP     string   `json:"ip"`
 	Labels []string `json:"labels"`
+	// Anonymous: the request had no valid client token for its app. The
+	// console flags such instances so owners can find them before they
+	// switch client auth to enforce.
+	Anonymous bool `json:"-"`
 }
 
 type nsCache struct {
@@ -157,24 +161,6 @@ type ClientConfig struct {
 	Layers []Layer `json:"layers,omitempty"`
 }
 
-// ClientAuth checks a client token against the app's policy. It returns
-// whether the caller may receive decrypted secrets.
-func (s *Service) ClientAuth(app, env, token string) (bool, error) {
-	required, err := s.appRequiresAuth(app)
-	if err != nil {
-		return false, err
-	}
-	ok := false
-	if token != "" {
-		tApp, tEnv, found := s.lookupToken(token)
-		ok = found && tApp == app && (tEnv == "" || tEnv == env)
-	}
-	if required && !ok {
-		return false, ErrForbidden
-	}
-	return ok, nil
-}
-
 // FetchConfig resolves a namespace for one client and records the instance.
 func (s *Service) FetchConfig(sc Scope, ci ClientInfo, authorized bool) (*ClientConfig, error) {
 	s.Metrics.Fetches.Add(1)
@@ -310,7 +296,11 @@ func (s *Service) touchLayers(sc Scope, ci ClientInfo, r *resolved, watching boo
 	s.instances.touch(Scope{sc.App, sc.Env, r.Served, sc.NS}, ci, &Release{ID: r.ID, Version: r.Version}, r.Gray, now, watching)
 	if r.Link != "" && r.pub != nil {
 		pc := r.Layers[0]
-		s.instances.touch(Scope{r.Link, sc.Env, pc.Cluster, sc.NS}, ci, r.pub, pc.Gray, now, watching)
+		// the client authenticates against its own app, not the public
+		// namespace's owner, so it is not flagged there
+		pci := ci
+		pci.Anonymous = false
+		s.instances.touch(Scope{r.Link, sc.Env, pc.Cluster, sc.NS}, pci, r.pub, pc.Gray, now, watching)
 	}
 }
 
@@ -382,6 +372,7 @@ type Instance struct {
 	Version   int64    `json:"version"`
 	Gray      bool     `json:"gray"`
 	Watching  bool     `json:"watching"`
+	Anonymous bool     `json:"anonymous"` // last call had no valid client token
 	LastSeen  string   `json:"lastSeen"`
 	seen      time.Time
 	scope     Scope
@@ -444,10 +435,11 @@ func (r *instanceRegistry) touch(sc Scope, ci ClientInfo, rel *Release, gray boo
 		}
 		r.m[k] = in
 	}
-	if !sameLabels(in.Labels, ci.Labels) || in.Gray != gray || (watching && !in.Watching) {
+	if !sameLabels(in.Labels, ci.Labels) || in.Gray != gray || (watching && !in.Watching) || in.Anonymous != ci.Anonymous {
 		changed = true
 	}
 	in.Labels = ci.Labels
+	in.Anonymous = ci.Anonymous
 	if rel != nil {
 		if in.ReleaseID != rel.ID {
 			changed = true

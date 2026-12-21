@@ -17,7 +17,9 @@ describe('against a real Dbollo server', { skip: bin.skip }, () => {
   before(async () => {
     tmp = await mkdtemp(join(tmpdir(), 'dbollo-node-it-'));
     server = await DbolloTestServer.start(bin.path!, join(tmp, 'server'));
-    await server.createApp('shop');
+    // "shop" lets tokenless clients in (they get everything but secrets);
+    // new apps enforce client auth by default, see the client auth tests
+    await server.createApp('shop', 'off');
     await server.setItem('shop', 'DEV', 'application', 'greeting', 'hello');
     await server.setItem('shop', 'DEV', 'application', 'pool.size', '8');
     await server.setItem('shop', 'DEV', 'application', 'db.password', 's3cret', true);
@@ -164,22 +166,50 @@ describe('against a real Dbollo server', { skip: bin.skip }, () => {
     }
   });
 
-  test('an app requiring client auth rejects a missing token', async () => {
-    await server.createApp('locked');
+  test('new apps require a client token by default', async () => {
+    await server.createApp('locked'); // the server's default: enforce
     await server.setItem('locked', 'DEV', 'application', 'k', 'v');
+    await server.setItem('locked', 'DEV', 'application', 'pw', 's3cret', true);
     await server.publish('locked', 'DEV', 'application');
-    await server.requireClientAuth('locked');
     await assert.rejects(
       DbolloClient.start({ server: server.url, app: 'locked', env: 'DEV', logger: quietLogger }),
-      (e: unknown) => e instanceof DbolloError && /HTTP 401/.test(e.message),
+      (e: unknown) => e instanceof DbolloError && /HTTP 401/.test(e.message) && /访问令牌/.test(e.message),
     );
     const token = await server.createClientToken('locked');
-    const c = await DbolloClient.start({ server: server.url, app: 'locked', env: 'DEV', token, logger: quietLogger });
+    for (const transport of ['sse', 'long-polling'] as const) {
+      const c = await DbolloClient.start({ server: server.url, app: 'locked', env: 'DEV', token, transport, longPollTimeoutMs: 1000, logger: quietLogger });
+      try {
+        assert.equal(c.get('application', 'pw'), 's3cret');
+        await until(() => c.connected, `${transport} connected with a token`, WAIT);
+        await server.setItem('locked', 'DEV', 'application', 'k', `v-${transport}`);
+        await server.publish('locked', 'DEV', 'application');
+        await until(() => c.get('application', 'k') === `v-${transport}`, `${transport} push`, WAIT);
+      } finally {
+        await c.close();
+      }
+    }
+  });
+
+  test('warn mode serves tokenless clients and logs once', async () => {
+    await server.createApp('watched', 'warn');
+    await server.setItem('watched', 'DEV', 'application', 'k', 'v');
+    await server.publish('watched', 'DEV', 'application');
+    const warnings: string[] = [];
+    const logger = { ...quietLogger, warn: (m: string) => void warnings.push(m) };
+    const c = await DbolloClient.start({ server: server.url, app: 'watched', env: 'DEV', logger });
     try {
       assert.equal(c.get('application', 'k'), 'v');
+      await until(() => c.connected, 'connected', WAIT);
+      await c.refresh();
     } finally {
       await c.close();
     }
+    assert.equal(warnings.filter((m) => m.includes('without a valid token')).length, 1, warnings.join('\n'));
+    await server.setClientAuth('watched', 'enforce');
+    await assert.rejects(
+      DbolloClient.start({ server: server.url, app: 'watched', env: 'DEV', logger: quietLogger }),
+      (e: unknown) => e instanceof DbolloError && /HTTP 401/.test(e.message),
+    );
   });
 
   test('survives a server outage, starts from cache and resyncs', async () => {

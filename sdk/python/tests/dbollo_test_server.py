@@ -16,7 +16,7 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Dict, Optional
 from urllib.parse import quote
 
 import pytest
@@ -106,11 +106,15 @@ class DbolloTestServer:
     def _ns(self, app: str, env: str, ns: str) -> str:
         return f"/api/apps/{_seg(app)}/envs/{_seg(env)}/clusters/default/namespaces/{_seg(ns)}"
 
-    def create_app(self, app: str) -> None:
-        self.call("POST", "/api/apps", {"id": app, "name": app})
+    def create_app(self, app: str, client_auth: Optional[str] = None) -> None:
+        """client_auth: off, warn or enforce; None keeps the server's default (enforce)."""
+        body: Dict[str, Any] = {"id": app, "name": app}
+        if client_auth:
+            body["clientAuthMode"] = client_auth
+        self.call("POST", "/api/apps", body)
 
-    def require_client_auth(self, app: str) -> None:
-        self.call("PUT", f"/api/apps/{_seg(app)}", {"name": app, "clientAuth": True})
+    def set_client_auth(self, app: str, mode: str) -> None:
+        self.call("PUT", f"/api/apps/{_seg(app)}", {"name": app, "clientAuthMode": mode})
 
     def create_namespace(self, app: str, ns: str, fmt: str) -> None:
         self.call("POST", f"/api/apps/{_seg(app)}/namespaces", {"name": ns, "format": fmt})

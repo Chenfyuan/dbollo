@@ -696,7 +696,7 @@ function Instances({ base }: { base: string }) {
           <TableCell className="font-mono text-[13px]">{i.ip}</TableCell>
           <TableCell><Chips items={i.labels || []} /></TableCell>
           <TableCell><span className="inline-flex items-center gap-1.5"><span className="font-mono text-[13px]">v{i.version}</span>{i.gray && <Tag tone="amber">灰度</Tag>}</span></TableCell>
-          <TableCell>{i.watching ? <Tag tone="green"><span className="size-1.5 animate-pulse rounded-full bg-emerald-500" />实时推送</Tag> : <Tag>轮询</Tag>}</TableCell>
+          <TableCell><div className="flex flex-wrap gap-1.5">{i.watching ? <Tag tone="green"><span className="size-1.5 animate-pulse rounded-full bg-emerald-500" />实时推送</Tag> : <Tag>轮询</Tag>}{i.anonymous && <Tag tone="amber" title="最近一次请求没有带本应用的有效 client 令牌"><Icon name="unlock" size={11} />未带令牌</Tag>}</div></TableCell>
           <TableCell className="pr-5 text-xs text-muted-foreground">{timeAgo(i.lastSeen)}</TableCell>
         </TableRow>))}</TableBody>
     </Table>

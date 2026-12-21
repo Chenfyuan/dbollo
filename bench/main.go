@@ -258,7 +258,9 @@ func nsPath(base, ns string) string {
 // published once.
 func (b *bench) setup(n int) {
 	c, base := b.admins[0], b.urls[0]
-	code, data := call(c, "POST", base+"/api/apps", map[string]string{"id": app, "name": "dbollo-bench"})
+	// client auth off: the numbers measure fetch and push, and stay
+	// comparable with earlier runs (new apps enforce it by default)
+	code, data := call(c, "POST", base+"/api/apps", map[string]string{"id": app, "name": "dbollo-bench", "clientAuthMode": "off"})
 	if code != 200 && !bytes.Contains(data, []byte("已存在")) && code != 409 {
 		log.Fatalf("create app: %d %s", code, data)
 	}

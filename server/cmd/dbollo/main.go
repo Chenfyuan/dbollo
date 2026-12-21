@@ -44,12 +44,19 @@ func main() {
 	advertise := flag.String("advertise", envOr("DBOLLO_ADVERTISE", ""), "address of this replica shown in the console")
 	shutdownDelay := flag.Duration("shutdown-delay", envDuration("DBOLLO_SHUTDOWN_DELAY", 0), "on SIGTERM, keep serving this long with /healthz failing before closing change streams, so load balancers stop routing here first (e.g. 5s in Kubernetes)")
 	authConfig := flag.String("auth-config", envOr("DBOLLO_AUTH_CONFIG", ""), "YAML file with single sign-on providers (OIDC, OAuth2, CAS, LDAP); see docs/SSO.md")
+	authDefault := flag.String("client-auth-default", envOr("DBOLLO_CLIENT_AUTH_DEFAULT", "enforce"), "client auth mode of new apps that do not choose one: enforce (clients need a token), warn (tokenless clients are served but flagged) or off")
+	authMin := flag.String("client-auth-min", envOr("DBOLLO_CLIENT_AUTH_MIN", "off"), "raise every app to at least this client auth mode (off, warn or enforce); use warn to find tokenless clients of all apps before enforcing")
 	demo := flag.Bool("demo", false, "load sample apps into an empty instance")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
 	if *showVersion {
 		fmt.Println("dbollo", version)
 		return
+	}
+
+	policy := core.AuthPolicy{Default: *authDefault, Min: *authMin}
+	if err := policy.Validate(); err != nil {
+		log.Fatalf("-client-auth-default / -client-auth-min: %v", err)
 	}
 
 	clustered := strings.HasPrefix(*dsn, "mysql://") || strings.HasPrefix(*dsn, "postgres://") || strings.HasPrefix(*dsn, "postgresql://")
@@ -95,7 +102,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("database %s: %v", core.RedactDSN(where), err)
 	}
-	svc, err := core.NewWithOptions(db, cipher, core.Options{NodeID: *nodeID, Addr: *advertise, Version: version})
+	svc, err := core.NewWithOptions(db, cipher, core.Options{NodeID: *nodeID, Addr: *advertise, Version: version, ClientAuth: policy})
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -113,6 +120,9 @@ func main() {
 		BaseContext:       func(net.Listener) context.Context { return baseCtx },
 		Handler:           api,
 		ReadHeaderTimeout: 10 * time.Second,
+	}
+	if p := svc.ClientAuthPolicy(); p.Min != core.AuthOff {
+		log.Printf("client auth: every app is raised to at least %q (-client-auth-min)", p.Min)
 	}
 	go func() {
 		log.Printf("Dbollo %s listening on %s (database: %s, %s)", version, *addr, db.Dialect, core.RedactDSN(where))

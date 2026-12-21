@@ -18,8 +18,8 @@ const (
 )
 
 type appAuth struct {
-	required bool
-	at       time.Time
+	mode string // stored mode, before the server-wide minimum
+	at   time.Time
 }
 
 type tokenAuth struct {
@@ -33,24 +33,25 @@ type authCache struct {
 	touched sync.Map // token hash -> time.Time of the last last_used_at write
 }
 
-func (s *Service) appRequiresAuth(app string) (bool, error) {
+func (s *Service) appAuthMode(app string) (string, error) {
 	v, cached := s.auth.apps.Load(app)
 	if cached && time.Since(v.(appAuth).at) < authTTL {
-		return v.(appAuth).required, nil
+		return v.(appAuth).mode, nil
 	}
-	var required bool
-	err := s.DB.QueryRow(`SELECT client_auth FROM apps WHERE id = ?`, app).Scan(&required)
+	var stored int
+	err := s.DB.QueryRow(`SELECT client_auth FROM apps WHERE id = ?`, app).Scan(&stored)
 	if err == sql.ErrNoRows {
-		return false, ErrNotFound
+		return "", ErrNotFound
 	}
 	if err != nil {
 		if cached { // database unreachable: keep the last answer
-			return v.(appAuth).required, nil
+			return v.(appAuth).mode, nil
 		}
-		return false, err
+		return "", err
 	}
-	s.auth.apps.Store(app, appAuth{required: required, at: time.Now()})
-	return required, nil
+	mode := authFromDB(stored)
+	s.auth.apps.Store(app, appAuth{mode: mode, at: time.Now()})
+	return mode, nil
 }
 
 // lookupToken returns the app and env a token belongs to; ok is false for

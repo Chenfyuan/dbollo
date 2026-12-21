@@ -348,6 +348,8 @@ cd web && npm ci && npm run dev    # Vite 開発サーバー。/api と /v1 を�
 
 すべての SDK が SSE プッシュ、変更コールバック、グレーラベル、アクセストークン、ローカルキャッシュによるフォールバックに対応しています。各 SDK の README は中国語です。
 
+**新しく作成したアプリは、デフォルトでクライアントにトークンを要求します。** コンソールの「アプリ設定 → アクセストークン」で client スコープのトークンを作成し、環境変数 `DBOLLO_TOKEN` で SDK に渡してください。トークンのないリクエストは 401 になります。既存アプリの設定はアップグレード後も変わりません。3 つのモード（enforce / warn / off）と既存アプリの移行手順は[クライアント認証ガイド（英語）](docs/CLIENT-AUTH.en.md)を参照してください。
+
 ### Go
 
 ```bash
@@ -534,6 +536,8 @@ Claude Desktop、Cursor、VS Code の設定、ツール一覧、マスクのル�
 | `-master-key-file` | `DBOLLO_MASTER_KEY_FILE` | | マスターキー（16 進 64 文字）をファイルから読む。Kubernetes Secret のマウント向け |
 | `-node-id` | `DBOLLO_NODE_ID` | ホスト名 + ランダムな接尾辞 | `/api/cluster` と `/healthz` に表示されるレプリカ名 |
 | `-advertise` | `DBOLLO_ADVERTISE` | | このレプリカの外部アドレス（表示専用） |
+| `-client-auth-default` | `DBOLLO_CLIENT_AUTH_DEFAULT` | `enforce` | モードを指定せずに作成したアプリのクライアント認証モード：`enforce`（トークン必須）、`warn`（トークンなしでも取得できるがコンソールで警告表示）、`off`。[ガイド](docs/CLIENT-AUTH.en.md) |
+| `-client-auth-min` | `DBOLLO_CLIENT_AUTH_MIN` | `off` | すべてのアプリに適用する最低モード。`warn` で全アプリのトークンなしクライアントを洗い出し、`enforce` で全体を強制 |
 | `-shutdown-delay` | `DBOLLO_SHUTDOWN_DELAY` | `0` | SIGTERM を受けたら `/healthz` を 503 にして新しい購読を断り、この時間だけ処理を続けてから購読を閉じて終了する。ロードバランサーが先にこのレプリカを外せるようにするため。Kubernetes マニフェストでは `5s` |
 | `-auth-config` | `DBOLLO_AUTH_CONFIG` | | シングルサインオン（OIDC / OAuth2、CAS、LDAP）の YAML 設定ファイル。秘密情報は `${環境変数}` と書ける。[docs/SSO.en.md](docs/SSO.en.md)（英語）を参照 |
 | `-demo` | | `false` | 空のデータベースにデモデータを投入 |
@@ -696,7 +700,7 @@ make bench          # 完全なベンチマーク（docs/BENCHMARK.en.md）。�
 | クラスター | レプリカ間プッシュ、インスタンス一覧の共有、唯一のリーダーと引き継ぎ、予約公開が 1 回だけ実行されること、同時起動と同時公開、異なるマスターキーの拒否、3 プロセスのフェイルオーバー |
 | sso | 設定の解析と `${VAR}`、グループからロールへの対応付け、クレーム、CAS 応答の解析。偽の認証基盤に対する OIDC / OAuth2 / CAS の一連のログイン（偽のコールバック、state の再利用、nonce の誤り、外部へのリダイレクト）。OpenLDAP での LDAP。`deploy/sso-dev` で実際の Keycloak、CAS、OpenLDAP に対する E2E |
 | formats | properties の往復変換、各形式の検証、差分、JSON / YAML / text のマージ |
-| SDK | Go、Java（26 件）、Python（27 件）、Node.js（29 件）：グレープッシュ、機密設定とトークン、ロングポーリング、認証、サーバー停止中のキャッシュ起動と再接続、プッシュ遅延 |
+| SDK | Go、Java（27 件）、Python（28 件）、Node.js（30 件）：グレープッシュ、機密設定とトークン、ロングポーリング、認証、サーバー停止中のキャッシュ起動と再接続、プッシュ遅延 |
 | web | パスのエスケープ、グレールールとリリースウィンドウの表示文言、時刻の書式、エラーオブジェクト |
 
 ## ディレクトリ構成

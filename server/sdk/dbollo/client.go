@@ -89,7 +89,18 @@ type Client struct {
 	cancel    context.CancelFunc
 	done      chan struct{}
 	connected bool
+	warned    atomic.Bool // logged the server's client auth warning
 }
+
+// ErrUnauthorized is returned (wrapped) when the server refuses the
+// request because the app requires a client token and Options.Token is
+// missing, unknown, or for another app or environment.
+var ErrUnauthorized = errors.New("dbollo: client token required or invalid")
+
+// AuthWarningHeader is set by the server when the app's client auth is in
+// warn mode and the request had no valid token: it was served this time,
+// but will be refused once the app enforces client auth.
+const AuthWarningHeader = "X-Dbollo-Auth-Warning"
 
 // New loads all namespaces and starts watching for changes.
 func New(opt Options) (*Client, error) {
@@ -127,7 +138,11 @@ func New(opt Options) (*Client, error) {
 			if cerr != nil {
 				return nil, fmt.Errorf("dbollo: load %s: %w (no local cache)", ns, err)
 			}
-			opt.Logf("dbollo: server unavailable for %s, using cached v%d: %v", ns, cached.Version, err)
+			if errors.Is(err, ErrUnauthorized) {
+				opt.Logf("dbollo: server refused %s (check Options.Token), using cached v%d: %v", ns, cached.Version, err)
+			} else {
+				opt.Logf("dbollo: server unavailable for %s, using cached v%d: %v", ns, cached.Version, err)
+			}
 			s = cached
 		}
 		c.snaps[ns] = s
@@ -215,7 +230,30 @@ func (c *Client) request(ctx context.Context, u string) (*http.Response, error) 
 	if c.opt.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.opt.Token)
 	}
-	return c.opt.HTTPClient.Do(req)
+	resp, err := c.opt.HTTPClient.Do(req)
+	if err == nil {
+		if w := resp.Header.Get(AuthWarningHeader); w != "" && c.warned.CompareAndSwap(false, true) {
+			c.opt.Logf("dbollo: WARNING: app %s served this client without a valid token (%s). Set Options.Token to a client token from the console (app settings > access tokens) before the app switches to enforce", c.opt.App, w)
+		}
+	}
+	return resp, err
+}
+
+// statusError turns a non-200 answer into an error carrying the server's
+// message; 401 wraps ErrUnauthorized.
+func statusError(resp *http.Response) error {
+	b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+	msg := strings.TrimSpace(string(b))
+	var e struct {
+		Error string `json:"error"`
+	}
+	if json.Unmarshal(b, &e) == nil && e.Error != "" {
+		msg = e.Error
+	}
+	if resp.StatusCode == http.StatusUnauthorized {
+		return fmt.Errorf("%w (HTTP 401: %s)", ErrUnauthorized, msg)
+	}
+	return fmt.Errorf("HTTP %d: %s", resp.StatusCode, msg)
 }
 
 func (c *Client) fetch(ctx context.Context, ns string) (*Snapshot, error) {
@@ -229,8 +267,7 @@ func (c *Client) fetch(ctx context.Context, ns string) (*Snapshot, error) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
+		return nil, statusError(resp)
 	}
 	var s Snapshot
 	if err := json.NewDecoder(resp.Body).Decode(&s); err != nil {
@@ -315,7 +352,7 @@ func (c *Client) watchOnce(ctx context.Context) (connected bool, err error) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
-		return false, fmt.Errorf("HTTP %d", resp.StatusCode)
+		return false, statusError(resp)
 	}
 	c.setConnected(true)
 	watchdog.Reset(c.opt.IdleTimeout)

@@ -95,7 +95,9 @@ func publish(v string) error {
 func setup() {
 	_, code, _ := call("GET", "/api/apps/"+*app, nil)
 	if code == 404 {
-		must(call("POST", "/api/apps", map[string]string{"id": *app, "name": *app}))
+		// client auth off: the soak test is about pushes surviving restarts,
+		// and its probes read without a token (new apps enforce it by default)
+		must(call("POST", "/api/apps", map[string]string{"id": *app, "name": *app, "clientAuthMode": "off"}))
 		log.Printf("created app %s", *app)
 	}
 	if err := publish(fmt.Sprintf("init-%d", time.Now().UnixNano())); err != nil {

@@ -54,7 +54,7 @@ DbolloClient client = DbolloClient.start(DbolloOptions.builder()
         .app("order-service")
         .env("PRO")
         .namespaces("application", "risk-rules")
-        .token(System.getenv("DBOLLO_TOKEN"))      // 读取敏感配置、或应用开启了客户端鉴权时需要
+        .token(System.getenv("DBOLLO_TOKEN"))      // client 令牌：新应用默认要求；读取敏感配置也需要
         .labels("canary")                          // 参与标签灰度，可选
         .cacheDir(Path.of("/var/cache/dbollo"))    // 本地缓存，服务端不可用时兜底
         .build());
@@ -82,6 +82,8 @@ client.close();
 - 回调在单独的线程里按顺序执行，一个回调抛异常不影响其他回调。
 - 本地缓存文件与 Go SDK 格式相同（`应用+环境+集群+命名空间.json`，权限 600），两种 SDK 可以共用一个缓存目录。
 - 未带令牌时敏感配置不会下发，`getSnapshot(ns).get().redacted()` 会列出被隐藏的键，并打一条警告日志。
+- 新建的应用默认要求客户端令牌：没带或带错时服务端返回 401，有本地缓存就先用缓存启动并在日志里写明“server refused the client token”，没有缓存则启动失败；配好令牌后自动恢复。
+- 应用处于观察模式（`warn`）时，不带令牌也能拉取，但服务端会在响应头 `X-Dbollo-Auth-Warning` 里提醒，SDK 在日志里打一条警告（每个客户端只打一次）。三种模式和老应用的切换步骤见[客户端鉴权指南](../../docs/CLIENT-AUTH.md)。
 
 ## Spring Boot
 
@@ -172,6 +174,6 @@ mvn -B verify -Ddbollo.server.binary=$PWD/../../bin/dbollo -Dspring-boot.version
 | 测试 | 内容 |
 | --- | --- |
 | 客户端单元测试（16） | 请求参数与令牌、SSE 变更与差异计算、监听隔离与过滤、SSE 不可用时退回长轮询、断线补推、ETag/304、从本地缓存启动、读取 Go SDK 写的缓存、错误信息、properties 渲染、JSON 解析 |
-| 客户端集成测试（4） | 标签灰度只推给匹配实例并全量、令牌解锁敏感配置、YAML/JSON 原文、长轮询、客户端鉴权 401、服务端宕机后从缓存启动并在恢复后自动重连收到新发布 |
+| 客户端集成测试（5） | 标签灰度只推给匹配实例并全量、令牌解锁敏感配置、YAML/JSON 原文、长轮询、新应用默认要求令牌（SSE 与长轮询都带令牌）、观察模式只提醒一次、服务端宕机后从缓存启动并在恢复后自动重连收到新发布 |
 | Starter 单元测试（3） | YAML/JSON 展开、占位符解析 |
-| Starter 集成测试（3） | 注入优先级、`@Value` 字段 / setter / SpEL 热更新、`@ConfigurationProperties` 重新绑定（含新增键）、YAML 删除键、变更事件、从本地缓存启动、`fail-fast`、未配置时不启用 |
+| Starter 集成测试（3） | 带 client 令牌接入默认强制鉴权的应用、注入优先级、`@Value` 字段 / setter / SpEL 热更新、`@ConfigurationProperties` 重新绑定（含新增键）、YAML 删除键、变更事件、从本地缓存启动、`fail-fast`、未配置时不启用 |

@@ -29,6 +29,10 @@ type Options struct {
 	LeaseTTL      time.Duration // leader lease length (default 10s)
 	InstanceFlush time.Duration // how often a replica shares its client list (default 3s)
 
+	// ClientAuth is the server-wide client auth policy; zero means new
+	// apps enforce client auth and nothing is raised.
+	ClientAuth AuthPolicy
+
 	hooks hookOptions // webhook delivery timing; tests shorten it
 }
 
@@ -308,19 +312,19 @@ func (c *cluster) flushInstances() {
 		batch := up[:n]
 		up = up[n:]
 		q := strings.Builder{}
-		q.WriteString(`INSERT INTO dbollo_instances(node, app_id, env, cluster, ns, inst_id, ip, labels, release_id, version, gray, watching, seen_at) VALUES`)
-		args := make([]any, 0, n*13)
+		q.WriteString(`INSERT INTO dbollo_instances(node, app_id, env, cluster, ns, inst_id, ip, labels, release_id, version, gray, watching, anon, seen_at) VALUES`)
+		args := make([]any, 0, n*14)
 		for i, in := range batch {
 			if i > 0 {
 				q.WriteString(",")
 			}
-			q.WriteString("(?,?,?,?,?,?,?,?,?,?,?,?,?)")
+			q.WriteString("(?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
 			lb, _ := json.Marshal(in.Labels)
 			args = append(args, c.opt.NodeID, in.scope.App, in.scope.Env, in.scope.Cluster, in.scope.NS, clip(in.ID, 128), clip(in.IP, 64),
-				string(lb), in.ReleaseID, in.Version, in.Gray, in.Watching, ms(in.seen))
+				string(lb), in.ReleaseID, in.Version, in.Gray, in.Watching, in.Anonymous, ms(in.seen))
 		}
 		q.WriteString(` ON CONFLICT(app_id, env, cluster, ns, inst_id, node) DO UPDATE SET ip = excluded.ip, labels = excluded.labels,
-			release_id = excluded.release_id, version = excluded.version, gray = excluded.gray, watching = excluded.watching, seen_at = excluded.seen_at`)
+			release_id = excluded.release_id, version = excluded.version, gray = excluded.gray, watching = excluded.watching, anon = excluded.anon, seen_at = excluded.seen_at`)
 		if _, err := db.Exec(q.String(), args...); err != nil {
 			log.Printf("cluster: sharing instances: %v", err)
 			c.s.instances.redirty(batch)
@@ -342,7 +346,7 @@ func clip(s string, n int) string {
 // remoteInstances returns live instances recorded by other replicas for
 // the given apps (and, if sc is set, only that namespace).
 func (c *cluster) remoteInstances(apps []string, sc *Scope, now time.Time) []instRow {
-	q := `SELECT i.node, i.app_id, i.env, i.cluster, i.ns, i.inst_id, i.ip, i.labels, i.release_id, i.version, i.gray, i.watching, i.seen_at,
+	q := `SELECT i.node, i.app_id, i.env, i.cluster, i.ns, i.inst_id, i.ip, i.labels, i.release_id, i.version, i.gray, i.watching, i.anon, i.seen_at,
 		COALESCE(n.heartbeat_at, 0) FROM dbollo_instances i LEFT JOIN dbollo_nodes n ON n.node = i.node WHERE i.node <> ?`
 	args := []any{c.opt.NodeID}
 	if sc != nil {
@@ -372,7 +376,7 @@ func (c *cluster) remoteInstances(apps []string, sc *Scope, now time.Time) []ins
 		var labels string
 		var seen, hb int64
 		if err := rows.Scan(&r.node, &r.in.scope.App, &r.in.scope.Env, &r.in.scope.Cluster, &r.in.scope.NS, &r.in.ID, &r.in.IP, &labels,
-			&r.in.ReleaseID, &r.in.Version, &r.in.Gray, &r.in.Watching, &seen, &hb); err != nil {
+			&r.in.ReleaseID, &r.in.Version, &r.in.Gray, &r.in.Watching, &r.in.Anonymous, &seen, &hb); err != nil {
 			continue
 		}
 		_ = json.Unmarshal([]byte(labels), &r.in.Labels)

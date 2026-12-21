@@ -10,6 +10,11 @@
 - `deploy/sso-dev`：用 Docker 起 Keycloak、Apereo CAS 和 OpenLDAP，`run.sh` 像浏览器一样走完登录、映射、退出和各种拒绝情况，共 30 项检查；CI 新增对应任务
 - 控制台：登录页按配置列出单点登录按钮和 LDAP 表单；单点登录账号在“账号设置”里不显示改密码，“用户与环境”里标出登录来源
 - 只读 MCP 服务器：新命令 `dbollo mcp`，让 Claude Desktop、Claude Code、Cursor、VS Code 等 AI 助手查询应用、环境、命名空间、当前配置、发布记录、版本差异、环境对比、搜索、变更历史和审批申请，共 13 个工具，全部只读，没有任何写入或发布工具，内部 HTTP 客户端只放行 GET。支持 stdio（`DBOLLO_TOKEN` 或 `DBOLLO_USER` + `DBOLLO_PASSWORD`）和 Streamable HTTP（`--http`，不保存凭证，每个请求用自己带的 Open API 令牌，权限跟着令牌走）。敏感配置由服务端打码，另外按键名（password、secret、token 等）、配置文本和 URL 里的密码再打一层码（`--redact-keys` 调整）。接入文档见 [docs/MCP.md](docs/MCP.md)（英文版 `docs/MCP.en.md`）
+- 客户端鉴权分三种模式：强制（`enforce`，无有效令牌返回 401）、观察（`warn`，照常返回非敏感配置，但响应带 `X-Dbollo-Auth-Warning`、实例在控制台标为“未带令牌”）、关闭（`off`）。新参数 `-client-auth-default` / `DBOLLO_CLIENT_AUTH_DEFAULT`（新应用的默认模式，默认 `enforce`）和 `-client-auth-min` / `DBOLLO_CLIENT_AUTH_MIN`（所有应用的最低模式，默认 `off`）。见[客户端鉴权指南](docs/CLIENT-AUTH.md)
+- 控制台：新建应用时选择客户端鉴权模式（预选服务端默认值，创建后直接打开访问令牌页）；应用卡片显示“客户端鉴权 / 鉴权观察中 / 未开启鉴权”；首页提示还没强制鉴权的应用并可只看这些；应用设置显示没带令牌的在线实例数，改成强制前若还有这样的实例会先确认；实例列表标出“未带令牌”；访问令牌页在应用要求令牌却还没有 client 令牌时提醒；接入指南的 curl 示例带上令牌
+- 应用接口新增 `clientAuthMode`、`clientAuthEffective`、`anonymousClients`；`/api/overview` 新增 `clientAuth`、`appsWithoutAuth`、`anonymousInstances`；实例列表新增 `anonymous`；新指标 `dbollo_client_unauthenticated_total`、`dbollo_client_rejected_total`
+- `dbollo import-apollo --client-auth enforce|warn|off`：新建应用的客户端鉴权模式（默认跟随服务端）；新建的应用要求令牌时，导入结果提醒先创建 client 令牌
+- 四个 SDK 识别观察模式的 `X-Dbollo-Auth-Warning` 头并在日志里提醒一次；令牌被拒而改用本地缓存启动时，日志写明是令牌问题。Go SDK 新增 `dbollo.ErrUnauthorized`
 - 发布到公开仓库：新的 Publish 工作流在推送 `vX.Y.Z` 标签时先跑完整 CI，再把 Java SDK 发到 Maven Central（`io.github.chenfyuan.dbollo:dbollo-client`、`dbollo-spring-boot-starter`，带 javadoc、源码包和 GPG 签名）、Python SDK 发到 PyPI（`dbollo`，Trusted Publishing）、Node.js SDK 发到 npm（`dbollo`，带 provenance），并把 linux/amd64 + linux/arm64 镜像推到 `ghcr.io/chenfyuan/dbollo`（`X.Y.Z`、`X.Y`、`latest`；配置后可同时推 Docker Hub）。SDK 版本号取自标签；手动运行默认演练、不上传；重跑时已发布的部分自动跳过。账号配置见 [docs/PUBLISHING.md](docs/PUBLISHING.md)
 - `scripts/set-sdk-version.sh`：一次改好三个 SDK 的版本号
 - Dockerfile 在构建机架构上交叉编译，多架构镜像不再模拟整个构建；镜像带 OCI 来源标签
@@ -57,11 +62,20 @@
 
 ### 文档
 
+- 新增[客户端鉴权指南](docs/CLIENT-AUTH.md)（英文版 `docs/CLIENT-AUTH.en.md`）：三种模式、服务端参数、各 SDK 和 HTTP 的凭据配置、老应用平滑开启的步骤、Apollo 导入、升级说明、接口与指标；README（四种语言）补充默认鉴权、配置参数和上线检查项
+
 - README 改写为完整的产品文档，提供英文（`README.md`）、简体中文、日语、韩语四个版本
 - 新增 `CONTRIBUTING.md`（中英文）、`SECURITY.md`，以及 Issue 与 Pull Request 模板
 - 部署实测报告 [docs/DEPLOY-TEST.md](docs/DEPLOY-TEST.md)（英文版 `docs/DEPLOY-TEST.en.md`）：仓库 Dockerfile 构建与运行，Kubernetes 三副本清单在单节点 k3s 上的部署、删 Pod、强杀、副本卡死和滚动更新
 
 ### 变更
+
+- **新建应用默认要求客户端携带令牌**（以前默认不要求）。已有应用升级后保持原设置；用 `POST /api/apps` 建应用、随后用不带令牌的客户端读取的脚本，要给客户端配令牌，或传 `"clientAuthMode": "off"`，或把 `-client-auth-default` 设为 `off`。升级与老应用的切换步骤见[客户端鉴权指南 · 升级说明](docs/CLIENT-AUTH.md#升级说明)
+- `PUT /api/apps/{app}` 的请求体里既没有 `clientAuthMode` 也没有 `clientAuth` 时保留原来的鉴权模式（以前会被当成关闭）
+- 客户端 401 区分“没带令牌”和“令牌无效或不属于该应用 / 环境”，并带 `WWW-Authenticate: Bearer` 头
+- MySQL / PostgreSQL 迁移第 3 步：`dbollo_instances` 增加 `anon` 列。多副本滚动升级期间不要把应用改成观察模式，旧版本副本不认识它
+- 演示数据：订单服务为观察模式，支付网关和公共配置为强制，商品搜索为关闭
+- 压测工具 `bench/` 和部署实测工具 `deploy/soak` 建的应用显式关闭客户端鉴权，数字与之前的报告可比
 
 - 控制台界面用 shadcn/ui + Tailwind CSS 重做：黑白灰的简洁风格，新的侧边栏和顶栏，表格、表单、弹窗、提示统一成 shadcn/ui 组件，支持浅色 / 深色 / 跟随系统（在侧边栏底部的账号菜单或顶栏按钮里切换），手机宽度下侧边栏可收起。所有页面的功能、接口和路由不变。审计日志补上了关联公共命名空间、发布窗口、变更冻结、紧急发布和定时发布这几类操作的中文说明。README 和 docs/screenshots 换成新界面截图
 - 客户端拉取的鉴权信息缓存 10 秒，令牌的最近使用时间每分钟最多写一次；同一命名空间的并发缓存加载合并为一次数据库读取

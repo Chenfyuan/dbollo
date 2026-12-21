@@ -119,12 +119,13 @@ export class DbolloTestServer {
     return `/api/apps/${seg(app)}/envs/${seg(env)}/clusters/default/namespaces/${seg(ns)}`;
   }
 
-  createApp(app: string) {
-    return this.call('POST', '/api/apps', { id: app, name: app });
+  /** clientAuth: off, warn or enforce; leave it out for the server's default (enforce). */
+  createApp(app: string, clientAuth?: 'off' | 'warn' | 'enforce') {
+    return this.call('POST', '/api/apps', clientAuth ? { id: app, name: app, clientAuthMode: clientAuth } : { id: app, name: app });
   }
 
-  requireClientAuth(app: string) {
-    return this.call('PUT', `/api/apps/${seg(app)}`, { name: app, clientAuth: true });
+  setClientAuth(app: string, mode: 'off' | 'warn' | 'enforce') {
+    return this.call('PUT', `/api/apps/${seg(app)}`, { name: app, clientAuthMode: mode });
   }
 
   createNamespace(app: string, ns: string, format: string) {

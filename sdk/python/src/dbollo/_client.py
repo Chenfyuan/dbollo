@@ -31,6 +31,11 @@ from ._types import (
 
 log = logging.getLogger("dbollo")
 
+#: Set by the server when the app's client auth is in warn mode and the
+#: request had no valid token: it was served, but will be refused once the
+#: app enforces client auth.
+AUTH_WARNING_HEADER = "X-Dbollo-Auth-Warning"
+
 ChangeListener = Callable[[ConfigChangeEvent], Any]
 
 _MIN_BACKOFF = 1.0
@@ -60,6 +65,8 @@ class _Http:
         self.headers = {"User-Agent": f"dbollo-python/{__version__}", "Accept-Encoding": "identity"}
         if opt.token:
             self.headers["Authorization"] = "Bearer " + opt.token
+        # called with the server's X-Dbollo-Auth-Warning header, if any
+        self.on_auth_warning: Optional[Callable[[str], None]] = None
 
     def open(self, path: str, read_timeout: float, extra: Optional[Mapping[str, str]] = None,
              on_socket: Optional[Callable[[socket.socket], bool]] = None,
@@ -87,6 +94,9 @@ class _Http:
                 resp = conn.getresponse()
             except socket.timeout as e:
                 raise _HeaderTimeout(f"no response within {read_timeout:g}s") from e
+            warning = resp.getheader(AUTH_WARNING_HEADER)
+            if warning and self.on_auth_warning is not None:
+                self.on_auth_warning(warning)
             return conn, sock, resp
         except BaseException:
             conn.close()
@@ -177,6 +187,8 @@ class DbolloClient:
         """Prefer :meth:`start`; this constructor does no I/O."""
         self._opt = options
         self._http = _Http(options)
+        self._auth_warned = False
+        self._http.on_auth_warning = self._auth_warning
         self._cache = LocalCache(options.cache_dir, options.app, options.env, options.cluster)
         self._snaps: Dict[str, ConfigSnapshot] = {}
         self._etags: Dict[str, str] = {}
@@ -415,8 +427,9 @@ class DbolloClient:
                     hint = " (no local cache)" if self._cache.enabled else " (cache disabled)"
                     failures.append(f"{ns}: {_describe(e)}{hint}")
                     continue
-                log.warning("dbollo: server unavailable for %s, using cached v%d: %s",
-                            ns, cached.version, _describe(e))
+                what = "server refused the client token" if isinstance(e, HttpStatusError) and e.status == 401 \
+                    else "server unavailable"
+                log.warning("dbollo: %s for %s, using cached v%d: %s", what, ns, cached.version, _describe(e))
                 self._snaps[ns] = cached
         if failures:
             o = self._opt
@@ -595,6 +608,14 @@ class DbolloClient:
                 log.log(level, "dbollo: %s watch failed: %s; retrying in %gs", mode.value, _describe(e), backoff)
                 self._stop.wait(_jitter(backoff))
                 backoff = min(backoff * 2, self._opt.max_backoff)
+
+    def _auth_warning(self, warning: str) -> None:
+        if self._auth_warned:
+            return
+        self._auth_warned = True
+        log.warning("dbollo: app %s served this client without a valid token (%s). Set the token option to a client "
+                    "token from the console (app settings > access tokens) before the app switches to enforce",
+                    self._opt.app, warning)
 
     def _set_sock(self, sock: Optional[socket.socket]) -> bool:
         with self._sock_lock:

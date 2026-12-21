@@ -1,7 +1,8 @@
 import { ReactNode, useEffect, useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
-import { App, del, enc, Env, get, Member, post, put, Token, User, Webhook } from '../api'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { App, ClientAuthMode, del, enc, Env, get, Member, post, put, Token, User, Webhook } from '../api'
 import { Topbar, useSession } from '../App'
+import { authModeName, AuthModePicker } from './ClientAuth'
 import { AppControls } from './ReleaseControls'
 import { lastStatusBadge, WebhookDeliveries } from './WebhookDeliveries'
 import { AppIcon, Avatar, Banner, CodeBlock, Confirm, Content, copy, Empty, Field, fmtTime, Icon, KV, Modal, PageHeader, roleName, Tag, timeAgo, useAction, useLoad, useToast } from '../ui'
@@ -10,7 +11,6 @@ import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle }
 import { Input } from '@/components/ui/input'
 import { NativeSelect } from '@/components/ui/native-select'
 import { Separator } from '@/components/ui/separator'
-import { Switch } from '@/components/ui/switch'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 
@@ -21,7 +21,8 @@ const tabs = [['general', '基本信息', 'settings'], ['members', '成员与权
 export default function AppSettings() {
   const { app = '' } = useParams()
   const a = useLoad(() => get<App>(`/api/apps/${enc(app)}`), [app])
-  const [tab, setTab] = useState<Tab>('general')
+  const [sp] = useSearchParams()
+  const [tab, setTab] = useState<Tab>(tabs.some(t => t[0] === sp.get('tab')) ? sp.get('tab') as Tab : 'general')
   const isOwner = a.data?.role === 'owner'
   return (
     <>
@@ -38,9 +39,9 @@ export default function AppSettings() {
           <TabsContent value="general" className="mt-0">{a.data && <General a={a.data} isOwner={isOwner} onSaved={a.reload} />}</TabsContent>
           <TabsContent value="members" className="mt-0"><Members app={app} isOwner={isOwner} /></TabsContent>
           <TabsContent value="controls" className="mt-0"><AppControls app={app} isOwner={isOwner} /></TabsContent>
-          <TabsContent value="tokens" className="mt-0"><Tokens app={app} isOwner={isOwner} /></TabsContent>
+          <TabsContent value="tokens" className="mt-0"><Tokens app={app} isOwner={isOwner} info={a.data ?? undefined} /></TabsContent>
           <TabsContent value="webhooks" className="mt-0"><Webhooks app={app} isOwner={isOwner} /></TabsContent>
-          <TabsContent value="access" className="mt-0"><Access app={app} /></TabsContent>
+          <TabsContent value="access" className="mt-0"><Access app={app} info={a.data ?? undefined} /></TabsContent>
         </Tabs>
         </div>
       </Content>
@@ -62,10 +63,15 @@ function SectionHead({ title, description, actions }: { title: string; descripti
 }
 
 function General({ a, isOwner, onSaved }: { a: App; isOwner: boolean; onSaved: () => void }) {
-  const [f, setF] = useState({ name: a.name, description: a.description, clientAuth: a.clientAuth })
+  const [f, setF] = useState<{ name: string; description: string; clientAuthMode: ClientAuthMode }>({ name: a.name, description: a.description, clientAuthMode: a.clientAuthMode })
   const [deleting, setDeleting] = useState(false)
+  const [confirming, setConfirming] = useState(false)
   const { busy, run } = useAction()
   const nav = useNavigate()
+  const save = () => run(() => put(`/api/apps/${enc(a.id)}`, f), '已保存').then(onSaved)
+  // tokenless instances would lose their configuration: say so first
+  const risky = f.clientAuthMode === 'enforce' && a.clientAuthMode !== 'enforce' && a.anonymousClients > 0
+  const raised = a.clientAuthEffective !== a.clientAuthMode
   return (
     <div className="space-y-6">
       <Card>
@@ -73,19 +79,22 @@ function General({ a, isOwner, onSaved }: { a: App; isOwner: boolean; onSaved: (
         <CardContent className="max-w-[680px]">
           <Field label="名称"><Input disabled={!isOwner} value={f.name} onChange={e => setF({ ...f, name: e.target.value })} /></Field>
           <Field label="描述"><Input disabled={!isOwner} value={f.description} onChange={e => setF({ ...f, description: e.target.value })} /></Field>
-          <label className="mt-6 flex cursor-pointer items-start justify-between gap-6 rounded-lg border p-4 has-[:disabled]:cursor-not-allowed">
-            <span className="min-w-0 space-y-1">
-              <span className="block text-sm font-medium">客户端必须携带访问令牌</span>
-              <span className="block text-sm leading-relaxed text-muted-foreground">关闭时匿名客户端可以读取非敏感配置；敏感配置始终需要令牌</span>
-            </span>
-            <Switch className="mt-0.5" disabled={!isOwner} checked={f.clientAuth} onCheckedChange={v => setF({ ...f, clientAuth: v })} />
-          </label>
+          <div className="mt-6">
+            <div className="mb-1 text-sm font-medium">客户端鉴权</div>
+            <p className="mb-3 text-sm leading-relaxed text-muted-foreground">
+              客户端用「访问令牌」页创建的 client 令牌证明身份。{a.anonymousClients > 0
+                ? <>现在有 <b className="text-amber-600 dark:text-amber-400">{a.anonymousClients} 个在线实例没带令牌</b>，在命名空间的「实例」页里标为“未带令牌”。</>
+                : a.clientAuthEffective !== 'enforce' ? '目前没有发现不带令牌的在线实例。' : null}
+            </p>
+            {raised && <Banner tone="blue">服务端设置了全局下限，这个应用按 <b>{authModeName[a.clientAuthEffective]}</b> 执行（它自己的设置是{authModeName[a.clientAuthMode]}）。</Banner>}
+            <AuthModePicker disabled={!isOwner} value={f.clientAuthMode} onChange={m => setF({ ...f, clientAuthMode: m })} />
+          </div>
           <Separator className="my-6" />
           <KV items={[['创建时间', fmtTime(a.createdAt)], ['负责人', a.owner]]} />
         </CardContent>
         <CardFooter className="justify-end gap-3 border-t bg-muted/30 px-6 py-4">
           {isOwner
-            ? <Button disabled={busy} onClick={() => run(() => put(`/api/apps/${enc(a.id)}`, f), '已保存').then(onSaved)}>保存</Button>
+            ? <Button disabled={busy} onClick={() => (risky ? setConfirming(true) : save())}>保存</Button>
             : <span className="mr-auto text-sm text-muted-foreground">只有应用负责人可以修改。</span>}
         </CardFooter>
       </Card>
@@ -106,6 +115,9 @@ function General({ a, isOwner, onSaved }: { a: App; isOwner: boolean; onSaved: (
           </CardContent>
         </Card>
       )}
+      {confirming && <Confirm title="改成强制鉴权？" okText="仍然改成强制"
+        body={`还有 ${a.anonymousClients} 个在线实例没带令牌。改成强制后它们会立刻拉不到新配置（已运行的进程继续用内存和本地缓存里的旧配置）。建议先给它们配好 client 令牌。`}
+        onOk={() => save()} onClose={() => setConfirming(false)} />}
       {deleting && <Confirm title={`删除应用 ${a.id}？`} danger okText="永久删除" body="所有环境的配置、发布历史、令牌和 Webhook 都会被删除，客户端将无法再拉取配置。此操作不能撤销。"
         onOk={() => run(() => del(`/api/apps/${enc(a.id)}`), '应用已删除').then(() => nav('/apps'))} onClose={() => setDeleting(false)} />}
     </div>
@@ -156,7 +168,7 @@ function Members({ app, isOwner }: { app: string; isOwner: boolean }) {
 
 const scopeName: Record<string, string> = { client: '客户端读取配置', 'openapi:read': 'Open API 只读', 'openapi:write': 'Open API 读写与发布' }
 
-function Tokens({ app, isOwner }: { app: string; isOwner: boolean }) {
+function Tokens({ app, isOwner, info }: { app: string; isOwner: boolean; info?: App }) {
   const list = useLoad(() => get<Token[]>(`/api/apps/${enc(app)}/tokens`), [app])
   const envs = useLoad(() => get<Env[]>('/api/envs'), [])
   const [creating, setCreating] = useState(false)
@@ -169,6 +181,11 @@ function Tokens({ app, isOwner }: { app: string; isOwner: boolean }) {
     <Card className="overflow-hidden">
       <SectionHead title="访问令牌" description="令牌只在创建时显示一次，服务端只保存它的哈希。"
         actions={isOwner && <Button onClick={() => setCreating(true)}><Icon name="key" />创建令牌</Button>} />
+      {info && info.clientAuthEffective !== 'off' && list.data && !list.data.some(t => t.scope === 'client') && (
+        <div className="px-6 pb-4"><Banner tone="amber" className="mb-0">
+          这个应用的客户端鉴权是<b>{authModeName[info.clientAuthEffective]}</b>，但还没有 client 令牌。{info.clientAuthEffective === 'enforce' ? '客户端现在拉不到配置，' : ''}创建一个 client 令牌，配置到 SDK 的 token（或环境变量 DBOLLO_TOKEN）。
+        </Banner></div>
+      )}
       <div className="border-t">
         {list.data && !list.data.length ? <Empty icon="key" title="还没有访问令牌">客户端读取敏感配置、或应用开启了客户端鉴权时需要令牌；CI 等系统通过 Open API 管理配置也用它。</Empty> : (
           <Table>
@@ -245,8 +262,9 @@ function Webhooks({ app, isOwner }: { app: string; isOwner: boolean }) {
   )
 }
 
-function Access({ app }: { app: string }) {
+function Access({ app, info }: { app: string; info?: App }) {
   const [origin, setOrigin] = useState('')
+  const auth = `-H "Authorization: Bearer $DBOLLO_TOKEN" `
   useEffect(() => setOrigin(window.location.origin), [])
   const toast = useToast()
   const blocks: [string, string][] = [
@@ -256,17 +274,18 @@ client, err := dbollo.New(dbollo.Options{
     App:        "${app}",
     Env:        "PRO",
     Namespaces: []string{"application"},
-    Token:      os.Getenv("DBOLLO_TOKEN"), // 读取敏感配置时需要
+    Token:      os.Getenv("DBOLLO_TOKEN"), // client 令牌：应用开启客户端鉴权、或读取敏感配置时需要
     CacheDir:   "/var/cache/dbollo",
 })
 port := client.Get("application", "server.port")
 client.OnChange(func(e dbollo.ChangeEvent) { log.Println("配置已更新", e.Changes) })`],
-    ['HTTP 拉取（任何语言）', `curl -s ${origin}/v1/configs/${app}/PRO/default/application
+    ['HTTP 拉取（任何语言）', `export DBOLLO_TOKEN=dbk_...   # 「访问令牌」页创建的 client 令牌
+curl -s ${auth}${origin}/v1/configs/${app}/PRO/default/application
 # 直接拿 properties / json / yaml 原文
-curl -s ${origin}/v1/configs/${app}/PRO/default/application/raw`],
-    ['订阅变更：SSE（推荐）', `curl -N "${origin}/v1/watch?app=${app}&env=PRO&ns=application:0"
+curl -s ${auth}${origin}/v1/configs/${app}/PRO/default/application/raw`],
+    ['订阅变更：SSE（推荐）', `curl -N ${auth}"${origin}/v1/watch?app=${app}&env=PRO&ns=application:0"
 # 每次发布都会收到一条 event: change`],
-    ['订阅变更：长轮询（兼容 Apollo 风格客户端）', `curl -s "${origin}/v1/notifications?app=${app}&env=PRO&ns=application:<当前 releaseId>&timeout=60"
+    ['订阅变更：长轮询（兼容 Apollo 风格客户端）', `curl -s ${auth}"${origin}/v1/notifications?app=${app}&env=PRO&ns=application:<当前 releaseId>&timeout=60"
 # 有变化立即返回 200，60 秒无变化返回 304`],
     ['Open API（CI 改配置并发布）', `TOKEN=dbk_...   # 权限选「Open API 读写与发布」
 curl -X PUT -H "Authorization: Bearer $TOKEN" -d '{"value":"200"}' \\
@@ -276,7 +295,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -d '{"title":"CI 自动发布"}' 
   ]
   return (
     <Card>
-      <SectionHead title="接入指南" description="用 SDK、HTTP 或 Open API 接入这个应用的配置。" />
+      <SectionHead title="接入指南" description={<>用 SDK、HTTP 或 Open API 接入这个应用的配置。{info && <> 客户端鉴权：<b>{authModeName[info.clientAuthEffective]}</b>{info.clientAuthEffective === 'enforce' ? '，客户端必须带 client 令牌。' : info.clientAuthEffective === 'warn' ? '，不带令牌也能拉取，但会被标出。' : '。'}</>}</>} />
       <CardContent className="space-y-6">
         {blocks.map(([t, c]) => (
           <section key={t}>

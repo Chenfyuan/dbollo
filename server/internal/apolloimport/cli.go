@@ -100,6 +100,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	createEnvs := fs.Bool("create-envs", false, "自动创建 Dbollo 里没有的环境（需要管理员）")
 	skipInvalid := fs.Bool("skip-invalid-keys", false, "跳过 Dbollo 存不了的 key，而不是让整个命名空间失败")
 	secretKeys := fs.String("secret-keys", "", "把匹配这个正则的 key 设为敏感配置（加密存储，客户端要带令牌才能读）；填 default 使用内置规则")
+	clientAuth := fs.String("client-auth", "", "新建应用的客户端鉴权模式：enforce（客户端要带令牌）、warn（不带令牌也能拉取，控制台标出）或 off；默认跟随 Dbollo 服务端设置（出厂为 enforce）。已有应用不变")
 	reportFile := fs.String("report", "", "把结果另存为 JSON 文件")
 	concurrency := fs.Int("concurrency", 4, "通过 Open API 读取时并发读取的应用数")
 	quiet := fs.Bool("quiet", false, "不输出读取和导入过程，只输出结果")
@@ -139,7 +140,12 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return bad("%v", err)
 	}
-	opt := Options{Apps: apps, Envs: envs, DryRun: *dryRun, Publish: !*noPublish, OverwriteDrafts: *overwrite, CreateEnvs: *createEnvs, SkipInvalidKeys: *skipInvalid}
+	switch *clientAuth {
+	case "", "off", "warn", "enforce":
+	default:
+		return bad("--client-auth 只能是 enforce、warn 或 off")
+	}
+	opt := Options{Apps: apps, Envs: envs, DryRun: *dryRun, Publish: !*noPublish, OverwriteDrafts: *overwrite, CreateEnvs: *createEnvs, SkipInvalidKeys: *skipInvalid, ClientAuth: *clientAuth}
 	if opt.AppMap, err = pairs("app-map", appMap); err != nil {
 		return bad("%v", err)
 	}

@@ -135,6 +135,10 @@ type dApp struct {
 	ID          string `json:"id"`
 	Name        string `json:"name"`
 	Description string `json:"description"`
+	// ClientAuthMode is sent when creating an app; empty leaves it to the
+	// server's default. ClientAuthEffective is what Dbollo reports back.
+	ClientAuthMode      string `json:"clientAuthMode,omitempty"`
+	ClientAuthEffective string `json:"clientAuthEffective,omitempty"`
 }
 
 type dNamespace struct {
@@ -206,8 +210,12 @@ func (d *Dbollo) app(ctx context.Context, id string) (*dApp, error) {
 	return &a, err
 }
 
-func (d *Dbollo) createApp(ctx context.Context, a dApp) error {
-	return d.do(ctx, "POST", "/api/apps", a, nil)
+func (d *Dbollo) createApp(ctx context.Context, a dApp) (*dApp, error) {
+	var out dApp
+	if err := d.do(ctx, "POST", "/api/apps", a, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
 }
 
 func (d *Dbollo) clusters(ctx context.Context, app, env string) ([]string, error) {
