@@ -118,7 +118,7 @@ Apollo は中国で最も広く使われている設定センターの 1 つで�
 
 **セキュリティと監査**
 
-- **機密設定の暗号化**：AES-256-GCM、コンソールではマスク表示、閲覧は監査記録。
+- **機密設定の暗号化**：AES-256-GCM、コンソールではマスク表示、閲覧は監査記録。エンベロープ暗号化でデータキーはバージョン付き・オンラインでローテーション可能、マスターキーは HashiCorp Vault や AWS KMS にも置け、オフラインのリカバリーキーも追加できる（[鍵管理](docs/KEYS.en.md)、英語）。
 - **環境ごとの権限**：管理者 + アプリごとのオーナー / 編集者 / 閲覧者。オーナーは環境ごとに調整できます。PRO のような保護環境では、編集者はオーナーに付与されるまで閲覧のみです。
 - **アカウント管理**：管理者はアカウントの無効化・削除・ロック解除とパスワードのリセットができます。パスワードを続けて間違えると一時的にロックされます。既定のパスワードはなく、最初の管理者にはワンタイムパスワードが発行されます。
 - **アクセストークン**：クライアント、Open API 読み取り、Open API 読み書きの 3 種類。1 つの環境に限定でき、検索・変更履歴・承認申請でもその環境しか見えません。
@@ -269,7 +269,7 @@ export DBOLLO_MASTER_KEY=$(openssl rand -hex 32)                         # 全�
 - [ ] `DBOLLO_ADMIN_PASSWORD` を設定する。または初回起動ログのワンタイムパスワードでログインし、自分のパスワードを設定する
 - [ ] 本番環境を保護環境にし、本番を変更する人にだけ編集権限を付与する
 - [ ] シングルサインオンを使う場合は、[認証設定](docs/SSO.en.md)で `publicUrl` と `passwordLogin: admins` を設定し、`admin` を緊急用に残す
-- [ ] マスターキー（`master.key` ファイルまたは `DBOLLO_MASTER_KEY`）をバックアップする。失うと暗号化された機密設定は復号できない
+- [ ] マスターキー（`master.key` ファイルまたは `DBOLLO_MASTER_KEY`）をバックアップするか、`-kms` で Vault / AWS KMS に置く。`-recovery-public-key` でオフラインのリカバリーキーも追加する。どちらもないと暗号化された機密設定は復号できない（[鍵管理](docs/KEYS.en.md)）
 - [ ] リバースプロキシで `/v1/watch` のバッファリングを無効にし（Nginx：`proxy_buffering off;`）、読み取りタイムアウトをサーバーの 20 秒ハートビートより長くする
 - [ ] PRO などの保護環境で公開承認を有効にし、必要に応じてリリースウィンドウを設定する
 - [ ] Prometheus で `/metrics` を収集し、ロードバランサーのヘルスチェックに `/healthz` を使う
@@ -562,6 +562,9 @@ Claude Desktop、Cursor、VS Code の設定、ツール一覧、マスクのル�
 | `-data` | `DBOLLO_DATA` | `./data` | `dbollo.db` と `master.key` を置くデータディレクトリ（SQLite 使用時） |
 | `-db` | `DBOLLO_DB` | 空（SQLite） | データベースの URL。空ならデータディレクトリの SQLite。`mysql://ユーザー:パスワード@ホスト:3306/DB名` または `postgres://ユーザー:パスワード@ホスト:5432/DB名` で複数レプリカモード |
 | `-master-key-file` | `DBOLLO_MASTER_KEY_FILE` | | マスターキー（16 進 64 文字）をファイルから読む。Kubernetes Secret のマウント向け |
+| `-kms` | `DBOLLO_KMS` | | マスターキーを Vault または AWS KMS に置く：`vault-transit://KEY`、`vault-kv://PATH`、`awskms://KEY-ID または alias/NAME?region=R`。[鍵管理](docs/KEYS.en.md)を参照 |
+| `-previous-kms` | `DBOLLO_PREVIOUS_KMS` | | 以前のマスターキー。移行やリカバリーのときのアンラップにだけ使う |
+| `-recovery-public-key` | `DBOLLO_RECOVERY_PUBLIC_KEY` | | すべてのデータキーをラップする RSA 公開鍵ファイル。オフラインのリカバリー用（`dbollo keys gen-recovery-key`） |
 | `-node-id` | `DBOLLO_NODE_ID` | ホスト名 + ランダムな接尾辞 | `/api/cluster` と `/healthz` に表示されるレプリカ名 |
 | `-advertise` | `DBOLLO_ADVERTISE` | | このレプリカの外部アドレス（表示専用） |
 | `-client-auth-default` | `DBOLLO_CLIENT_AUTH_DEFAULT` | `enforce` | モードを指定せずに作成したアプリのクライアント認証モード：`enforce`（トークン必須）、`warn`（トークンなしでも取得できるがコンソールで警告表示）、`off`。[ガイド](docs/CLIENT-AUTH.en.md) |
@@ -573,12 +576,13 @@ Claude Desktop、Cursor、VS Code の設定、ツール一覧、マスクのル�
 | | `DBOLLO_ADMIN_PASSWORD` | ワンタイム（ログに出力） | 初回起動時に作成される admin のパスワード。未設定ならワンタイムパスワードをログに出力し、初回ログインで変更が必要（`-demo` は `admin123`） |
 | | `DBOLLO_LOGIN_MAX_FAILURES` | `5` | アカウントをロックするまでの連続失敗回数。`0` でロックしない |
 | | `DBOLLO_LOGIN_LOCK_MINUTES` | `15` | ロックの長さ（分） |
-| | `DBOLLO_MASTER_KEY` | 自動生成 | 機密設定のマスターキー（16 進 64 文字）。設定すると `master.key` は読まない。MySQL / PostgreSQL では必須（または `-master-key-file`）。全レプリカで同一にする必要があり、異なるレプリカは起動を拒否する |
+| | `DBOLLO_MASTER_KEY` | 自動生成 | 機密設定のマスターキー（16 進 64 文字）。設定すると `master.key` は読まない。MySQL / PostgreSQL では `-kms` がない限り必須（または `-master-key-file`）。全レプリカで同一にする必要があり、データキーをアンラップできないレプリカは起動を拒否する |
+| | `DBOLLO_KEY_REFRESH` | `10s` | レプリカがデータキーを読み直す間隔。ローテーションはこの時間内に反映される |
 | | `DBOLLO_EVENT_POLL` | `100ms` | 複数レプリカモードで他レプリカの変更イベントを読む間隔。レプリカ間プッシュ遅延の上限を決める |
 | | `DBOLLO_WEBHOOK_POLL` | `1s` | 他レプリカが残した、またはリトライ待ちの Webhook を確認する間隔。自レプリカの通知はコミット直後に送信 |
 | | `DBOLLO_TZ` | `Asia/Shanghai` | 新しいリリースウィンドウのデフォルトのタイムゾーン（ウィンドウごとに設定も可能） |
 
-> ⚠️ 本番環境では管理者パスワードを安全に保管し、`master.key` をバックアップしてください（または `DBOLLO_MASTER_KEY` を使用）。マスターキーを失うと、暗号化された機密設定は復号できません。
+> ⚠️ 本番環境では管理者パスワードを安全に保管し、`master.key` をバックアップしてください（または `DBOLLO_MASTER_KEY`、`-kms` で Vault / AWS KMS を使用）。マスターキーを失い、リカバリーキーもない場合、暗号化された機密設定は復号できません。ローテーション、Vault / KMS への移行、1.2 からのアップグレード、リカバリーは[鍵管理](docs/KEYS.en.md)を参照してください。
 
 ## 運用
 
@@ -740,6 +744,7 @@ make bench          # 完全なベンチマーク（docs/BENCHMARK.en.md）。�
 | httpapi | コンソールの一連の操作、SSE とロングポーリングのプッシュ、Webhook 署名と配信 ID、凍結時の 409 と緊急公開、予約公開の実行、パスワード変更 |
 | クラスター | レプリカ間プッシュ、インスタンス一覧の共有、唯一のリーダーと引き継ぎ、予約公開が 1 回だけ実行されること、同時起動と同時公開、異なるマスターキーの拒否、3 プロセスのフェイルオーバー |
 | sso | 設定の解析と `${VAR}`、グループからロールへの対応付け、クレーム、CAS 応答の解析。偽の認証基盤に対する OIDC / OAuth2 / CAS の一連のログイン（偽のコールバック、state の再利用、nonce の誤り、外部へのリダイレクト）。OpenLDAP での LDAP。`deploy/sso-dev` で実際の Keycloak、CAS、OpenLDAP に対する E2E |
+| 鍵 | 1.2 データベースの取り込み、オンラインのローテーションとバックグラウンド再暗号化（中断と再開、同時実行は 1 つ、別レプリカでの新しいキーの読み込み）、破棄の拒否条件、マスターキーの移行、リカバリーキー。CI で実際の Vault と LocalStack を使い Vault Transit / KV と AWS KMS をテスト |
 | formats | properties の往復変換、各形式の検証、差分、JSON / YAML / text のマージ |
 | SDK | Go、Java（27 件）、Python（28 件）、Node.js（30 件）：グレープッシュ、機密設定とトークン、ロングポーリング、認証、サーバー停止中のキャッシュ起動と再接続、プッシュ遅延 |
 | web | パスのエスケープ、グレールールとリリースウィンドウの表示文言、時刻の書式、エラーオブジェクト |
@@ -793,7 +798,7 @@ dbollo/
 <details>
 <summary><b>マスターキーをなくしたらどうなりますか？</b></summary>
 
-暗号化された機密設定は復号できなくなり、入力し直すしかありません。`master.key` または `DBOLLO_MASTER_KEY` は、データベースのバックアップとは別の場所で安全に保管してください。
+オフラインのリカバリーキー（`-recovery-public-key`）があれば、リカバリー用の秘密鍵と `dbollo keys rewrap` で新しいマスターキーにすべて復旧できます（[鍵管理](docs/KEYS.en.md#backup-and-recovery)）。ない場合、暗号化された機密設定は復号できなくなり、入力し直すしかありません。マスターキーはデータベースのバックアップとは別の場所で安全に保管するか、Vault / AWS KMS に置いてください。
 </details>
 
 <details>

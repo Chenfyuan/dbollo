@@ -118,7 +118,7 @@ Apollo는 중국에서 가장 널리 쓰이는 설정 센터 중 하나이고 �
 
 **보안과 감사**
 
-- **민감한 설정 암호화**: AES-256-GCM, 콘솔에서 마스킹, 조회 시 감사 기록.
+- **민감한 설정 암호화**: AES-256-GCM, 콘솔에서 마스킹, 조회 시 감사 기록. 봉투 암호화로 데이터 키는 버전이 있고 온라인으로 교체할 수 있으며, 마스터 키는 HashiCorp Vault나 AWS KMS에 둘 수 있고 오프라인 복구 키도 추가할 수 있다([키 관리](docs/KEYS.en.md), 영어).
 - **환경별 권한**: 관리자 + 앱별 소유자 / 편집자 / 조회자이며, 소유자가 환경마다 조정할 수 있습니다. PRO 같은 보호 환경에서는 소유자가 권한을 주기 전까지 편집자도 조회만 할 수 있습니다.
 - **계정 관리**: 관리자는 계정 비활성화·삭제·잠금 해제와 비밀번호 초기화를 할 수 있습니다. 비밀번호를 연속으로 틀리면 잠시 잠깁니다. 기본 비밀번호는 없고, 첫 관리자는 일회용 비밀번호를 받습니다.
 - **액세스 토큰**: 클라이언트, Open API 읽기, Open API 읽기·쓰기 3종이며 한 환경으로 제한할 수 있습니다. 검색, 변경 이력, 승인 요청에서도 그 환경만 보입니다.
@@ -269,7 +269,7 @@ export DBOLLO_MASTER_KEY=$(openssl rand -hex 32)                         # 모�
 - [ ] `DBOLLO_ADMIN_PASSWORD`를 설정하거나, 첫 시작 로그의 일회용 비밀번호로 로그인해 자신의 비밀번호를 정한다
 - [ ] 운영 환경을 보호 환경으로 지정하고, 운영을 실제로 바꾸는 사람에게만 편집 권한을 준다
 - [ ] 싱글 사인온을 쓸 때는 [인증 설정](docs/SSO.en.md)에서 `publicUrl`과 `passwordLogin: admins`를 설정하고, `admin`을 비상 통로로 남긴다
-- [ ] 마스터 키(`master.key` 파일 또는 `DBOLLO_MASTER_KEY`)를 백업한다. 잃어버리면 암호화된 민감한 설정을 복호화할 수 없다
+- [ ] 마스터 키(`master.key` 파일 또는 `DBOLLO_MASTER_KEY`)를 백업하거나 `-kms`로 Vault / AWS KMS에 둔다. `-recovery-public-key`로 오프라인 복구 키도 추가한다. 둘 다 없으면 암호화된 민감한 설정을 복호화할 수 없다([키 관리](docs/KEYS.en.md))
 - [ ] 리버스 프록시에서 `/v1/watch`의 버퍼링을 끄고(Nginx: `proxy_buffering off;`), 읽기 타임아웃을 서버의 20초 하트비트보다 길게 한다
 - [ ] PRO 같은 보호 환경에서 게시 승인을 켜고, 필요하면 릴리스 윈도를 설정한다
 - [ ] Prometheus로 `/metrics`를 수집하고, 로드 밸런서 헬스 체크에 `/healthz`를 쓴다
@@ -562,6 +562,9 @@ Claude Desktop, Cursor, VS Code 설정, 도구 목록, 마스킹 규칙은 [MCP 
 | `-data` | `DBOLLO_DATA` | `./data` | `dbollo.db`와 `master.key`를 두는 데이터 디렉터리(SQLite 사용 시) |
 | `-db` | `DBOLLO_DB` | 비어 있음(SQLite) | 데이터베이스 URL. 비어 있으면 데이터 디렉터리의 SQLite. `mysql://사용자:비밀번호@호스트:3306/DB명` 또는 `postgres://사용자:비밀번호@호스트:5432/DB명`이면 여러 레플리카 모드 |
 | `-master-key-file` | `DBOLLO_MASTER_KEY_FILE` | | 마스터 키(16진수 64자)를 파일에서 읽음. Kubernetes Secret 마운트용 |
+| `-kms` | `DBOLLO_KMS` | | 마스터 키를 Vault 또는 AWS KMS에 둠: `vault-transit://KEY`, `vault-kv://PATH`, `awskms://KEY-ID 또는 alias/NAME?region=R`. [키 관리](docs/KEYS.en.md) 참고 |
+| `-previous-kms` | `DBOLLO_PREVIOUS_KMS` | | 이전 마스터 키. 이전 작업이나 복구 때 언랩에만 사용 |
+| `-recovery-public-key` | `DBOLLO_RECOVERY_PUBLIC_KEY` | | 모든 데이터 키를 추가로 래핑하는 RSA 공개 키 파일. 오프라인 복구용(`dbollo keys gen-recovery-key`) |
 | `-node-id` | `DBOLLO_NODE_ID` | 호스트 이름 + 무작위 접미사 | `/api/cluster`와 `/healthz`에 표시되는 레플리카 이름 |
 | `-advertise` | `DBOLLO_ADVERTISE` | | 이 레플리카의 외부 주소(표시 전용) |
 | `-client-auth-default` | `DBOLLO_CLIENT_AUTH_DEFAULT` | `enforce` | 모드를 지정하지 않고 만든 앱의 클라이언트 인증 모드: `enforce`(토큰 필수), `warn`(토큰 없이도 조회되지만 콘솔에 표시), `off`. [가이드](docs/CLIENT-AUTH.en.md) |
@@ -573,12 +576,13 @@ Claude Desktop, Cursor, VS Code 설정, 도구 목록, 마스킹 규칙은 [MCP 
 | | `DBOLLO_ADMIN_PASSWORD` | 일회용(로그에 출력) | 첫 시작 때 만드는 admin의 비밀번호. 설정하지 않으면 일회용 비밀번호를 로그에 출력하고 첫 로그인 때 바꿔야 합니다(`-demo`는 `admin123`) |
 | | `DBOLLO_LOGIN_MAX_FAILURES` | `5` | 계정을 잠그기 전까지 연속 실패 횟수. `0`이면 잠그지 않음 |
 | | `DBOLLO_LOGIN_LOCK_MINUTES` | `15` | 잠금 시간(분) |
-| | `DBOLLO_MASTER_KEY` | 자동 생성 | 민감한 설정의 마스터 키(16진수 64자). 설정하면 `master.key`를 읽지 않음. MySQL / PostgreSQL에서는 필수(또는 `-master-key-file`). 모든 레플리카에서 같아야 하며, 다른 레플리카는 시작을 거부 |
+| | `DBOLLO_MASTER_KEY` | 자동 생성 | 민감한 설정의 마스터 키(16진수 64자). 설정하면 `master.key`를 읽지 않음. MySQL / PostgreSQL에서는 `-kms`가 없으면 필수(또는 `-master-key-file`). 모든 레플리카에서 같아야 하며, 데이터 키를 언랩하지 못하는 레플리카는 시작을 거부 |
+| | `DBOLLO_KEY_REFRESH` | `10s` | 레플리카가 데이터 키를 다시 읽는 간격. 키 교체는 이 시간 안에 반영됨 |
 | | `DBOLLO_EVENT_POLL` | `100ms` | 여러 레플리카 모드에서 다른 레플리카의 변경 이벤트를 읽는 간격. 레플리카 간 푸시 지연의 상한 |
 | | `DBOLLO_WEBHOOK_POLL` | `1s` | 다른 레플리카가 남겼거나 재시도를 기다리는 Webhook을 확인하는 간격. 자기 레플리카의 알림은 커밋 직후 전송 |
 | | `DBOLLO_TZ` | `Asia/Shanghai` | 새 릴리스 윈도의 기본 시간대(윈도마다 따로 설정 가능) |
 
-> ⚠️ 운영 환경에서는 관리자 비밀번호를 안전하게 보관하고 `master.key`를 백업하세요(또는 `DBOLLO_MASTER_KEY` 사용). 마스터 키를 잃으면 암호화된 민감한 설정을 복호화할 수 없습니다.
+> ⚠️ 운영 환경에서는 관리자 비밀번호를 안전하게 보관하고 `master.key`를 백업하세요(또는 `DBOLLO_MASTER_KEY`, `-kms`로 Vault / AWS KMS 사용). 마스터 키를 잃고 복구 키도 없으면 암호화된 민감한 설정을 복호화할 수 없습니다. 키 교체, Vault / KMS로 이전, 1.2에서 업그레이드, 복구는 [키 관리](docs/KEYS.en.md)를 참고하세요.
 
 ## 운영
 
@@ -740,6 +744,7 @@ make bench          # 전체 벤치마크(docs/BENCHMARK.en.md). 독립 프로�
 | httpapi | 콘솔 전체 흐름, SSE와 롱 폴링 푸시, Webhook 서명과 전송 ID, 동결 시 409와 긴급 게시, 예약 게시 실행, 비밀번호 변경 |
 | 클러스터 | 레플리카 간 푸시, 인스턴스 목록 공유, 유일한 리더와 인계, 예약 게시가 한 번만 실행됨, 동시 시작과 동시 게시, 다른 마스터 키 거부, 프로세스 3개 장애 조치 |
 | sso | 설정 파싱과 `${VAR}`, 그룹-역할 연결, 클레임, CAS 응답 파싱. 가짜 인증 시스템에 대한 OIDC / OAuth2 / CAS 전체 로그인(위조된 콜백, state 재사용, 잘못된 nonce, 외부 리다이렉트). OpenLDAP 대상 LDAP. `deploy/sso-dev`에서 실제 Keycloak, CAS, OpenLDAP에 대한 E2E |
+| 키 | 1.2 데이터베이스 가져오기, 온라인 키 교체와 백그라운드 재암호화(중단 후 재개, 실행자는 하나, 다른 레플리카의 새 키 로드), 폐기 거부 조건, 마스터 키 이전, 복구 키. CI에서 실제 Vault와 LocalStack으로 Vault Transit / KV와 AWS KMS 테스트 |
 | formats | properties 왕복 변환, 형식별 검증, diff, JSON / YAML / text 병합 |
 | SDK | Go, Java(27건), Python(28건), Node.js(30건): 그레이 푸시, 민감한 설정과 토큰, 롱 폴링, 인증, 서버 중단 중 캐시로 시작과 재연결, 푸시 지연 |
 | web | 경로 이스케이프, 그레이 규칙과 릴리스 윈도 문구, 시간 형식, 오류 객체 |
@@ -793,7 +798,7 @@ dbollo/
 <details>
 <summary><b>마스터 키를 잃어버리면 어떻게 되나요?</b></summary>
 
-암호화된 민감한 설정을 복호화할 수 없게 되어 다시 입력해야 합니다. `master.key` 또는 `DBOLLO_MASTER_KEY`는 데이터베이스 백업과 다른 곳에 안전하게 보관하세요.
+오프라인 복구 키(`-recovery-public-key`)가 있으면 복구용 개인 키와 `dbollo keys rewrap`으로 새 마스터 키에 모두 복구할 수 있습니다([키 관리](docs/KEYS.en.md#backup-and-recovery)). 없으면 암호화된 민감한 설정을 복호화할 수 없게 되어 다시 입력해야 합니다. 마스터 키는 데이터베이스 백업과 다른 곳에 안전하게 보관하거나 Vault / AWS KMS에 두세요.
 </details>
 
 <details>

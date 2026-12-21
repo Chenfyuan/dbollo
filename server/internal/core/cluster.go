@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Chenfyuan/dbollo/server/internal/push"
+	"github.com/Chenfyuan/dbollo/server/internal/secure"
 )
 
 // Options tune a Service. The zero value is fine; the cluster settings only
@@ -28,6 +29,7 @@ type Options struct {
 	Heartbeat     time.Duration // node heartbeat and leader lease renewal (default 2s)
 	LeaseTTL      time.Duration // leader lease length (default 10s)
 	InstanceFlush time.Duration // how often a replica shares its client list (default 3s)
+	Keyring       *Keyring      // data keys behind Cipher; rereads them and runs re-encryption
 
 	// ClientAuth is the server-wide client auth policy; zero means new
 	// apps enforce client auth and nothing is raised.
@@ -575,6 +577,13 @@ func (s *Service) checkMasterKey() error {
 		return err
 	}
 	if got != want {
+		if want == secure.KeyringCheck {
+			// data keys now live in the keyring (a new database, or the
+			// first rotation of an upgraded one): record it, so replicas
+			// too old to read the keyring refuse to start
+			_, err = s.DB.Exec(`UPDATE dbollo_meta SET v = ? WHERE k = 'key_check'`, want)
+			return err
+		}
 		return ErrKeyMismatch
 	}
 	return nil

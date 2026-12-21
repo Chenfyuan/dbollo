@@ -1,9 +1,6 @@
 package secure
 
 import (
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/base64"
 	"strings"
 	"testing"
 	"time"
@@ -58,9 +55,7 @@ func TestCipherSessionTokens(t *testing.T) {
 	// tokens signed before stamps existed ("user.exp.mac") no longer verify
 	parts := strings.Split(tok, ".")
 	legacy := parts[0] + "." + parts[1]
-	m := hmac.New(sha256.New, c.signKey)
-	m.Write([]byte(legacy))
-	if _, _, ok := c.VerifySession(legacy + "." + base64.RawURLEncoding.EncodeToString(m.Sum(nil))); ok {
+	if _, _, ok := c.VerifySession(legacy + "." + mac(c.set.Load().keys[0].signKey, legacy)); ok {
 		t.Fatal("legacy session accepted")
 	}
 	h, _ := HashPassword("pw")

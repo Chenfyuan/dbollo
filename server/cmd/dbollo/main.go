@@ -11,8 +11,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"path/filepath"
-	"strings"
 	"syscall"
 	"time"
 
@@ -20,7 +18,6 @@ import (
 	"github.com/Chenfyuan/dbollo/server/internal/core"
 	"github.com/Chenfyuan/dbollo/server/internal/httpapi"
 	"github.com/Chenfyuan/dbollo/server/internal/mcpserver"
-	"github.com/Chenfyuan/dbollo/server/internal/secure"
 	"github.com/Chenfyuan/dbollo/server/internal/sso"
 	"github.com/Chenfyuan/dbollo/server/internal/webui"
 )
@@ -39,10 +36,11 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "reset-password" {
 		os.Exit(resetPassword(os.Args[2:]))
 	}
+	if len(os.Args) > 1 && os.Args[1] == "keys" {
+		os.Exit(runKeys(os.Args[2:], os.Stdout, os.Stderr))
+	}
 	addr := flag.String("addr", envOr("DBOLLO_ADDR", ":8080"), "listen address")
-	data := flag.String("data", envOr("DBOLLO_DATA", "./data"), "data directory (database and master key)")
-	dsn := flag.String("db", envOr("DBOLLO_DB", ""), "database: empty for SQLite in -data, or mysql://user:pass@host:3306/db, postgres://user:pass@host:5432/db")
-	keyFile := flag.String("master-key-file", envOr("DBOLLO_MASTER_KEY_FILE", ""), "file holding the hex master key (required with MySQL/PostgreSQL unless DBOLLO_MASTER_KEY is set)")
+	st := addStoreFlags(flag.CommandLine)
 	nodeID := flag.String("node-id", envOr("DBOLLO_NODE_ID", ""), "replica id shown in the console (default: hostname + random suffix)")
 	advertise := flag.String("advertise", envOr("DBOLLO_ADVERTISE", ""), "address of this replica shown in the console")
 	shutdownDelay := flag.Duration("shutdown-delay", envDuration("DBOLLO_SHUTDOWN_DELAY", 0), "on SIGTERM, keep serving this long with /healthz failing before closing change streams, so load balancers stop routing here first (e.g. 5s in Kubernetes)")
@@ -62,34 +60,9 @@ func main() {
 		log.Fatalf("-client-auth-default / -client-auth-min: %v", err)
 	}
 
-	clustered := strings.HasPrefix(*dsn, "mysql://") || strings.HasPrefix(*dsn, "postgres://") || strings.HasPrefix(*dsn, "postgresql://")
-	var key []byte
-	var err error
-	switch {
-	case *keyFile != "":
-		key, err = secure.LoadKeyFile(*keyFile)
-	case clustered && os.Getenv("DBOLLO_MASTER_KEY") == "":
-		// replicas must share one key, so never generate one per node
-		log.Fatal("with MySQL or PostgreSQL every replica needs the same master key: set DBOLLO_MASTER_KEY (64 hex characters) or -master-key-file")
-	default:
-		if err := os.MkdirAll(*data, 0o700); err != nil {
-			log.Fatal(err)
-		}
-		key, err = secure.LoadOrCreateKey(*data)
-	}
+	db, ring, where, err := st.open(context.Background())
 	if err != nil {
 		log.Fatal(err)
-	}
-	cipher, err := secure.NewCipher(key)
-	if err != nil {
-		log.Fatal(err)
-	}
-	where := *dsn
-	if where == "" {
-		if err := os.MkdirAll(*data, 0o700); err != nil {
-			log.Fatal(err)
-		}
-		where = filepath.Join(*data, "dbollo.db")
 	}
 	var ssoConf *sso.Config
 	if *authConfig != "" {
@@ -101,11 +74,7 @@ func main() {
 		}
 		log.Printf("single sign-on: password login for %s", ssoConf.PasswordLogin)
 	}
-	db, err := core.Open(where)
-	if err != nil {
-		log.Fatalf("database %s: %v", core.RedactDSN(where), err)
-	}
-	svc, err := core.NewWithOptions(db, cipher, core.Options{NodeID: *nodeID, Addr: *advertise, Version: version, ClientAuth: policy, DemoAdmin: *demo})
+	svc, err := core.NewWithOptions(db, ring.Cipher(), core.Options{NodeID: *nodeID, Addr: *advertise, Version: version, ClientAuth: policy, DemoAdmin: *demo, Keyring: ring})
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -117,7 +86,7 @@ func main() {
 	}
 	svc.StartScheduler(time.Second)
 	baseCtx, cancelBase := context.WithCancel(context.Background())
-	api := httpapi.NewWithSSO(svc, webui.FS(), sso.NewManager(ssoConf, cipher))
+	api := httpapi.NewWithSSO(svc, webui.FS(), sso.NewManager(ssoConf, ring.Cipher()))
 	srv := &http.Server{
 		Addr:              *addr,
 		BaseContext:       func(net.Listener) context.Context { return baseCtx },
@@ -128,7 +97,7 @@ func main() {
 		log.Printf("client auth: every app is raised to at least %q (-client-auth-min)", p.Min)
 	}
 	go func() {
-		log.Printf("Dbollo %s listening on %s (database: %s, %s)", version, *addr, db.Dialect, core.RedactDSN(where))
+		log.Printf("Dbollo %s listening on %s (database: %s, %s; secrets: data key %d, wrapped by %s)", version, *addr, db.Dialect, core.RedactDSN(where), ring.Cipher().ActiveVersion(), ring.Primary())
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Fatal(err)
 		}

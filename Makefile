@@ -3,7 +3,7 @@ VERSION ?= $(shell git describe --tags --always 2>/dev/null || echo dev)
 BIN     ?= bin/dbollo
 LDFLAGS := -s -w -X main.version=$(VERSION)
 
-.PHONY: all web build run demo test test-go test-web test-java test-python test-node test-mysql test-postgres load load-cluster bench apollo-e2e dist docker clean
+.PHONY: all web build run demo test test-go test-web test-java test-python test-node test-mysql test-postgres load load-cluster bench apollo-e2e keys-e2e dist docker clean
 
 all: build
 
@@ -59,6 +59,9 @@ bench:          ## 完整压测（docs/BENCHMARK.md）：独立进程跑 SQLite 
 
 apollo-e2e:     ## 用 Docker 起双环境 Apollo 2.4.0，实测 dbollo import-apollo（需要 Docker、jq、Python 3 + pyyaml）
 	./deploy/apollo-e2e/run.sh
+
+keys-e2e:       ## 用 Docker 起 PostgreSQL、Vault、LocalStack，实测从 1.2 升级、三副本在线轮换、迁到 KMS、恢复密钥找回（OLD_BIN 指向 1.2 的二进制）
+	python3 -I scripts/keys-e2e.py
 
 dist: web       ## 交叉编译 linux/darwin/windows 发行包到 dist/
 	./scripts/dist.sh $(VERSION)

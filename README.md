@@ -118,7 +118,7 @@ Apollo is one of the most widely used configuration centers in China and its mod
 
 **Security and audit**
 
-- **Encrypted secrets** with AES-256-GCM, masked in the console, with every view audited.
+- **Encrypted secrets** with AES-256-GCM, masked in the console, with every view audited. Envelope encryption with versioned data keys that rotate online, a master key in HashiCorp Vault or AWS KMS if you like, and an offline recovery key ([key management](docs/KEYS.en.md)).
 - **Roles per environment.** Admins plus owner / editor / viewer per app, which owners can override per environment. On a protected environment such as PRO, app editors only read until an owner grants them editor there.
 - **Account management.** Admins disable, delete and unlock accounts and reset passwords. Repeated wrong passwords lock an account for a while, and there is no default password: the first admin gets a one-time password.
 - **Access tokens** in three scopes (client, Open API read-only, Open API read-write), optionally limited to one environment, including what they see in search, history and requests.
@@ -268,7 +268,7 @@ Admins can check replica health and the current leader at `GET /api/cluster`.
 - [ ] Set `DBOLLO_ADMIN_PASSWORD`, or sign in with the one-time password from the first start's log and choose your own
 - [ ] Mark production environments as protected, and grant editor there only to the people who change production
 - [ ] With single sign-on, set `publicUrl` and `passwordLogin: admins` in the [auth config](docs/SSO.en.md), and keep `admin` as the emergency way in
-- [ ] Back up the master key (the `master.key` file or `DBOLLO_MASTER_KEY`); without it, encrypted secrets cannot be decrypted
+- [ ] Back up the master key (the `master.key` file or `DBOLLO_MASTER_KEY`), or keep it in Vault / AWS KMS with `-kms`; add an offline recovery key with `-recovery-public-key`. Without a master or recovery key, encrypted secrets cannot be decrypted ([key management](docs/KEYS.en.md))
 - [ ] Turn off proxy buffering for `/v1/watch` (Nginx: `proxy_buffering off;`) and set a read timeout longer than the server's 20-second heartbeat
 - [ ] Require approval on protected environments such as PRO, and set release windows where needed
 - [ ] Switch every app to enforce client auth (the console home page lists the ones left), then set `DBOLLO_CLIENT_AUTH_MIN=enforce`; see the [client auth guide](docs/CLIENT-AUTH.en.md)
@@ -564,6 +564,9 @@ Client setup for Claude Desktop, Cursor and VS Code, the tool list and the maski
 | `-data` | `DBOLLO_DATA` | `./data` | Data directory for `dbollo.db` and `master.key` (SQLite mode) |
 | `-db` | `DBOLLO_DB` | empty (SQLite) | Database URL. Empty uses SQLite in the data directory; `mysql://user:pass@host:3306/db` or `postgres://user:pass@host:5432/db` enables multi-replica mode |
 | `-master-key-file` | `DBOLLO_MASTER_KEY_FILE` | | Read the master key (64 hex characters) from a file, e.g. a mounted Kubernetes Secret |
+| `-kms` | `DBOLLO_KMS` | | Keep the master key in Vault or AWS KMS instead: `vault-transit://KEY`, `vault-kv://PATH`, `awskms://KEY-ID-OR-alias/NAME?region=R`. See [key management](docs/KEYS.en.md) |
+| `-previous-kms` | `DBOLLO_PREVIOUS_KMS` | | Older master keys, only to unwrap while moving to a new one or recovering |
+| `-recovery-public-key` | `DBOLLO_RECOVERY_PUBLIC_KEY` | | RSA public key file(s) that also wrap every data key, for offline recovery (`dbollo keys gen-recovery-key`) |
 | `-node-id` | `DBOLLO_NODE_ID` | hostname + random suffix | Replica name shown in `/api/cluster` and `/healthz` |
 | `-advertise` | `DBOLLO_ADVERTISE` | | This replica's external address, for display only |
 | `-client-auth-default` | `DBOLLO_CLIENT_AUTH_DEFAULT` | `enforce` | Client auth mode of new apps that do not choose one: `enforce` (clients need a token), `warn` (tokenless clients are served but flagged) or `off`; see the [client auth guide](docs/CLIENT-AUTH.en.md) |
@@ -575,12 +578,13 @@ Client setup for Claude Desktop, Cursor and VS Code, the tool list and the maski
 | | `DBOLLO_ADMIN_PASSWORD` | one-time, in the log | Password of the `admin` user created on first start. When unset, a one-time password is printed to the log and must be changed at the first sign-in (`-demo` uses `admin123`) |
 | | `DBOLLO_LOGIN_MAX_FAILURES` | `5` | Wrong passwords in a row before an account is locked; `0` turns locking off |
 | | `DBOLLO_LOGIN_LOCK_MINUTES` | `15` | How long a locked account stays locked |
-| | `DBOLLO_MASTER_KEY` | generated | Master key for secrets, 64 hex characters; when set, `master.key` is not read. Required with MySQL / PostgreSQL (or use `-master-key-file`). All replicas must share it; a replica with a different key refuses to start |
+| | `DBOLLO_MASTER_KEY` | generated | Master key for secrets, 64 hex characters; when set, `master.key` is not read. Required with MySQL / PostgreSQL unless `-kms` is set (or use `-master-key-file`). All replicas must share it; a replica that cannot unwrap the data keys refuses to start |
+| | `DBOLLO_KEY_REFRESH` | `10s` | How often a replica rereads the data keys (rotation is picked up within this) |
 | | `DBOLLO_EVENT_POLL` | `100ms` | How often a replica reads other replicas' change events; caps cross-replica push latency |
 | | `DBOLLO_WEBHOOK_POLL` | `1s` | How often to look for due webhooks left by other replicas or waiting for retry; this replica's own notifications go out right after commit |
 | | `DBOLLO_TZ` | `Asia/Shanghai` | Default time zone for new release windows (each window can set its own) |
 
-> ⚠️ In production, keep the admin password safe and back up `master.key` (or use `DBOLLO_MASTER_KEY`). If the master key is lost, encrypted secrets cannot be decrypted.
+> ⚠️ In production, keep the admin password safe and back up `master.key` (or use `DBOLLO_MASTER_KEY`, or Vault / AWS KMS with `-kms`). If the master key is lost and there is no recovery key, encrypted secrets cannot be decrypted. Rotating keys, moving to Vault or KMS, upgrading from 1.2 and recovery: [key management](docs/KEYS.en.md).
 
 ## Operations
 
@@ -742,6 +746,7 @@ Every push to `main` runs 10 GitHub Actions jobs: server and console; all Go tes
 | httpapi | Full console flow, SSE and long-poll push, webhook signatures and delivery IDs, 409 on freeze and emergency release, scheduled release execution, password change |
 | cluster | Cross-replica push, shared instance list, single leader and takeover, scheduled release runs once, concurrent startup and publishes, refusing a mismatched master key, 3-process failover |
 | sso | Config parsing and `${VAR}`, group to role mapping, claims, CAS responses; full OIDC / OAuth2 / CAS flows against a fake identity system (forged callback, state reuse, wrong nonce, off-site redirect); LDAP against OpenLDAP; real Keycloak, CAS and OpenLDAP in `deploy/sso-dev` |
+| keys | Importing a 1.2 database, online rotation and background re-encryption (interrupted and resumed, one runner at a time, second replica loading the new key), destroy refusals, moving between master keys, recovery key; Vault Transit / KV and AWS KMS against real Vault and LocalStack in CI |
 | formats | properties round trips, validation of each format, diffs, JSON / YAML / text merge |
 | SDKs | Go, Java (27 tests), Python (28), Node.js (30): gray push, secrets and tokens, long polling, auth, starting from cache while the server is down and reconnecting, push latency |
 | web | Path escaping, gray rule and release window descriptions, time formatting, error objects |
@@ -795,7 +800,7 @@ Running apps keep the config they have in memory; newly started apps read the la
 <details>
 <summary><b>What if I lose the master key?</b></summary>
 
-Encrypted secrets can no longer be decrypted and must be entered again. Store `master.key` or `DBOLLO_MASTER_KEY` safely and separately from database backups.
+With an offline recovery key (`-recovery-public-key`), recover everything onto a new master key with `dbollo keys rewrap` and the recovery private key, as described in [key management](docs/KEYS.en.md#backup-and-recovery). Without one, encrypted secrets can no longer be decrypted and must be entered again. Store the master key safely and separately from database backups, or keep it in Vault / AWS KMS.
 </details>
 
 <details>

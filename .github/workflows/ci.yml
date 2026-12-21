@@ -114,6 +114,48 @@ jobs:
         if: failure()
         run: cd deploy/sso-dev && docker compose logs --tail 200
 
+  keys:
+    name: keys on Vault and LocalStack KMS
+    runs-on: ubuntu-latest
+    services:
+      vault:
+        image: hashicorp/vault:1.18
+        env:
+          VAULT_DEV_ROOT_TOKEN_ID: root
+          VAULT_DEV_LISTEN_ADDRESS: 0.0.0.0:8200
+        ports: ["8200:8200"]
+        options: --cap-add=IPC_LOCK
+      localstack:
+        image: localstack/localstack:4.14.0
+        env:
+          SERVICES: kms
+        ports: ["4566:4566"]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - name: Set up a Transit key, a KV secret and a KMS key
+        run: |
+          for i in $(seq 1 60); do curl -fs http://127.0.0.1:8200/v1/sys/health >/dev/null && curl -fs http://127.0.0.1:4566/_localstack/health >/dev/null && break; sleep 2; done
+          V="curl -fsS -H X-Vault-Token:root"
+          $V -X POST http://127.0.0.1:8200/v1/sys/mounts/transit -d '{"type":"transit"}'
+          $V -X POST http://127.0.0.1:8200/v1/transit/keys/dbollo >/dev/null
+          $V -X POST http://127.0.0.1:8200/v1/secret/data/dbollo/master -d "{\"data\":{\"key\":\"$(openssl rand -hex 32)\"}}" >/dev/null
+          KEY=$(AWS_ACCESS_KEY_ID=test AWS_SECRET_ACCESS_KEY=test aws --region us-east-1 --endpoint-url http://127.0.0.1:4566 kms create-key --query KeyMetadata.KeyId --output text)
+          echo "DBOLLO_TEST_AWS_KMS=awskms://$KEY?endpoint=http://127.0.0.1:4566" >> "$GITHUB_ENV"
+      - name: Test key providers against real services
+        env:
+          DBOLLO_TEST_VAULT_ADDR: http://127.0.0.1:8200
+          DBOLLO_TEST_VAULT_TOKEN: root
+          AWS_ACCESS_KEY_ID: test
+          AWS_SECRET_ACCESS_KEY: test
+          AWS_REGION: us-east-1
+        run: cd server && go test -race -count=1 -run 'Real' -v ./internal/kms
+
   java-sdk:
     name: java-sdk (Java ${{ matrix.java }}, Spring Boot ${{ matrix.boot }})
     runs-on: ubuntu-latest

@@ -123,7 +123,9 @@ flowchart LR
 | `server/internal/push` | 进程内推送中心，按“应用/环境/集群/命名空间”路由，发布永不阻塞 |
 | `server/internal/core/dbx.go` | 数据库方言：SQLite / MySQL / PostgreSQL 的 SQL 改写、建表与迁移、写锁、初始化锁 |
 | `server/internal/core/cluster.go` | 多副本协调：变更事件、心跳、主节点租约、共享实例列表、主密钥校验 |
-| `server/internal/secure` | AES-256-GCM 加密、密码哈希、会话签名、令牌生成 |
+| `server/internal/core/keyring.go`、`reencrypt.go` | 密钥环：数据密钥的版本、包装、轮换、销毁，以及轮换后的后台重新加密 |
+| `server/internal/kms` | 主密钥（KEK）：本地密钥、Vault Transit / KV、AWS KMS、RSA 恢复密钥 |
+| `server/internal/secure` | AES-256-GCM 加密（按数据密钥版本）、密码哈希、会话签名、令牌生成 |
 | `server/internal/httpapi` | HTTP 层：管理 API、客户端 API、指标、静态资源 |
 | `server/internal/webui` | 通过 `go:embed` 内嵌前端构建产物 |
 | `server/sdk/dbollo` | Go 客户端 SDK |
@@ -356,11 +358,11 @@ order-service / PRO / default / common.redis  ← 关联层（只存 order-servi
 
 | 主题 | 做法 |
 | --- | --- |
-| 敏感配置 | AES-256-GCM 加密后入库，前缀 `enc:v1:`；界面显示为 `••••••`；“查看”需要编辑权限且写入审计 |
+| 敏感配置 | AES-256-GCM 加密后入库，格式 `enc:v2:<数据密钥版本>:...`（1.2 及以前写入的是 `enc:v1:`，对应数据密钥 0）；界面显示为 `••••••`；“查看”需要编辑权限且写入审计 |
 | 客户端鉴权 | 每个应用一个模式：`enforce`（无有效 `client` 令牌返回 401）、`warn`（照常返回非敏感配置，响应带 `X-Dbollo-Auth-Warning`，实例标为匿名）、`off`。新应用默认 `enforce`（`-client-auth-default`），`-client-auth-min` 给所有应用设下限。模式存在 `apps.client_auth`（0 关闭、1 强制、2 观察，0 / 1 与旧版本的布尔值含义相同，升级不用迁移数据）；鉴权结果和令牌缓存 10 秒，修改时随 `app` 事件在所有副本上立即失效。详见 [CLIENT-AUTH.md](CLIENT-AUTH.md) |
 | 客户端读取敏感值 | 只有持有 `client` 令牌的客户端才拿到明文，匿名客户端拿不到 |
-| 主密钥 | 优先读环境变量 `DBOLLO_MASTER_KEY`（64 位十六进制），否则在数据目录生成 `master.key`（权限 0600） |
-| 登录会话 | HMAC 签名 Cookie `dbollo_session`，`HttpOnly`、`SameSite=Strict`，有效期 12 小时；Cookie 里带有由当前密码哈希派生的印记（HMAC，不可反推），每次请求比对，所以改密码后该用户在所有副本上的旧会话立即失效，不需要会话表 |
+| 主密钥 | 信封加密：配置值用数据密钥加密，数据密钥用主密钥包装后存在 `dbollo_keys` / `dbollo_key_wraps`。主密钥可以是本地密钥（`DBOLLO_MASTER_KEY`、`-master-key-file`，或数据目录里权限 0600 的 `master.key`）、Vault Transit / KV 或 AWS KMS（`-kms`），还可加一把 RSA 离线恢复密钥。数据密钥可在线轮换，详见 [8.1](#81-密钥管理) 和[密钥管理](KEYS.md) |
+| 登录会话 | 用当前数据密钥派生的 HMAC 签名 Cookie `dbollo_session`（轮换后旧会话在旧数据密钥销毁前仍有效），`HttpOnly`、`SameSite=Strict`，有效期 12 小时；Cookie 里带有由当前密码哈希派生的印记（HMAC，不可反推），每次请求比对，所以改密码后该用户在所有副本上的旧会话立即失效，不需要会话表 |
 | 密码 | bcrypt 存储；8 个字符到 72 字节，首尾不能有空格，不能和用户名相同，不能是 `admin123` 等一小组常见密码；用户在控制台「账号设置」验证旧密码后修改（Open API 令牌不能改密码） |
 | 首个管理员 | 没有默认密码：未设置 `DBOLLO_ADMIN_PASSWORD` 时生成 16 位随机密码打印到日志，并标记“必须改密码”；只有 `-demo` 用 `admin123`。旧版本留下的 `admin123` 在启动时检测到后同样标记“必须改密码” |
 | 必须改密码 | 用户表 `must_change_password` 为 1 时，会话只能调用 `GET /api/me` 和 `POST /api/me/password`，其他接口返回 403 `password_change_required`，控制台只显示改密码页 |
@@ -372,6 +374,14 @@ order-service / PRO / default / common.redis  ← 关联层（只存 order-servi
 | 受保护环境 | 默认 PRO。应用编辑者在受保护环境只读，只有负责人和被单独授权为编辑者的成员能改草稿、发布、回滚、灰度和取消定时发布；发布时还会额外提醒。实际角色的计算见 `core.RoleIn`：管理员和负责人 → owner；有环境授权 → 授权角色；否则应用角色，编辑者在受保护环境降为只读。Open API 令牌按自己的权限，不受环境保护影响 |
 | 限定环境的令牌 | 只能访问自己的环境；搜索、审计日志、审批申请、定时发布、冻结列表也只返回这个环境的条目，按 ID 取其他环境的申请或定时发布返回 404 |
 | Webhook | 请求体用 HMAC-SHA256 签名，放在 `X-Dbollo-Signature: sha256=...`；`X-Dbollo-Delivery` 为通知编号，重试不变，供接收方去重；投递方式见 11.7 |
+
+### 8.1 密钥管理
+
+- **两层密钥**：数据密钥（32 字节，带版本号，同一时间只有一把当前密钥）直接加密配置值；主密钥只用来包装数据密钥，启动和轮换时调用，不在请求路径上。一把数据密钥可以有多份包装（主密钥、恢复密钥、迁移期间的旧主密钥），存在 `dbollo_key_wraps`；每把数据密钥旁存一个 HMAC 校验值，解包装后先比对。
+- **从 1.2 升级**：第一次由 1.3 打开时，用旧主密钥解开一个现有敏感值确认无误后，把它导入为数据密钥 0。在第一次轮换前，写入格式仍是 `enc:v1:`，1.2 与 1.3 副本可混跑。
+- **轮换**：新数据密钥设为当前、旧的退役（只解密）。副本每 `DBOLLO_KEY_REFRESH` 重读密钥表，遇到不认识的版本也会立即重读；宽限期（`2 × 刷新间隔 + 5s`）过后，主节点分批重新加密草稿、历史发布、发布申请和定时发布快照，进度和租约存在 `dbollo_key_jobs`，可中断续跑；每行用“旧值未变才更新”写回，最后统计一遍，有遗漏就再扫一轮。旧密钥计数为 0 且过了宽限期才允许销毁。发布的 `checksum` 不变。
+- **副本校验**：`dbollo_meta.key_check` 在数据密钥 0 仍为当前密钥时是旧主密钥的指纹（与 1.2 一致），第一次轮换后改为 `keyring`，此后 1.2 副本拒绝启动。
+- 操作、配置、备份与找回见[密钥管理](KEYS.md)。
 
 ---
 
@@ -448,6 +458,8 @@ order-service / PRO / default / common.redis  ← 关联层（只存 order-servi
 | --- | --- |
 | `/healthz` | 健康检查，返回本副本名称 |
 | `/api/cluster` | 管理员：存储类型、各副本存活状态、主节点、订阅连接数 |
+| `GET /api/admin/keys` | 管理员：主密钥、数据密钥及其包装、重新加密进度；`?count=1` 统计每把数据密钥加密的值数 |
+| `POST /api/admin/keys/rotate` | 管理员：轮换数据密钥，后台重新加密 |
 | `/metrics` | Prometheus 指标：`dbollo_http_requests_total`、`dbollo_config_fetches_total`、`dbollo_config_not_modified_total`、`dbollo_releases_total`、`dbollo_push_events_total`、`dbollo_watchers`、`dbollo_webhooks_sent_total`、`dbollo_webhook_errors_total`、`dbollo_webhooks_pending`；多副本时另有 `dbollo_leader`、`dbollo_cluster_events_received_total`；Go 运行时：`go_goroutines`、`go_memstats_heap_inuse_bytes`、`go_memstats_sys_bytes`、`go_gc_cycles_total`、`go_gc_pause_seconds_total`、`go_gc_pause_max_recent_seconds`（最近 256 次 GC 的最长停顿） |
 
 ---
@@ -495,7 +507,7 @@ flowchart LR
 - **SQL 方言**：代码里只写一份 SQL，`dbx.go` 在执行前按方言改写（`?` 占位符转 `$n`、`ON CONFLICT` 转 `ON DUPLICATE KEY UPDATE`、保留字加引号），改写结果按语句缓存。MySQL 使用 `utf8mb4_bin` 排序规则，与 SQLite 一样区分大小写；全局搜索显式用 `LOWER()` 做不区分大小写匹配。
 - **写入串行**：SQLite 本身只有一个写者，业务代码里的“读出版本号再写新版本”之类的逻辑都依赖这一点。为了不改动这些逻辑，MySQL / PostgreSQL 上每个写事务开始时先 `SELECT ... FOR UPDATE` 锁住 `dbollo_meta` 中的一行，效果等同于全局写锁。配置中心的写操作是低频的人工操作，串行化的代价可以接受；读路径（客户端拉取）走内存缓存，不受影响。测试中 4 个副本同时做 40 次编辑 + 发布，版本号没有重复，最终配置完整。
 - **初始化与迁移**：建表、迁移、创建默认管理员、导入演示数据都在数据库级别的锁里执行（MySQL `GET_LOCK`，PostgreSQL `pg_advisory_lock`），多个副本同时启动也只会执行一次。
-- **主密钥校验**：第一个副本启动时用主密钥加密一段固定内容存入 `dbollo_meta`，之后的副本启动时解密校验，密钥不一致直接拒绝启动，避免不同副本加密出彼此无法解密的敏感配置。
+- **主密钥校验**：数据密钥存在共享数据库里，每个副本启动时都要能解开全部未销毁的数据密钥并通过校验值，否则拒绝启动，避免不同副本加密出彼此无法解密的敏感配置。`dbollo_meta` 里另存一个密钥指纹，用来让升级前的老版本副本在第一次轮换后拒绝启动（见 8.1）。
 
 ### 11.3 跨副本推送
 

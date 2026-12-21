@@ -116,7 +116,7 @@ Apollo 是国内使用最广的配置中心之一，模型设计得很好，但�
 
 **安全与审计**
 
-- **敏感配置加密**：AES-256-GCM，界面打码，查看留痕
+- **敏感配置加密**：AES-256-GCM，界面打码，查看留痕；信封加密，数据密钥带版本、可在线轮换，主密钥可放在 HashiCorp Vault 或 AWS KMS，并可加一把离线恢复密钥（[密钥管理](docs/KEYS.md)）
 - **按环境的权限**：管理员 + 每个应用的负责人 / 编辑者 / 只读者，负责人可以按环境单独调整。PRO 这类受保护环境里，编辑者默认只读，负责人单独授权后才能修改和发布
 - **账号管理**：管理员可以停用、删除、解锁账号和重置密码；密码连续输错会临时锁定；没有默认密码，第一个管理员拿到的是一次性密码
 - **访问令牌**：分客户端、Open API 只读、Open API 读写三种，可限定到一个环境，搜索、变更历史和审批申请里也只看得到这个环境
@@ -266,7 +266,7 @@ export DBOLLO_MASTER_KEY=$(openssl rand -hex 32)                      # 所有�
 - [ ] 设置 `DBOLLO_ADMIN_PASSWORD`，或用首次启动日志里的一次性密码登录后设置自己的密码
 - [ ] 把生产环境标记为受保护环境，只给真正改生产的人授权编辑
 - [ ] 接入单点登录时，在[登录配置](docs/SSO.md)里设置 `publicUrl` 和 `passwordLogin: admins`，保留 `admin` 作应急入口
-- [ ] 备份主密钥（`master.key` 文件或 `DBOLLO_MASTER_KEY`），丢失后已加密的敏感配置无法解密
+- [ ] 备份主密钥（`master.key` 文件或 `DBOLLO_MASTER_KEY`），或用 `-kms` 放到 Vault / AWS KMS；再用 `-recovery-public-key` 加一把离线恢复密钥。主密钥和恢复密钥都没有时，已加密的敏感配置无法解密（[密钥管理](docs/KEYS.md)）
 - [ ] 反向代理对 `/v1/watch` 关闭缓冲（Nginx：`proxy_buffering off;`），读超时大于服务端 20 秒心跳
 - [ ] 受保护环境（如 PRO）开启发布审批，按需设置发布窗口
 - [ ] 所有应用都改成强制客户端鉴权（控制台首页会列出还没改的），然后设 `DBOLLO_CLIENT_AUTH_MIN=enforce`，见[客户端鉴权指南](docs/CLIENT-AUTH.md)
@@ -562,6 +562,9 @@ Claude Desktop、Cursor、VS Code 的配置，工具列表和打码规则见 [MC
 | `-data` | `DBOLLO_DATA` | `./data` | 数据目录，存放 `dbollo.db` 和 `master.key`（使用 SQLite 时） |
 | `-db` | `DBOLLO_DB` | 空（SQLite） | 数据库地址：留空使用数据目录下的 SQLite；`mysql://用户:密码@主机:3306/库名` 或 `postgres://用户:密码@主机:5432/库名` 开启多副本模式 |
 | `-master-key-file` | `DBOLLO_MASTER_KEY_FILE` | | 从文件读取主密钥（64 位十六进制），适合 Kubernetes Secret 挂载 |
+| `-kms` | `DBOLLO_KMS` | | 主密钥改放在 Vault 或 AWS KMS：`vault-transit://密钥名`、`vault-kv://路径`、`awskms://密钥ID或alias/名字?region=区域`，见[密钥管理](docs/KEYS.md) |
+| `-previous-kms` | `DBOLLO_PREVIOUS_KMS` | | 旧主密钥，只在更换主密钥或找回时用来解包装 |
+| `-recovery-public-key` | `DBOLLO_RECOVERY_PUBLIC_KEY` | | RSA 恢复公钥文件，给每把数据密钥多做一份包装，用于离线找回（`dbollo keys gen-recovery-key` 生成） |
 | `-node-id` | `DBOLLO_NODE_ID` | 主机名 + 随机后缀 | 副本名称，显示在 `/api/cluster` 和 `/healthz` 中 |
 | `-advertise` | `DBOLLO_ADVERTISE` | | 本副本对外地址，仅用于展示 |
 | `-client-auth-default` | `DBOLLO_CLIENT_AUTH_DEFAULT` | `enforce` | 新建应用没指定时的客户端鉴权模式：`enforce`（客户端必须带令牌）、`warn`（观察：不带也能拉取，但会被标出）或 `off`，见[客户端鉴权指南](docs/CLIENT-AUTH.md) |
@@ -573,12 +576,13 @@ Claude Desktop、Cursor、VS Code 的配置，工具列表和打码规则见 [MC
 | | `DBOLLO_ADMIN_PASSWORD` | 一次性，见日志 | 首次启动时创建的 admin 密码。不设置时生成一次性密码打印到日志，首次登录必须修改（`-demo` 用 `admin123`） |
 | | `DBOLLO_LOGIN_MAX_FAILURES` | `5` | 连续输错多少次密码锁定账号；`0` 关闭锁定 |
 | | `DBOLLO_LOGIN_LOCK_MINUTES` | `15` | 锁定持续的分钟数 |
-| | `DBOLLO_MASTER_KEY` | 自动生成 | 敏感配置主密钥，64 位十六进制；设置后不再读取 `master.key`。使用 MySQL / PostgreSQL 时必填（或用 `-master-key-file`），所有副本必须相同，不一致的副本会拒绝启动 |
+| | `DBOLLO_MASTER_KEY` | 自动生成 | 敏感配置主密钥，64 位十六进制；设置后不再读取 `master.key`。使用 MySQL / PostgreSQL 且没设 `-kms` 时必填（或用 `-master-key-file`），所有副本必须相同，解不开数据密钥的副本会拒绝启动 |
+| | `DBOLLO_KEY_REFRESH` | `10s` | 副本重新读取数据密钥的间隔，轮换在这个时间内生效 |
 | | `DBOLLO_EVENT_POLL` | `100ms` | 多副本模式下读取其他副本变更事件的间隔，决定跨节点推送延迟的上限 |
 | | `DBOLLO_WEBHOOK_POLL` | `1s` | 检查到期 Webhook（其他副本留下的、等待重试的）的间隔；本副本产生的通知提交后立即投递 |
 | | `DBOLLO_TZ` | `Asia/Shanghai` | 新建发布窗口时的默认时区（每个窗口也可单独设置） |
 
-> ⚠️ 生产环境请保管好管理员密码，并妥善备份 `master.key`（或改用 `DBOLLO_MASTER_KEY`）。主密钥丢失后，已加密的敏感配置无法解密。
+> ⚠️ 生产环境请保管好管理员密码，并妥善备份 `master.key`（或改用 `DBOLLO_MASTER_KEY`，或用 `-kms` 放到 Vault / AWS KMS）。主密钥丢失且没有恢复密钥时，已加密的敏感配置无法解密。轮换密钥、迁到 Vault 或 KMS、从 1.2 升级和找回，见[密钥管理](docs/KEYS.md)。
 
 ## 运维
 
@@ -740,6 +744,7 @@ make bench          # 完整压测（docs/BENCHMARK.md），独立进程，Postg
 | httpapi | 控制台完整流程、SSE 与长轮询推送、Webhook 签名与投递编号、冻结返回 409 与紧急发布、定时发布执行、改密码 |
 | 集群 | 跨副本推送、共享在线实例、主节点唯一与接管、定时发布只执行一次、并发启动与并发发布、主密钥不一致拒绝启动、3 进程故障切换 |
 | sso | 配置解析与 `${变量}`、组到角色映射、声明读取、CAS 响应解析；对假身份系统跑完整的 OIDC / OAuth2 / CAS 登录（伪造回调、state 重放、nonce 错误、跳转到外部地址）；对 OpenLDAP 跑 LDAP；`deploy/sso-dev` 对真实 Keycloak、CAS、OpenLDAP 端到端检查 |
+| 密钥 | 从 1.2 数据库导入、在线轮换与后台重新加密（中断续跑、同时只有一个执行者、另一副本读到新密钥）、销毁的拒绝条件、更换主密钥、恢复密钥找回；CI 里用真实 Vault 和 LocalStack 测 Vault Transit / KV 与 AWS KMS |
 | formats | properties 往返、各格式校验、差异计算、JSON / YAML / text 合并 |
 | SDK | Go、Java（27 个）、Python（28 个）、Node.js（30 个）：灰度推送、敏感配置与令牌、长轮询、鉴权、宕机从缓存启动后自动重连、推送延迟 |
 | web | 路径转义、灰度规则描述、发布窗口描述、时间格式化、错误对象 |
@@ -793,7 +798,7 @@ dbollo/
 <details>
 <summary><b>主密钥丢了怎么办？</b></summary>
 
-已加密的敏感配置无法再解密，只能重新录入。请把 `master.key` 或 `DBOLLO_MASTER_KEY` 和数据库备份分开妥善保存。
+配了离线恢复密钥（`-recovery-public-key`）的话，用恢复私钥和 `dbollo keys rewrap` 把数据找回到一把新主密钥上，步骤见[密钥管理 · 备份与找回](docs/KEYS.md#备份与找回)。没有恢复密钥时，已加密的敏感配置无法再解密，只能重新录入。请把主密钥和数据库备份分开妥善保存，或者放在 Vault / AWS KMS 里。
 </details>
 
 <details>

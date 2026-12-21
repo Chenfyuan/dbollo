@@ -4,6 +4,12 @@
 
 ## [未发布]
 
+### 升级说明
+
+- 敏感配置改为信封加密（见下文）。升级不需要停服、不重写数据：第一个启动的新版本副本把原来的主密钥导入为数据密钥 0，导入前会先用它解开一个现有敏感值核对。第一次轮换前写入格式不变，新旧版本副本可以混跑、可以回退
+- **所有副本都升级后再做第一次密钥轮换**：轮换后会写入旧版本读不了的 `enc:v2:` 值，所以轮换同时把集群密钥指纹改为 `keyring`，旧版本副本此后拒绝启动；轮换后不能再回退
+- 升级的同时想改用 Vault 或 KMS：设 `-kms`，并保留原来的 `DBOLLO_MASTER_KEY`（或 `-master-key-file`、`data/master.key`）至少启动一次。完整步骤见 [docs/KEYS.md](docs/KEYS.md#从-12-升级)
+
 ### 新增
 
 - 单点登录：支持 OIDC（Keycloak、Okta、Azure AD 等）、纯 OAuth 2.0、CAS 2.0 / 3.0 和 LDAP / Active Directory，可同时配置多个，配置写在 `-auth-config` / `DBOLLO_AUTH_CONFIG` 指定的 YAML 文件里，密钥可写成 `${环境变量}`。首次登录自动建号；`adminGroups` 把组映射为管理员，`roles` / `defaultRoles` 把组映射为应用角色（`*` 表示所有应用），每次登录同步，控制台手动设置的角色优先、不会让应用失去最后一位负责人；`allowedGroups` 限制谁能登录。OIDC / OAuth2 使用授权码 + PKCE + state，OIDC 校验 nonce 和签名；CAS 的 service 地址带 state；退出时同时结束 OIDC / CAS 的会话。同名的本地账号默认不会被接管（`linkLocalUsers` 可开启），本地管理员不会被组规则降级。`passwordLogin: all | admins | off` 控制谁还能用 Dbollo 密码登录，`admins` 时登录页把密码表单收在“管理员用 Dbollo 密码登录”后面。新接口 `GET /api/auth/methods`、`GET /api/auth/{id}/login`、`GET /api/auth/{id}/callback`、`POST /api/auth/{id}/login`（LDAP）；`POST /api/logout` 在需要时返回 `redirect`。用户表和应用成员表新增 `source` 列（SQLite、MySQL、PostgreSQL 自动迁移）。说明见 [docs/SSO.md](docs/SSO.md)（英文版 `docs/SSO.en.md`）
@@ -20,6 +26,13 @@
 - 按环境授权：负责人可以给成员在某个环境单独设置编辑者或只读，替代应用角色；控制台“成员与权限”显示每人在各环境的实际权限，点“调整”修改。`GET /api/apps/{app}` 返回当前用户在各环境的角色。管理员可以在“用户与环境”里修改环境描述和是否受保护（`PUT /api/envs/{env}`）
 - 用户列表显示状态（正常、已停用、已锁定、待改密码）和最近登录时间；创建用户时可以留空密码自动生成，并可要求首次登录修改
 - `dbollo reset-password`：所有管理员都进不来时，直接在数据库里重置密码，打印一次性密码，并启用、解锁账号
+- 密钥管理（[docs/KEYS.md](docs/KEYS.md)，英文版 `docs/KEYS.en.md`）：敏感配置改为信封加密，配置值用带版本的数据密钥加密，数据密钥由主密钥包装后存在数据库里
+  - 在线轮换：`dbollo keys rotate` 或 `POST /api/admin/keys/rotate`，副本在 `DBOLLO_KEY_REFRESH`（默认 10 秒）内切到新密钥；宽限期后主节点分批重新加密草稿、全部历史发布、发布申请和定时发布快照，进度存库、可中断续跑、不覆盖并发修改；完成后 `dbollo keys destroy` 销毁旧密钥（还有值在用时拒绝）。轮换不影响客户端拉取，发布 checksum 不变，控制台会话在旧密钥销毁前保持有效
+  - 主密钥可放在 HashiCorp Vault（Transit，或 KV v2 里的密钥；令牌、令牌文件、AppRole、Kubernetes 认证）或 AWS KMS（带加密上下文；默认凭证链，可指定终端节点）：`-kms` / `DBOLLO_KMS`。本地主密钥照常支持
+  - 更换主密钥只重新包装数据密钥：`-previous-kms`、`dbollo keys rewrap`、`dbollo keys prune-wraps`
+  - 离线恢复密钥：`dbollo keys gen-recovery-key` 生成 RSA-4096 密钥对，`-recovery-public-key` 让每把数据密钥多一份包装，主密钥丢失时用私钥找回
+  - `dbollo keys status` 查看数据密钥、包装、重新加密进度和每把密钥加密的值数；`GET /api/admin/keys`；审计 `key.rotate`
+  - `scripts/keys-e2e.py`：用真实进程、PostgreSQL、Vault 和 LocalStack 走一遍从 1.2 升级、三副本在线轮换、迁到 KMS 和用恢复密钥找回；CI 新增 `keys` 任务，对真实 Vault 与 LocalStack KMS 测试
 - 发布到公开仓库：新的 Publish 工作流在推送 `vX.Y.Z` 标签时先跑完整 CI，再把 Java SDK 发到 Maven Central（`io.github.chenfyuan.dbollo:dbollo-client`、`dbollo-spring-boot-starter`，带 javadoc、源码包和 GPG 签名）、Python SDK 发到 PyPI（`dbollo`，Trusted Publishing）、Node.js SDK 发到 npm（`dbollo`，带 provenance），并把 linux/amd64 + linux/arm64 镜像推到 `ghcr.io/chenfyuan/dbollo`（`X.Y.Z`、`X.Y`、`latest`；配置后可同时推 Docker Hub）。SDK 版本号取自标签；手动运行默认演练、不上传；重跑时已发布的部分自动跳过。账号配置见 [docs/PUBLISHING.md](docs/PUBLISHING.md)
 - `scripts/set-sdk-version.sh`：一次改好三个 SDK 的版本号
 - Dockerfile 在构建机架构上交叉编译，多架构镜像不再模拟整个构建；镜像带 OCI 来源标签
@@ -68,7 +81,7 @@
 ### 文档
 
 - 新增[客户端鉴权指南](docs/CLIENT-AUTH.md)（英文版 `docs/CLIENT-AUTH.en.md`）：三种模式、服务端参数、各 SDK 和 HTTP 的凭据配置、老应用平滑开启的步骤、Apollo 导入、升级说明、接口与指标；README（四种语言）补充默认鉴权、配置参数和上线检查项
-
+- 密钥管理文档 [docs/KEYS.md](docs/KEYS.md)（英文版 `docs/KEYS.en.md`）：配置、轮换、更换主密钥、从 1.2 升级、备份与找回、测试情况；README、设计文档和 SECURITY.md 相应更新
 - README 改写为完整的产品文档，提供英文（`README.md`）、简体中文、日语、韩语四个版本
 - 新增 `CONTRIBUTING.md`（中英文）、`SECURITY.md`，以及 Issue 与 Pull Request 模板
 - 部署实测报告 [docs/DEPLOY-TEST.md](docs/DEPLOY-TEST.md)（英文版 `docs/DEPLOY-TEST.en.md`）：仓库 Dockerfile 构建与运行，Kubernetes 三副本清单在单节点 k3s 上的部署、删 Pod、强杀、副本卡死和滚动更新

@@ -168,6 +168,15 @@ func (h *Server) routes() {
 		ci, err := h.S.Cluster(principal(r))
 		respond(w, ci, err)
 	}))
+	// encryption keys (administrators): status, and starting a rotation
+	m.HandleFunc("GET /api/admin/keys", a(func(w http.ResponseWriter, r *http.Request) {
+		st, err := h.S.KeyStatus(principal(r), r.URL.Query().Get("count") == "1")
+		respond(w, st, err)
+	}))
+	m.HandleFunc("POST /api/admin/keys/rotate", a(func(w http.ResponseWriter, r *http.Request) {
+		st, err := h.S.RotateKey(principal(r))
+		respond(w, st, err)
+	}))
 	m.HandleFunc("GET /api/overview", a(func(w http.ResponseWriter, r *http.Request) {
 		o, err := h.S.Overview(principal(r))
 		respond(w, o, err)

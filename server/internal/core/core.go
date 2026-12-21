@@ -5,7 +5,6 @@ package core
 
 import (
 	"context"
-	"crypto/hmac"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -89,6 +88,8 @@ type Service struct {
 	cache     sync.Map // push key -> *nsCache
 	instances *instanceRegistry
 	hw        *hookWorker // webhook delivery worker
+	keyring   *Keyring    // data keys; nil when built from a bare cipher
+	keyLoop   *keyLoop
 	Metrics   Metrics
 	now       func() time.Time
 	schedStop chan struct{}
@@ -145,6 +146,7 @@ func NewWithOptions(db *DB, c *secure.Cipher, opt Options) (*Service, error) {
 		}
 	}
 	s.startWebhooks(opt.hooks)
+	s.startKeyring(opt.Keyring, opt.NodeID)
 	return s, nil
 }
 
@@ -274,7 +276,7 @@ func (s *Service) SessionUser(tok string) (*Principal, error) {
 		return nil, ErrForbidden
 	}
 	u, err := s.userRow(s.DB, user)
-	if err != nil || !u.active() || !hmac.Equal([]byte(stamp), []byte(s.Cipher.SessionStamp(u.Hash))) {
+	if err != nil || !u.active() || !s.Cipher.StampMatches(stamp, u.Hash) {
 		return nil, ErrForbidden
 	}
 	return u.principal(), nil
@@ -1249,6 +1251,7 @@ func (s *Service) Close(ctx context.Context) {
 	s.closeOnce.Do(func() {
 		s.StopScheduler()
 		s.stopWebhooks()
+		s.stopKeyring()
 		if s.cl != nil {
 			s.cl.close()
 		}
