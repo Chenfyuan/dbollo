@@ -1,0 +1,36 @@
+# Test identity systems for Dbollo single sign-on: Keycloak (OIDC / OAuth2),
+# Apereo CAS and OpenLDAP, with users alice / bob / carol. See README.md.
+# For trying things out only: fixed passwords, no TLS.
+services:
+  keycloak:
+    image: keycloak/keycloak:26.4
+    command: ["start-dev", "--import-realm", "--http-port=8081"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: admin
+    volumes:
+      - ./keycloak:/opt/keycloak/data/import:ro
+    ports: ["8081:8081"]
+
+  cas:
+    image: apereo/cas:7.3.0
+    volumes:
+      - ./cas/cas.properties:/etc/cas/config/cas.properties:ro
+      - ./cas/attributes.json:/etc/cas/config/attributes.json:ro
+      - ./cas/services:/etc/cas/services:ro
+    ports: ["8444:8444"]
+
+  ldap:
+    image: osixia/openldap:1.5.0
+    command: ["--copy-service"]
+    environment:
+      LDAP_ORGANISATION: Example
+      LDAP_DOMAIN: example.org
+      LDAP_ADMIN_PASSWORD: admin
+      LDAP_READONLY_USER: "true"
+      LDAP_READONLY_USER_USERNAME: dbollo
+      LDAP_READONLY_USER_PASSWORD: dbollo-bind
+      LDAP_TLS: "false"
+    volumes:
+      - ./ldap:/container/service/slapd/assets/config/bootstrap/ldif/custom:ro
+    ports: ["3389:389"]

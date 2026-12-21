@@ -1,0 +1,5 @@
+{
+  "alice": { "cn": ["Alice Wang"], "memberOf": ["cn=dbollo-admins,ou=groups,dc=example,dc=org", "cn=staff,ou=groups,dc=example,dc=org"] },
+  "bob": { "cn": ["Bob Li"], "memberOf": ["cn=pay-team,ou=groups,dc=example,dc=org", "cn=staff,ou=groups,dc=example,dc=org"] },
+  "carol": { "cn": ["Carol Zhang"] }
+}

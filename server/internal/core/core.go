@@ -68,6 +68,7 @@ type Principal struct {
 	User     string `json:"user"`
 	Display  string `json:"display"`
 	Admin    bool   `json:"admin"`
+	Source   string `json:"source,omitempty"` // single sign-on provider id; "" for a password account
 	TokenApp string `json:"-"`
 	Scope    string `json:"-"`
 	TokenEnv string `json:"-"`
@@ -255,31 +256,35 @@ type User struct {
 	Username  string `json:"username"`
 	Display   string `json:"display"`
 	Admin     bool   `json:"admin"`
+	Source    string `json:"source,omitempty"` // single sign-on provider id; "" for a password account
 	CreatedAt string `json:"createdAt"`
 }
 
 var nameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.\-]{0,63}$`)
 
+// userNameRe also admits @, for single sign-on accounts named by e-mail.
+var userNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.@\-]{0,63}$`)
+
 // Login checks credentials.
 func (s *Service) Login(username, password string) (*Principal, error) {
-	var hash, display string
+	var hash, display, source string
 	var admin bool
-	err := s.DB.QueryRow(`SELECT password_hash, display, is_admin FROM users WHERE username = ?`, username).Scan(&hash, &display, &admin)
+	err := s.DB.QueryRow(`SELECT password_hash, display, is_admin, source FROM users WHERE username = ?`, username).Scan(&hash, &display, &admin, &source)
 	if err != nil || !secure.CheckPassword(hash, password) {
 		return nil, ErrForbidden
 	}
-	return &Principal{User: username, Display: display, Admin: admin}, nil
+	return &Principal{User: username, Display: display, Admin: admin, Source: source}, nil
 }
 
 // LoadUser builds a principal for a user name.
 func (s *Service) LoadUser(username string) (*Principal, error) {
-	var display string
+	var display, source string
 	var admin bool
-	err := s.DB.QueryRow(`SELECT display, is_admin FROM users WHERE username = ?`, username).Scan(&display, &admin)
+	err := s.DB.QueryRow(`SELECT display, is_admin, source FROM users WHERE username = ?`, username).Scan(&display, &admin, &source)
 	if err != nil {
 		return nil, ErrForbidden
 	}
-	return &Principal{User: username, Display: display, Admin: admin}, nil
+	return &Principal{User: username, Display: display, Admin: admin, Source: source}, nil
 }
 
 // IssueSession signs a console session for a user, bound to the user's
@@ -299,18 +304,18 @@ func (s *Service) SessionUser(tok string) (*Principal, error) {
 	if !ok {
 		return nil, ErrForbidden
 	}
-	var display, hash string
+	var display, hash, source string
 	var admin bool
-	err := s.DB.QueryRow(`SELECT display, is_admin, password_hash FROM users WHERE username = ?`, user).Scan(&display, &admin, &hash)
+	err := s.DB.QueryRow(`SELECT display, is_admin, password_hash, source FROM users WHERE username = ?`, user).Scan(&display, &admin, &hash, &source)
 	if err != nil || !hmac.Equal([]byte(stamp), []byte(s.Cipher.SessionStamp(hash))) {
 		return nil, ErrForbidden
 	}
-	return &Principal{User: user, Display: display, Admin: admin}, nil
+	return &Principal{User: user, Display: display, Admin: admin, Source: source}, nil
 }
 
 // Users lists all users (any logged in user may list, to add members).
 func (s *Service) Users() ([]User, error) {
-	rows, err := s.DB.Query(`SELECT username, display, is_admin, created_at FROM users ORDER BY username`)
+	rows, err := s.DB.Query(`SELECT username, display, is_admin, source, created_at FROM users ORDER BY username`)
 	if err != nil {
 		return nil, err
 	}
@@ -318,7 +323,7 @@ func (s *Service) Users() ([]User, error) {
 	out := []User{}
 	for rows.Next() {
 		var u User
-		if err := rows.Scan(&u.Username, &u.Display, &u.Admin, &u.CreatedAt); err != nil {
+		if err := rows.Scan(&u.Username, &u.Display, &u.Admin, &u.Source, &u.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, u)
@@ -379,6 +384,9 @@ func checkPassword(username, pw string) error {
 func (s *Service) ChangePassword(p *Principal, oldPw, newPw string) error {
 	if p.TokenApp != "" {
 		return ErrForbidden // a token has no password
+	}
+	if p.Source != "" {
+		return bad("这个账号通过单点登录（%s）登录，请在公司的身份系统里修改密码", p.Source)
 	}
 	if oldPw == "" {
 		return bad("请输入当前密码")
@@ -777,7 +785,7 @@ func (s *Service) SetMember(p *Principal, app, username, role string) error {
 			return conflict("应用至少需要一位负责人")
 		}
 	}
-	_, err := s.DB.Exec(`INSERT INTO app_members(app_id, username, role) VALUES(?,?,?) ON CONFLICT(app_id, username) DO UPDATE SET role = excluded.role`, app, username, role)
+	_, err := s.DB.Exec(`INSERT INTO app_members(app_id, username, role) VALUES(?,?,?) ON CONFLICT(app_id, username) DO UPDATE SET role = excluded.role, source = ''`, app, username, role)
 	if err == nil {
 		s.audit(p, "member.set", Scope{App: app}, map[string]string{"username": username, "role": role})
 	}

@@ -27,7 +27,7 @@ export default function Users() {
               <TableBody>{users.data?.map(u => (
                 <TableRow key={u.username}>
                   <TableCell><div className="flex items-center gap-3"><Avatar name={u.display || u.username} /><div><div className="font-medium">{u.display || u.username}</div><div className="font-mono text-xs text-muted-foreground">{u.username}</div></div></div></TableCell>
-                  <TableCell className="align-middle">{u.admin ? <Tag tone="indigo">管理员</Tag> : <Tag>成员</Tag>}</TableCell>
+                  <TableCell className="align-middle"><div className="flex flex-wrap gap-1.5">{u.admin ? <Tag tone="indigo">管理员</Tag> : <Tag>成员</Tag>}{u.source && <Tag title="通过单点登录自动开通，密码由公司身份系统管理">单点登录 · {u.source}</Tag>}</div></TableCell>
                   <TableCell className="align-middle text-muted-foreground">{fmtTime(u.createdAt)}</TableCell>
                 </TableRow>))}</TableBody>
             </Table>

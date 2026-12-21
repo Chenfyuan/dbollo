@@ -1,6 +1,9 @@
 // Thin typed client for the Dbollo management API.
 
-export interface Me { user: string; display: string; admin: boolean }
+export interface Me { user: string; display: string; admin: boolean; source?: string }
+/** Sign-in methods for the login page. source on a user is the single sign-on provider id. */
+export interface AuthProvider { id: string; type: 'oidc' | 'oauth2' | 'cas' | 'ldap'; name: string; redirect: boolean }
+export interface AuthMethods { passwordLogin: 'all' | 'admins' | 'off'; providers: AuthProvider[] }
 export interface Env { name: string; description: string; protected: boolean }
 export interface App { id: string; name: string; description: string; owner: string; clientAuth: boolean; createdAt: string; role?: string; namespaces: number }
 export interface Namespace { app: string; name: string; format: Format; description: string; schema: string; requireApproval: boolean; createdAt: string; public?: boolean; linkApp?: string }
@@ -16,7 +19,7 @@ export interface ChangeRequest { id: number; scope: Scope; title: string; descri
 export interface State { namespace: Namespace; scope: Scope; role: string; items: Item[]; head: Release | null; changes: Change[]; issues: Issue[]; gray: Gray | null; pendingRequest: ChangeRequest | null; instances: number; fallback: boolean; releases: number; envProtected: boolean; link?: LinkLayer; consumers?: string[]; schedule?: Schedule; gate?: Gate }
 export interface Instance { id: string; ip: string; labels: string[]; releaseId: number; version: number; gray: boolean; watching: boolean; lastSeen: string }
 export interface Member { username: string; display: string; role: string }
-export interface User { username: string; display: string; admin: boolean; createdAt: string }
+export interface User { username: string; display: string; admin: boolean; source?: string; createdAt: string }
 export interface Token { id: number; app: string; name: string; prefix: string; scope: string; env: string; createdBy: string; createdAt: string; lastUsedAt: string; token?: string }
 export interface Webhook { id: number; app: string; url: string; secret?: string; enabled: boolean; createdAt: string; lastStatus: string }
 export type DeliveryStatus = 'pending' | 'sent' | 'failed' | 'cancelled'
@@ -56,7 +59,7 @@ export async function api<T = any>(method: string, path: string, body?: unknown)
   let data: any = null
   try { data = text ? JSON.parse(text) : null } catch { data = text }
   if (!res.ok) {
-    if (res.status === 401 && path !== '/api/login') onUnauthorized()
+    if (res.status === 401 && path !== '/api/login' && !path.startsWith('/api/auth/')) onUnauthorized()
     throw new ApiError(res.status, data?.error || `请求失败 (${res.status})`, data?.issues || [], data?.gate)
   }
   return data as T

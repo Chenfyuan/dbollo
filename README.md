@@ -37,6 +37,7 @@
   <a href="#installation">Installation</a> ·
   <a href="#client-sdks">Client SDKs</a> ·
   <a href="#dbollo-vs-apollo">Dbollo vs Apollo</a> ·
+  <a href="docs/SSO.en.md">Single sign-on</a> ·
   <a href="docs/DESIGN.md">Design doc (Chinese)</a>
 </p>
 
@@ -119,6 +120,7 @@ Apollo is one of the most widely used configuration centers in China and its mod
 
 - **Encrypted secrets** with AES-256-GCM, masked in the console, with every view audited.
 - **Roles and tokens.** Admins plus owner / editor / viewer per app. Access tokens come in three scopes (client, Open API read-only, Open API read-write) and can be limited to environments.
+- **Single sign-on.** OIDC / OAuth 2.0, CAS and LDAP / Active Directory: accounts are created on first sign-in, groups map to admin and app roles, and password login can be kept for admins only as the emergency way in ([guide](docs/SSO.en.md)).
 - **Audit log** for every write.
 - **Reliable webhooks.** HMAC-SHA256 signatures, written in the same transaction as the change, retried 7 times on failure, with a delivery log and manual retry in the console.
 
@@ -258,6 +260,7 @@ Admins can check replica health and the current leader at `GET /api/cluster`.
 ### Production checklist
 
 - [ ] Set `DBOLLO_ADMIN_PASSWORD`, or change the password under Account settings right after the first sign-in
+- [ ] With single sign-on, set `publicUrl` and `passwordLogin: admins` in the [auth config](docs/SSO.en.md), and keep `admin` as the emergency way in
 - [ ] Back up the master key (the `master.key` file or `DBOLLO_MASTER_KEY`); without it, encrypted secrets cannot be decrypted
 - [ ] Turn off proxy buffering for `/v1/watch` (Nginx: `proxy_buffering off;`) and set a read timeout longer than the server's 20-second heartbeat
 - [ ] Require approval on protected environments such as PRO, and set release windows where needed
@@ -518,6 +521,7 @@ The delivery log under App settings → Webhooks (visible to app owners) shows e
 | `-node-id` | `DBOLLO_NODE_ID` | hostname + random suffix | Replica name shown in `/api/cluster` and `/healthz` |
 | `-advertise` | `DBOLLO_ADVERTISE` | | This replica's external address, for display only |
 | `-shutdown-delay` | `DBOLLO_SHUTDOWN_DELAY` | `0` | On SIGTERM, fail `/healthz` and refuse new streams but keep serving this long before closing streams and exiting, so the load balancer drops this replica first; `5s` in the Kubernetes manifest |
+| `-auth-config` | `DBOLLO_AUTH_CONFIG` | | YAML file with single sign-on providers (OIDC / OAuth2, CAS, LDAP); values may use `${VAR}` for secrets. See [docs/SSO.en.md](docs/SSO.en.md) |
 | `-demo` | | `false` | Load demo data into an empty database |
 | `-version` | | | Print the version |
 | | `DBOLLO_ADMIN_PASSWORD` | `admin123` | Password of the `admin` user created on first start |
@@ -574,7 +578,7 @@ For reference, Apollo scans its database for new releases once per second by def
 | Approval | 😄 Change requests, no self-approval, requests expire when the draft changes, full audit trail | 😢 Release review only, without requests or expiry checks |
 | Console | 😄 React 18 + TypeScript + shadcn/ui, light and dark themes | 😢 AngularJS 1.x |
 
-The table lists only features both projects have where Dbollo does better. Apollo has years of large-scale production use and a larger community, an official .NET client, more community SDKs, and built-in single sign-on (LDAP / OIDC); both projects can sync configuration between environments. In these areas Apollo is more mature or on par with Dbollo. The full analysis of Apollo is in the [design doc](docs/DESIGN.md#1-apollo-分析) (in Chinese).
+The table lists only features both projects have where Dbollo does better. Apollo has years of large-scale production use and a larger community, an official .NET client and more community SDKs; both projects have single sign-on, and both can sync configuration between environments. In these areas Apollo is more mature or on par with Dbollo. The full analysis of Apollo is in the [design doc](docs/DESIGN.md#1-apollo-分析) (in Chinese).
 
 ## Migrating from Apollo
 
@@ -669,13 +673,14 @@ make load-cluster   # three-replica load test; set DBOLLO_TEST_DB
 make bench          # full benchmark in docs/BENCHMARK.en.md (separate processes, Docker for PostgreSQL / MySQL)
 ```
 
-Every push to `main` runs 9 GitHub Actions jobs: server and console; all Go tests on MySQL 8.4 and on PostgreSQL 17 (including cluster and 3-process failover tests); the Java SDK (Java 17 + Spring Boot 3.5, Java 21 + Spring Boot 4.2); the Python SDK (3.10, 3.13); and the Node.js SDK (20, 22). SDK integration tests run against a real server built from the repository.
+Every push to `main` runs 10 GitHub Actions jobs: server and console; all Go tests on MySQL 8.4 and on PostgreSQL 17 (including cluster and 3-process failover tests); single sign-on against real Keycloak, CAS and OpenLDAP ([`deploy/sso-dev`](deploy/sso-dev)); the Java SDK (Java 17 + Spring Boot 3.5, Java 21 + Spring Boot 4.2); the Python SDK (3.10, 3.13); and the Node.js SDK (20, 22). SDK integration tests run against a real server built from the repository.
 
 | Area | Coverage |
 | --- | --- |
 | core | Publish and fetch, schema blocking, secret encryption / masking / auth, rollback to any version, percentage gray distribution, approval flow, roles and tokens, cluster fallback, compare and sync, search, public namespace merge and push, release windows, freezes, scheduled releases, full publish during gray, migrations, webhook outbox and crash takeover |
 | httpapi | Full console flow, SSE and long-poll push, webhook signatures and delivery IDs, 409 on freeze and emergency release, scheduled release execution, password change |
 | cluster | Cross-replica push, shared instance list, single leader and takeover, scheduled release runs once, concurrent startup and publishes, refusing a mismatched master key, 3-process failover |
+| sso | Config parsing and `${VAR}`, group to role mapping, claims, CAS responses; full OIDC / OAuth2 / CAS flows against a fake identity system (forged callback, state reuse, wrong nonce, off-site redirect); LDAP against OpenLDAP; real Keycloak, CAS and OpenLDAP in `deploy/sso-dev` |
 | formats | properties round trips, validation of each format, diffs, JSON / YAML / text merge |
 | SDKs | Go, Java (26 tests), Python (27), Node.js (29): gray push, secrets and tokens, long polling, auth, starting from cache while the server is down and reconnecting, push latency |
 | web | Path escaping, gray rule and release window descriptions, time formatting, error objects |
@@ -752,7 +757,7 @@ No. Write transactions are serialized in the database, so version numbers never 
 <details>
 <summary><b>Is single sign-on supported?</b></summary>
 
-Not yet; Dbollo has its own user accounts. OIDC / LDAP is on the roadmap.
+Yes: OIDC / OAuth 2.0 (Keycloak, Okta, Azure AD and others), CAS and LDAP / Active Directory, several at once. Accounts are created on first sign-in, groups map to admin and app roles, and Dbollo's own password login can be limited to admins. Everything company-specific goes in a YAML file you fill in yourself. See the [single sign-on guide](docs/SSO.en.md).
 </details>
 
 ## Status and roadmap
@@ -786,7 +791,7 @@ Roadmap:
 - [x] Reliable webhook delivery and delivery log
 - [x] Password change in the console
 - [x] Import configuration from Apollo (`dbollo import-apollo`)
-- [ ] OIDC / LDAP single sign-on
+- [x] Single sign-on: OIDC / OAuth2, CAS, LDAP ([guide](docs/SSO.en.md))
 - [x] Publish SDKs to Maven Central, PyPI and npm, and publish a Docker image
 
 ## Contributing

@@ -56,10 +56,13 @@ export default function Account() {
               ['用户名', <span className="font-mono">{me.user}</span>],
               ['显示名', me.display || <span className="text-muted-foreground">未设置</span>],
               ['角色', me.admin ? <Tag tone="indigo">管理员</Tag> : '普通用户'],
+              ['登录方式', me.source ? <>单点登录 <span className="font-mono text-muted-foreground">{me.source}</span></> : 'Dbollo 账号密码'],
             ]} />
           </CardContent>
         </Card>
-        <Card className="mt-6">
+        {me.source ? (
+          <Banner tone="blue" className="mt-6">这个账号通过单点登录进入，没有 Dbollo 密码。修改密码请到公司的身份系统；管理员身份和应用权限会在每次登录时按你所在的组同步。</Banner>
+        ) : <Card className="mt-6">
           <CardHeader className="flex-row items-start space-y-0 pb-4">
             <div className="space-y-1.5"><CardTitle className="flex items-center gap-2 text-base"><Icon name="key" />修改密码</CardTitle>
               <CardDescription>至少 {MIN_PASSWORD} 位，不能和用户名相同，首尾不能有空格。</CardDescription></div>
@@ -76,7 +79,7 @@ export default function Account() {
               <Button type="submit" disabled={busy}>修改密码</Button>
             </form>
           </CardContent>
-        </Card>
+        </Card>}
       </Content>
     </>
   )

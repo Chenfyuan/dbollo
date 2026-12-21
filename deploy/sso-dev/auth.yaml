@@ -1,0 +1,45 @@
+# Dbollo single sign-on against the test identity systems in this folder.
+#   docker compose up -d
+#   KEYCLOAK_SECRET=dbollo-dev-secret LDAP_BIND_PASSWORD=dbollo-bind \
+#     dbollo -auth-config deploy/sso-dev/auth.yaml
+# Then open http://localhost:8080 (alice / alice123, bob / bob123, carol / carol123).
+publicUrl: http://localhost:8080
+passwordLogin: admins   # admin / admin123 still works as the emergency way in
+
+providers:
+  - id: keycloak
+    type: oidc
+    name: Keycloak（OIDC）
+    issuer: http://localhost:8081/realms/dbollo
+    clientId: dbollo
+    clientSecret: ${KEYCLOAK_SECRET}
+    groupsAttribute: groups
+    adminGroups: [dbollo-admins]
+    roles:
+      - { group: pay-team, app: payment-gateway, role: editor }
+    defaultRoles:
+      - { app: "*", role: viewer }
+
+  - id: cas
+    type: cas
+    name: CAS
+    serverUrl: http://localhost:8444/cas
+    displayAttribute: cn
+    groupsAttribute: memberOf
+    adminGroups: [dbollo-admins]
+    roles:
+      - { group: pay-team, app: payment-gateway, role: editor }
+
+  - id: ldap
+    type: ldap
+    name: LDAP
+    url: ldap://localhost:3389
+    bindDN: cn=dbollo,dc=example,dc=org
+    bindPassword: ${LDAP_BIND_PASSWORD}
+    baseDN: ou=people,dc=example,dc=org
+    userFilter: (uid={username})
+    groupBaseDN: ou=groups,dc=example,dc=org
+    adminGroups: [dbollo-admins]
+    allowedGroups: [staff]
+    roles:
+      - { group: pay-team, app: payment-gateway, role: editor }

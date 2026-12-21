@@ -20,6 +20,7 @@ import (
 	"github.com/Chenfyuan/dbollo/server/internal/core"
 	"github.com/Chenfyuan/dbollo/server/internal/httpapi"
 	"github.com/Chenfyuan/dbollo/server/internal/secure"
+	"github.com/Chenfyuan/dbollo/server/internal/sso"
 	"github.com/Chenfyuan/dbollo/server/internal/webui"
 )
 
@@ -37,6 +38,7 @@ func main() {
 	nodeID := flag.String("node-id", envOr("DBOLLO_NODE_ID", ""), "replica id shown in the console (default: hostname + random suffix)")
 	advertise := flag.String("advertise", envOr("DBOLLO_ADVERTISE", ""), "address of this replica shown in the console")
 	shutdownDelay := flag.Duration("shutdown-delay", envDuration("DBOLLO_SHUTDOWN_DELAY", 0), "on SIGTERM, keep serving this long with /healthz failing before closing change streams, so load balancers stop routing here first (e.g. 5s in Kubernetes)")
+	authConfig := flag.String("auth-config", envOr("DBOLLO_AUTH_CONFIG", ""), "YAML file with single sign-on providers (OIDC, OAuth2, CAS, LDAP); see docs/SSO.md")
 	demo := flag.Bool("demo", false, "load sample apps into an empty instance")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
@@ -74,6 +76,16 @@ func main() {
 		}
 		where = filepath.Join(*data, "dbollo.db")
 	}
+	var ssoConf *sso.Config
+	if *authConfig != "" {
+		if ssoConf, err = sso.Load(*authConfig); err != nil {
+			log.Fatal(err)
+		}
+		for _, p := range ssoConf.Providers {
+			log.Printf("single sign-on: %s (%s, %s)", p.ID, p.Type, p.Name)
+		}
+		log.Printf("single sign-on: password login for %s", ssoConf.PasswordLogin)
+	}
 	db, err := core.Open(where)
 	if err != nil {
 		log.Fatalf("database %s: %v", core.RedactDSN(where), err)
@@ -90,7 +102,7 @@ func main() {
 	}
 	svc.StartScheduler(time.Second)
 	baseCtx, cancelBase := context.WithCancel(context.Background())
-	api := httpapi.New(svc, webui.FS())
+	api := httpapi.NewWithSSO(svc, webui.FS(), sso.NewManager(ssoConf, cipher))
 	srv := &http.Server{
 		Addr:              *addr,
 		BaseContext:       func(net.Listener) context.Context { return baseCtx },

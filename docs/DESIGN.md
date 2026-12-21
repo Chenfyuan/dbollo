@@ -450,7 +450,7 @@ order-service / PRO / default / common.redis  ← 关联层（只存 order-servi
 3. ~~Java（含 Spring 集成）、Python、Node.js SDK~~（已完成）。
 4. ~~定时发布、发布窗口与变更冻结~~（已完成）。
 5. ~~从 Apollo 导入~~（已完成，见第 12 节）。
-6. 对接企业 SSO（OIDC / LDAP）。
+6. ~~对接企业 SSO（OIDC / OAuth2、CAS、LDAP）~~（已完成，见 [SSO.md](SSO.md)）。
 
 ---
 

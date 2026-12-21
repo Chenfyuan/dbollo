@@ -37,6 +37,7 @@
   <a href="#安装部署">安装部署</a> ·
   <a href="#客户端接入">客户端接入</a> ·
   <a href="#与-apollo-对比">与 Apollo 对比</a> ·
+  <a href="docs/SSO.md">单点登录</a> ·
   <a href="docs/DESIGN.md">设计说明</a>
 </p>
 
@@ -117,6 +118,7 @@ Apollo 是国内使用最广的配置中心之一，模型设计得很好，但�
 
 - **敏感配置加密**：AES-256-GCM，界面打码，查看留痕
 - **权限与令牌**：管理员 + 负责人 / 编辑者 / 只读者；访问令牌分客户端、Open API 只读、Open API 读写三种，可限定环境
+- **单点登录**：OIDC / OAuth 2.0、CAS、LDAP / Active Directory，首次登录自动建号，组映射到管理员和应用角色，账号密码登录可以只留给管理员作应急入口（[配置说明](docs/SSO.md)）
 - **审计日志**：所有写操作留痕
 - **可靠 Webhook**：HMAC-SHA256 签名，与变更同一事务落库，失败自动重试 7 次，控制台可看投递记录并手动重试
 
@@ -256,6 +258,7 @@ export DBOLLO_MASTER_KEY=$(openssl rand -hex 32)                      # 所有�
 ### 上线检查清单
 
 - [ ] 设置 `DBOLLO_ADMIN_PASSWORD`，或首次登录后立即在“账号设置”里改密码
+- [ ] 接入单点登录时，在[登录配置](docs/SSO.md)里设置 `publicUrl` 和 `passwordLogin: admins`，保留 `admin` 作应急入口
 - [ ] 备份主密钥（`master.key` 文件或 `DBOLLO_MASTER_KEY`），丢失后已加密的敏感配置无法解密
 - [ ] 反向代理对 `/v1/watch` 关闭缓冲（Nginx：`proxy_buffering off;`），读超时大于服务端 20 秒心跳
 - [ ] 受保护环境（如 PRO）开启发布审批，按需设置发布窗口
@@ -516,6 +519,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -d '{"title":"CI 自动发布"}' 
 | `-node-id` | `DBOLLO_NODE_ID` | 主机名 + 随机后缀 | 副本名称，显示在 `/api/cluster` 和 `/healthz` 中 |
 | `-advertise` | `DBOLLO_ADVERTISE` | | 本副本对外地址，仅用于展示 |
 | `-shutdown-delay` | `DBOLLO_SHUTDOWN_DELAY` | `0` | 收到 SIGTERM 后先让 `/healthz` 返回 503、拒绝新订阅，继续服务这么久再关闭订阅并退出，让负载均衡先把本副本摘掉；Kubernetes 清单里设为 `5s` |
+| `-auth-config` | `DBOLLO_AUTH_CONFIG` | | 单点登录配置文件（YAML，OIDC / OAuth2、CAS、LDAP），密钥可写成 `${环境变量}`，见 [docs/SSO.md](docs/SSO.md) |
 | `-demo` | | `false` | 空库启动时导入演示数据 |
 | `-version` | | | 打印版本号 |
 | | `DBOLLO_ADMIN_PASSWORD` | `admin123` | 首次启动时创建的 admin 密码 |
@@ -572,7 +576,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -d '{"title":"CI 自动发布"}' 
 | 审批 | 😄 发布申请单、禁止自己批自己、草稿一改申请自动失效、全程审计 | 😢 只有发布审核，没有申请单和失效检测 |
 | 控制台 | 😄 React 18 + TypeScript + shadcn/ui，浅色 / 深色主题 | 😢 AngularJS 1.x |
 
-表里只列两边都有、且 Dbollo 更强的地方。Apollo 有多年大规模生产验证和更大的社区，官方提供 .NET 客户端、社区 SDK 更多，还自带 LDAP / OIDC 等单点登录接入；环境间同步配置两边都有。这些方面 Apollo 更成熟或与 Dbollo 相当。Apollo 的完整分析见[设计说明](docs/DESIGN.md#1-apollo-分析)。
+表里只列两边都有、且 Dbollo 更强的地方。Apollo 有多年大规模生产验证和更大的社区，官方提供 .NET 客户端、社区 SDK 更多；单点登录和环境间同步配置两边都有。这些方面 Apollo 更成熟或与 Dbollo 相当。Apollo 的完整分析见[设计说明](docs/DESIGN.md#1-apollo-分析)。
 
 ## 从 Apollo 迁移
 
@@ -667,13 +671,14 @@ make load-cluster   # 三副本压测，需设置 DBOLLO_TEST_DB
 make bench          # 完整压测（docs/BENCHMARK.md），独立进程，PostgreSQL / MySQL 用 Docker
 ```
 
-每次推送到 main，GitHub Actions 会跑 9 个任务：服务端与控制台、MySQL 8.4 与 PostgreSQL 17 上的全部 Go 测试（含集群与 3 进程故障切换）、Java SDK（Java 17 + Spring Boot 3.5、Java 21 + Spring Boot 4.2）、Python SDK（3.10、3.13）、Node.js SDK（20、22）。SDK 的集成测试都连接用仓库代码构建的真实服务端。
+每次推送到 main，GitHub Actions 会跑 10 个任务：服务端与控制台、MySQL 8.4 与 PostgreSQL 17 上的全部 Go 测试（含集群与 3 进程故障切换）、对真实 Keycloak、CAS 和 OpenLDAP 的单点登录测试（[`deploy/sso-dev`](deploy/sso-dev)）、Java SDK（Java 17 + Spring Boot 3.5、Java 21 + Spring Boot 4.2）、Python SDK（3.10、3.13）、Node.js SDK（20、22）。SDK 的集成测试都连接用仓库代码构建的真实服务端。
 
 | 模块 | 覆盖内容 |
 | --- | --- |
 | core | 发布与拉取、Schema 拦截、敏感值加密 / 打码 / 鉴权、任意版本回滚、比例灰度分布、审批流程、权限与令牌、集群回退、环境对比与同步、全局搜索、公共命名空间合并与推送、发布窗口、冻结、定时发布、灰度期间全量、数据库迁移、Webhook 落库投递与崩溃接管 |
 | httpapi | 控制台完整流程、SSE 与长轮询推送、Webhook 签名与投递编号、冻结返回 409 与紧急发布、定时发布执行、改密码 |
 | 集群 | 跨副本推送、共享在线实例、主节点唯一与接管、定时发布只执行一次、并发启动与并发发布、主密钥不一致拒绝启动、3 进程故障切换 |
+| sso | 配置解析与 `${变量}`、组到角色映射、声明读取、CAS 响应解析；对假身份系统跑完整的 OIDC / OAuth2 / CAS 登录（伪造回调、state 重放、nonce 错误、跳转到外部地址）；对 OpenLDAP 跑 LDAP；`deploy/sso-dev` 对真实 Keycloak、CAS、OpenLDAP 端到端检查 |
 | formats | properties 往返、各格式校验、差异计算、JSON / YAML / text 合并 |
 | SDK | Go、Java（26 个）、Python（27 个）、Node.js（29 个）：灰度推送、敏感配置与令牌、长轮询、鉴权、宕机从缓存启动后自动重连、推送延迟 |
 | web | 路径转义、灰度规则描述、发布窗口描述、时间格式化、错误对象 |
@@ -750,7 +755,7 @@ Dbollo 只用 2 个 CPU 核时，1 万个同时订阅的 SSE 连接推送 P99 �
 <details>
 <summary><b>支持单点登录吗？</b></summary>
 
-还不支持，目前是内置账号体系。OIDC / LDAP 在路线图里。
+支持 OIDC / OAuth 2.0（Keycloak、Okta、Azure AD 等）、CAS 和 LDAP / Active Directory，可以同时配置多个。首次登录自动建号，组映射到管理员和应用角色，Dbollo 自己的账号密码登录可以只留给管理员。公司相关的地址和密钥都写在你自己填的 YAML 配置文件里。见[单点登录配置说明](docs/SSO.md)。
 </details>
 
 ## 项目状态与路线图
@@ -784,7 +789,7 @@ Dbollo 是一个新项目，1.0.0 于 2026-12-18 发布，之后的功能记在 
 - [x] Webhook 可靠投递与投递记录
 - [x] 控制台修改密码
 - [x] 从 Apollo 导入配置（`dbollo import-apollo`）
-- [ ] OIDC / LDAP 单点登录
+- [x] 单点登录：OIDC / OAuth2、CAS、LDAP（[配置说明](docs/SSO.md)）
 - [x] SDK 发布到 Maven Central、PyPI、npm，发布 Docker 镜像
 
 ## 参与贡献

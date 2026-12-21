@@ -1,0 +1,200 @@
+package sso
+
+import (
+	"reflect"
+	"strings"
+	"testing"
+)
+
+func env(m map[string]string) func(string) (string, bool) {
+	return func(k string) (string, bool) { v, ok := m[k]; return v, ok }
+}
+
+func TestParseConfig(t *testing.T) {
+	raw := `
+publicUrl: https://dbollo.example.com/
+passwordLogin: admins
+providers:
+  - id: corp
+    type: oidc
+    name: 公司账号
+    issuer: https://sso.example.com/realms/x
+    clientId: dbollo
+    clientSecret: ${OIDC_SECRET}
+    groupsAttribute: groups
+    adminGroups: [ops]
+    roles:
+      - { group: pay, app: payment, role: editor }
+  - id: ad
+    type: ldap
+    url: ldaps://ad.example.com:636
+    bindDN: cn=svc,dc=example,dc=com
+    bindPassword: ${BIND_PW}
+    baseDN: dc=example,dc=com
+    userFilter: (sAMAccountName={username})
+    autoCreate: false
+`
+	// a secret with YAML-looking text must stay a plain value
+	c, err := Parse([]byte(raw), env(map[string]string{"OIDC_SECRET": `a"b: #c`, "BIND_PW": "pw"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.PublicURL != "https://dbollo.example.com" || c.PasswordLogin != PasswordAdmins {
+		t.Fatalf("top level: %+v", c)
+	}
+	p := c.Providers[0]
+	if p.ClientSecret != `a"b: #c` || p.UsernameAttribute != "preferred_username" || len(p.Scopes) != 3 || !*p.AutoCreate {
+		t.Fatalf("oidc defaults: %+v", p)
+	}
+	l := c.Providers[1]
+	if l.BindPassword != "pw" || *l.AutoCreate || l.GroupNameAttribute != "cn" || l.Timeout == 0 {
+		t.Fatalf("ldap: %+v", l)
+	}
+}
+
+func TestParseConfigErrors(t *testing.T) {
+	cases := map[string]string{
+		"environment variable NOPE": "providers:\n  - {id: a, type: oidc, issuer: https://x, clientId: c, clientSecret: '${NOPE}'}",
+		"field clientID not found":  "providers:\n  - {id: a, type: oidc, issuer: https://x, clientID: c}",
+		"clientId is required":      "providers:\n  - {id: a, type: oidc, issuer: https://x}",
+		"unknown type":              "providers:\n  - {id: a, type: saml}",
+		"duplicate id":              "providers:\n  - {id: a, type: cas, serverUrl: https://x}\n  - {id: a, type: cas, serverUrl: https://y}",
+		"id must be":                "providers:\n  - {id: 'A B', type: cas, serverUrl: https://x}",
+		"must contain {username}":   "providers:\n  - {id: a, type: ldap, url: 'ldap://x', baseDN: dc=x, userFilter: (uid=x)}",
+		"ldap://host:port":          "providers:\n  - {id: a, type: ldap, url: 'http://x', baseDN: dc=x}",
+		"nobody could sign in":      "passwordLogin: off",
+		"passwordLogin must be":     "passwordLogin: some",
+		"roles: each rule":          "providers:\n  - {id: a, type: cas, serverUrl: https://x, roles: [{group: g, app: x, role: admin}]}",
+		"bindDN and bindPassword":   "providers:\n  - {id: a, type: ldap, url: 'ldap://x', baseDN: dc=x, bindDN: cn=x}",
+	}
+	for want, raw := range cases {
+		_, err := Parse([]byte(raw), env(nil))
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: got %v", want, err)
+		}
+	}
+	if c, err := Parse(nil, env(nil)); err != nil || c.PasswordLogin != PasswordAll {
+		t.Fatalf("empty file: %v %+v", err, c)
+	}
+}
+
+func TestAccountMapping(t *testing.T) {
+	c, err := Parse([]byte(`
+providers:
+  - id: c
+    type: cas
+    serverUrl: https://cas.example.com/cas
+    allowedGroups: [staff]
+    adminGroups: [Ops]
+    roles:
+      - { group: pay-team, app: payment, role: editor }
+      - { group: pay-leads, app: payment, role: owner }
+      - { group: staff, app: "*", role: viewer }
+    defaultRoles:
+      - { app: docs, role: viewer }
+`), env(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &c.Providers[0]
+	a, err := p.Account(Identity{Username: "bob", Groups: []string{"Staff", "pay-team", "pay-leads"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []AppRole{{"*", "viewer"}, {"docs", "viewer"}, {"payment", "owner"}}
+	if !reflect.DeepEqual(a.Roles, want) || a.Admin == nil || *a.Admin || a.Display != "bob" || a.Source != "c" {
+		t.Fatalf("account: %+v", a)
+	}
+	a, _ = p.Account(Identity{Username: "alice", Display: "Alice", Groups: []string{"staff", "OPS"}})
+	if !*a.Admin {
+		t.Fatal("group names match without regard to case")
+	}
+	if _, err := p.Account(Identity{Username: "eve", Groups: []string{"contractors"}}); err != ErrDenied {
+		t.Fatalf("allowedGroups: %v", err)
+	}
+}
+
+func TestClaims(t *testing.T) {
+	m := map[string]any{
+		"realm_access":               map[string]any{"roles": []any{"a", "b"}},
+		"https://example.com/groups": []any{"/dept/ops", "cn=pay,ou=groups,dc=x"},
+		"emp":                        float64(10086),
+		"dept":                       "dev, qa",
+		"dn":                         "cn=one,ou=g,dc=x",
+	}
+	if got := claimList(claim(m, "realm_access.roles")); !reflect.DeepEqual(got, []string{"a", "b"}) {
+		t.Fatalf("nested: %v", got)
+	}
+	got := claimList(claim(m, "https://example.com/groups"))
+	if !reflect.DeepEqual(got, []string{"/dept/ops", "cn=pay,ou=groups,dc=x", "ops", "pay"}) {
+		t.Fatalf("dotted name and short names: %v", got)
+	}
+	if claimString(claim(m, "emp")) != "10086" {
+		t.Fatal("numbers")
+	}
+	if got := claimList(claim(m, "dept")); !reflect.DeepEqual(got, []string{"dev", "qa"}) {
+		t.Fatalf("comma list: %v", got)
+	}
+	if got := claimList(claim(m, "dn")); !reflect.DeepEqual(got, []string{"cn=one,ou=g,dc=x", "one"}) {
+		t.Fatalf("a DN is not split at its commas: %v", got)
+	}
+	if claim(m, "missing.path") != nil {
+		t.Fatal("missing")
+	}
+}
+
+func TestNormUser(t *testing.T) {
+	p := &Provider{UsernameAttribute: "u"}
+	if u, err := p.normUser(" Alice@Example.com "); err != nil || u != "alice@example.com" {
+		t.Fatal(u, err)
+	}
+	for _, bad := range []string{"", "a b", "-x", "x/y", strings.Repeat("a", 65)} {
+		if _, err := p.normUser(bad); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+	p.KeepUsernameCase = true
+	if u, _ := p.normUser("Alice"); u != "Alice" {
+		t.Fatal("keep case")
+	}
+}
+
+func TestParseCAS(t *testing.T) {
+	user, attrs, err := parseCAS([]byte(`<cas:serviceResponse xmlns:cas="http://www.yale.edu/tp/cas">
+  <cas:authenticationSuccess>
+    <cas:user>bob</cas:user>
+    <cas:attributes>
+      <cas:cn>Bob Li</cas:cn>
+      <cas:memberOf>cn=a,ou=g,dc=x</cas:memberOf>
+      <cas:memberOf>cn=b,ou=g,dc=x</cas:memberOf>
+    </cas:attributes>
+    <cas:proxyGrantingTicket>PGTIOU-1</cas:proxyGrantingTicket>
+  </cas:authenticationSuccess>
+</cas:serviceResponse>`))
+	if err != nil || user != "bob" || !reflect.DeepEqual(attrs["memberof"], []string{"cn=a,ou=g,dc=x", "cn=b,ou=g,dc=x"}) || attrs["cn"][0] != "Bob Li" {
+		t.Fatalf("%v %q %v", err, user, attrs)
+	}
+	_, _, err = parseCAS([]byte(`<cas:serviceResponse xmlns:cas="http://www.yale.edu/tp/cas"><cas:authenticationFailure code="INVALID_TICKET">Ticket ST-1 not recognized</cas:authenticationFailure></cas:serviceResponse>`))
+	if err == nil || !strings.Contains(err.Error(), "INVALID_TICKET") {
+		t.Fatal(err)
+	}
+	if _, _, err := parseCAS([]byte(`<html>nope</html>`)); err == nil {
+		t.Fatal("not a CAS response")
+	}
+}
+
+func TestSafeNext(t *testing.T) {
+	for in, want := range map[string]string{
+		"":                  "/",
+		"/apps/x?tab=1":     "/apps/x?tab=1",
+		"//evil.com":        "/",
+		"https://evil.com":  "/",
+		"/\\evil.com":       "/",
+		"/api/auth/x/login": "/",
+		"/ok\r\nSet-Cookie": "/",
+	} {
+		if got := SafeNext(in); got != want {
+			t.Errorf("SafeNext(%q) = %q", in, got)
+		}
+	}
+}

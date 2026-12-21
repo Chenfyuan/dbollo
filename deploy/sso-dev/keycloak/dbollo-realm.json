@@ -1,0 +1,61 @@
+{
+  "realm": "dbollo",
+  "enabled": true,
+  "sslRequired": "none",
+  "groups": [
+    { "name": "dbollo-admins" },
+    { "name": "pay-team" },
+    { "name": "staff" }
+  ],
+  "users": [
+    {
+      "username": "alice", "enabled": true, "email": "alice@example.org", "emailVerified": true,
+      "firstName": "Alice", "lastName": "Wang",
+      "credentials": [{ "type": "password", "value": "alice123", "temporary": false }],
+      "groups": ["/dbollo-admins", "/staff"]
+    },
+    {
+      "username": "bob", "enabled": true, "email": "bob@example.org", "emailVerified": true,
+      "firstName": "Bob", "lastName": "Li",
+      "credentials": [{ "type": "password", "value": "bob123", "temporary": false }],
+      "groups": ["/pay-team", "/staff"]
+    },
+    {
+      "username": "carol", "enabled": true, "email": "carol@example.org", "emailVerified": true,
+      "firstName": "Carol", "lastName": "Zhang",
+      "credentials": [{ "type": "password", "value": "carol123", "temporary": false }]
+    }
+  ],
+  "clients": [
+    {
+      "clientId": "dbollo",
+      "name": "Dbollo",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "secret": "dbollo-dev-secret",
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "redirectUris": ["http://localhost:8080/api/auth/keycloak/callback", "http://localhost:8080/api/auth/keycloak-oauth2/callback"],
+      "webOrigins": ["http://localhost:8080"],
+      "attributes": {
+        "post.logout.redirect.uris": "http://localhost:8080/login",
+        "pkce.code.challenge.method": "S256"
+      },
+      "protocolMappers": [
+        {
+          "name": "groups",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-group-membership-mapper",
+          "config": {
+            "claim.name": "groups",
+            "full.path": "false",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "userinfo.token.claim": "true"
+          }
+        }
+      ]
+    }
+  ]
+}

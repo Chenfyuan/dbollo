@@ -37,6 +37,7 @@
   <a href="#설치">설치</a> ·
   <a href="#클라이언트-sdk">클라이언트 SDK</a> ·
   <a href="#dbollo-vs-apollo">Apollo와 비교</a> ·
+  <a href="docs/SSO.en.md">싱글 사인온(영어)</a> ·
   <a href="docs/DESIGN.md">설계 문서(중국어)</a>
 </p>
 
@@ -119,6 +120,7 @@ Apollo는 중국에서 가장 널리 쓰이는 설정 센터 중 하나이고 �
 
 - **민감한 설정 암호화**: AES-256-GCM, 콘솔에서 마스킹, 조회 시 감사 기록.
 - **역할과 토큰**: 관리자 + 앱별 소유자 / 편집자 / 조회자. 액세스 토큰은 클라이언트, Open API 읽기, Open API 읽기·쓰기 3종이며 환경을 제한할 수 있습니다.
+- **싱글 사인온**: OIDC / OAuth 2.0, CAS, LDAP / Active Directory. 첫 로그인 때 계정을 자동으로 만들고, 그룹을 관리자와 앱 역할에 연결합니다. 비밀번호 로그인은 관리자 전용 비상 통로로 남길 수 있습니다([가이드](docs/SSO.en.md), 영어).
 - **감사 로그**: 모든 쓰기 작업을 기록합니다.
 - **신뢰할 수 있는 Webhook**: HMAC-SHA256 서명, 변경과 같은 트랜잭션에 저장, 실패 시 최대 7회 자동 재시도. 콘솔에서 전송 기록을 확인하고 수동으로 재시도할 수 있습니다.
 
@@ -262,6 +264,7 @@ export DBOLLO_MASTER_KEY=$(openssl rand -hex 32)                         # 모�
 ### 운영 투입 체크리스트
 
 - [ ] `DBOLLO_ADMIN_PASSWORD`를 설정하거나, 첫 로그인 직후 "계정 설정"에서 비밀번호를 바꾼다
+- [ ] 싱글 사인온을 쓸 때는 [인증 설정](docs/SSO.en.md)에서 `publicUrl`과 `passwordLogin: admins`를 설정하고, `admin`을 비상 통로로 남긴다
 - [ ] 마스터 키(`master.key` 파일 또는 `DBOLLO_MASTER_KEY`)를 백업한다. 잃어버리면 암호화된 민감한 설정을 복호화할 수 없다
 - [ ] 리버스 프록시에서 `/v1/watch`의 버퍼링을 끄고(Nginx: `proxy_buffering off;`), 읽기 타임아웃을 서버의 20초 하트비트보다 길게 한다
 - [ ] PRO 같은 보호 환경에서 게시 승인을 켜고, 필요하면 릴리스 윈도를 설정한다
@@ -522,6 +525,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -d '{"title":"CI 게시"}' $BASE/
 | `-node-id` | `DBOLLO_NODE_ID` | 호스트 이름 + 무작위 접미사 | `/api/cluster`와 `/healthz`에 표시되는 레플리카 이름 |
 | `-advertise` | `DBOLLO_ADVERTISE` | | 이 레플리카의 외부 주소(표시 전용) |
 | `-shutdown-delay` | `DBOLLO_SHUTDOWN_DELAY` | `0` | SIGTERM을 받으면 `/healthz`를 503으로 바꾸고 새 구독을 거절한 채 이 시간만큼 계속 처리한 뒤 구독을 닫고 종료. 로드 밸런서가 먼저 이 레플리카를 빼도록 하기 위함. Kubernetes 매니페스트에서는 `5s` |
+| `-auth-config` | `DBOLLO_AUTH_CONFIG` | | 싱글 사인온(OIDC / OAuth2, CAS, LDAP) YAML 설정 파일. 비밀 값은 `${환경변수}`로 쓸 수 있음. [docs/SSO.en.md](docs/SSO.en.md)(영어) 참고 |
 | `-demo` | | `false` | 빈 데이터베이스에 데모 데이터를 넣음 |
 | `-version` | | | 버전 출력 |
 | | `DBOLLO_ADMIN_PASSWORD` | `admin123` | 첫 시작 때 만드는 admin의 비밀번호 |
@@ -578,7 +582,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -d '{"title":"CI 게시"}' $BASE/
 | 승인 | 😄 변경 요청, 자기 승인 금지, 초안이 바뀌면 요청 자동 만료, 전체 감사 기록 | 😢 릴리스 검토만 있고 요청이나 만료 확인은 없음 |
 | 콘솔 | 😄 React 18 + TypeScript + shadcn/ui, 라이트 / 다크 테마 | 😢 AngularJS 1.x |
 
-이 표에는 두 프로젝트 모두에 있고 Dbollo가 더 나은 기능만 실었습니다. Apollo는 수년간의 대규모 운영 실적과 더 큰 커뮤니티, 공식 .NET 클라이언트, 더 많은 커뮤니티 SDK, 내장 싱글 사인온(LDAP / OIDC)을 갖추고 있습니다. 환경 간 설정 동기화는 양쪽 모두 있습니다. 이런 부분에서는 Apollo가 더 성숙하거나 Dbollo와 비슷합니다. Apollo에 대한 자세한 분석은 [설계 문서](docs/DESIGN.md#1-apollo-分析)(중국어)에 있습니다.
+이 표에는 두 프로젝트 모두에 있고 Dbollo가 더 나은 기능만 실었습니다. Apollo는 수년간의 대규모 운영 실적과 더 큰 커뮤니티, 공식 .NET 클라이언트와 더 많은 커뮤니티 SDK를 갖추고 있습니다. 싱글 사인온과 환경 간 설정 동기화는 양쪽 모두 있습니다. 이런 부분에서는 Apollo가 더 성숙하거나 Dbollo와 비슷합니다. Apollo에 대한 자세한 분석은 [설계 문서](docs/DESIGN.md#1-apollo-分析)(중국어)에 있습니다.
 
 ## Apollo에서 마이그레이션
 
@@ -673,13 +677,14 @@ make load-cluster   # 레플리카 3개 부하 테스트. DBOLLO_TEST_DB 설정 
 make bench          # 전체 벤치마크(docs/BENCHMARK.en.md). 독립 프로세스, PostgreSQL / MySQL은 Docker
 ```
 
-`main`에 push할 때마다 GitHub Actions가 9개의 작업을 실행합니다. 서버와 콘솔, MySQL 8.4와 PostgreSQL 17 각각에서의 전체 Go 테스트(클러스터와 프로세스 3개 장애 조치 포함), Java SDK(Java 17 + Spring Boot 3.5, Java 21 + Spring Boot 4.2), Python SDK(3.10, 3.13), Node.js SDK(20, 22)입니다. SDK 통합 테스트는 저장소 코드로 빌드한 실제 서버에 연결합니다.
+`main`에 push할 때마다 GitHub Actions가 10개의 작업을 실행합니다. 서버와 콘솔, MySQL 8.4와 PostgreSQL 17 각각에서의 전체 Go 테스트(클러스터와 프로세스 3개 장애 조치 포함), 실제 Keycloak, CAS, OpenLDAP에 대한 싱글 사인온 테스트([`deploy/sso-dev`](deploy/sso-dev)), Java SDK(Java 17 + Spring Boot 3.5, Java 21 + Spring Boot 4.2), Python SDK(3.10, 3.13), Node.js SDK(20, 22)입니다. SDK 통합 테스트는 저장소 코드로 빌드한 실제 서버에 연결합니다.
 
 | 영역 | 대상 |
 | --- | --- |
 | core | 게시와 조회, Schema 차단, 민감한 값의 암호화 / 마스킹 / 인증, 임의 버전 롤백, 비율 그레이 분포, 승인 흐름, 권한과 토큰, 클러스터 대체, 비교와 동기화, 검색, 공개 네임스페이스 병합과 푸시, 릴리스 윈도, 동결, 예약 게시, 그레이 중 전체 게시, 마이그레이션, Webhook 아웃박스와 장애 시 인계 |
 | httpapi | 콘솔 전체 흐름, SSE와 롱 폴링 푸시, Webhook 서명과 전송 ID, 동결 시 409와 긴급 게시, 예약 게시 실행, 비밀번호 변경 |
 | 클러스터 | 레플리카 간 푸시, 인스턴스 목록 공유, 유일한 리더와 인계, 예약 게시가 한 번만 실행됨, 동시 시작과 동시 게시, 다른 마스터 키 거부, 프로세스 3개 장애 조치 |
+| sso | 설정 파싱과 `${VAR}`, 그룹-역할 연결, 클레임, CAS 응답 파싱. 가짜 인증 시스템에 대한 OIDC / OAuth2 / CAS 전체 로그인(위조된 콜백, state 재사용, 잘못된 nonce, 외부 리다이렉트). OpenLDAP 대상 LDAP. `deploy/sso-dev`에서 실제 Keycloak, CAS, OpenLDAP에 대한 E2E |
 | formats | properties 왕복 변환, 형식별 검증, diff, JSON / YAML / text 병합 |
 | SDK | Go, Java(26건), Python(27건), Node.js(29건): 그레이 푸시, 민감한 설정과 토큰, 롱 폴링, 인증, 서버 중단 중 캐시로 시작과 재연결, 푸시 지연 |
 | web | 경로 이스케이프, 그레이 규칙과 릴리스 윈도 문구, 시간 형식, 오류 객체 |
@@ -756,7 +761,7 @@ Dbollo를 CPU 2코어로 제한했을 때 동시 구독 10,000개 연결의 푸�
 <details>
 <summary><b>싱글 사인온을 지원하나요?</b></summary>
 
-아직 지원하지 않습니다. 지금은 자체 계정 시스템을 씁니다. OIDC / LDAP는 로드맵에 있습니다.
+지원합니다. OIDC / OAuth 2.0(Keycloak, Okta, Azure AD 등), CAS, LDAP / Active Directory를 여러 개 함께 설정할 수 있습니다. 첫 로그인 때 계정을 자동으로 만들고, 그룹을 관리자와 앱 역할에 연결합니다. Dbollo 자체 비밀번호 로그인은 관리자로 제한할 수 있습니다. 회사 고유의 주소와 비밀 값은 직접 작성하는 YAML 파일에 넣습니다. [싱글 사인온 가이드](docs/SSO.en.md)(영어)를 참고하세요.
 </details>
 
 ## 현황과 로드맵
@@ -790,7 +795,7 @@ Dbollo는 새 프로젝트입니다. 1.0.0은 2026-12-18에 출시했고, 이후
 - [x] 신뢰할 수 있는 Webhook 전송과 전송 기록
 - [x] 콘솔에서 비밀번호 변경
 - [x] Apollo 설정 가져오기(`dbollo import-apollo`)
-- [ ] OIDC / LDAP 싱글 사인온
+- [x] 싱글 사인온: OIDC / OAuth2, CAS, LDAP([가이드](docs/SSO.en.md))
 - [x] SDK를 Maven Central, PyPI, npm에 공개하고 Docker 이미지 공개
 
 ## 기여하기

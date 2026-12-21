@@ -21,6 +21,7 @@ import (
 
 	"github.com/Chenfyuan/dbollo/server/internal/core"
 	"github.com/Chenfyuan/dbollo/server/internal/formats"
+	"github.com/Chenfyuan/dbollo/server/internal/sso"
 )
 
 const sessionCookie = "dbollo_session"
@@ -29,6 +30,7 @@ const sessionCookie = "dbollo_session"
 type Server struct {
 	S           *core.Service
 	UI          fs.FS
+	SSO         *sso.Manager
 	LongPollMax time.Duration
 	Heartbeat   time.Duration
 	requests    atomic.Int64
@@ -54,7 +56,15 @@ func (h *Server) CloseStreams() {
 
 // New builds the handler tree.
 func New(s *core.Service, ui fs.FS) *Server {
-	srv := &Server{S: s, UI: ui, LongPollMax: 60 * time.Second, Heartbeat: 20 * time.Second, mux: http.NewServeMux(),
+	return NewWithSSO(s, ui, nil)
+}
+
+// NewWithSSO is New with single sign-on providers (nil: password login only).
+func NewWithSSO(s *core.Service, ui fs.FS, m *sso.Manager) *Server {
+	if m == nil {
+		m = sso.NewManager(nil, s.Cipher)
+	}
+	srv := &Server{S: s, UI: ui, SSO: m, LongPollMax: 60 * time.Second, Heartbeat: 20 * time.Second, mux: http.NewServeMux(),
 		streamsDone: make(chan struct{})}
 	srv.routes()
 	return srv
@@ -120,8 +130,15 @@ func (h *Server) routes() {
 	m.HandleFunc("POST /api/login", h.login)
 	m.HandleFunc("POST /api/logout", func(w http.ResponseWriter, r *http.Request) {
 		http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteStrictMode})
-		writeJSON(w, 200, map[string]bool{"ok": true})
+		// signed in through single sign-on: the console also sends the
+		// browser to the identity system to end its session there
+		out := map[string]any{"ok": true}
+		if u := h.SSO.Logout(w, r); u != "" {
+			out["redirect"] = u
+		}
+		writeJSON(w, 200, out)
 	})
+	h.authRoutes()
 	m.HandleFunc("GET /api/me", a(func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, principal(r)) }))
 	m.HandleFunc("POST /api/me/password", a(func(w http.ResponseWriter, r *http.Request) {
 		var in struct{ Old, New string }
@@ -582,9 +599,18 @@ func (h *Server) login(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
+	mode := h.SSO.PasswordLogin()
+	if mode == sso.PasswordOff {
+		writeJSON(w, 403, map[string]string{"error": "已关闭密码登录，请使用单点登录"})
+		return
+	}
 	p, err := h.S.Login(in.Username, in.Password)
 	if err != nil {
 		writeJSON(w, 401, map[string]string{"error": "用户名或密码不正确"})
+		return
+	}
+	if mode == sso.PasswordAdmins && !p.Admin {
+		writeJSON(w, 403, map[string]string{"error": "密码登录只对管理员开放，请使用单点登录"})
 		return
 	}
 	if h.setSession(w, r, p.User) {
@@ -596,14 +622,21 @@ const sessionTTL = 12 * time.Hour
 
 // setSession sets a fresh session cookie; on failure it writes the error.
 func (h *Server) setSession(w http.ResponseWriter, r *http.Request, user string) bool {
-	tok, err := h.S.IssueSession(user, sessionTTL)
-	if err != nil {
+	if err := h.sessionCookie(w, r, user); err != nil {
 		writeErr(w, err)
 		return false
 	}
+	return true
+}
+
+func (h *Server) sessionCookie(w http.ResponseWriter, r *http.Request, user string) error {
+	tok, err := h.S.IssueSession(user, sessionTTL)
+	if err != nil {
+		return err
+	}
 	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: tok, Path: "/",
 		HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: r.TLS != nil, MaxAge: int(sessionTTL / time.Second)})
-	return true
+	return nil
 }
 
 func (h *Server) metrics(w http.ResponseWriter, r *http.Request) {

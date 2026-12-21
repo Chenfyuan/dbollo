@@ -93,6 +93,27 @@ jobs:
           DBOLLO_TEST_DB: ${{ matrix.dsn }}
         run: cd server && go test -race -count=1 ./...
 
+  sso:
+    name: single sign-on (Keycloak, CAS, OpenLDAP)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - name: Sign in through Keycloak (OIDC), CAS and OpenLDAP
+        run: deploy/sso-dev/run.sh
+      - name: LDAP tests against the same directory
+        env:
+          DBOLLO_TEST_LDAP_URL: ldap://localhost:3389
+        run: cd server && go test -count=1 -run LDAP ./internal/sso
+      - name: Identity system logs
+        if: failure()
+        run: cd deploy/sso-dev && docker compose logs --tail 200
+
   java-sdk:
     name: java-sdk (Java ${{ matrix.java }}, Spring Boot ${{ matrix.boot }})
     runs-on: ubuntu-latest

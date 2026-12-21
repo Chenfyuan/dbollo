@@ -55,7 +55,12 @@ export default function App() {
       <MobileNavCtx.Provider value={() => setMobileNav(o => !o)}>
         <div className="flex min-h-screen bg-sidebar">
           {mobileNav && <div className="fixed inset-0 z-30 bg-black/40 lg:hidden" onClick={() => setMobileNav(false)} />}
-          <Sidebar me={me} openRequests={openRequests} onLogout={async () => { await post('/api/logout'); setMe(null) }} open={mobileNav} />
+          <Sidebar me={me} openRequests={openRequests} onLogout={async () => {
+            // signed in through single sign-on: end the session there too
+            const r = await post<{ redirect?: string }>('/api/logout').catch(() => null)
+            if (r?.redirect) window.location.assign(r.redirect)
+            else setMe(null)
+          }} open={mobileNav} />
           <main className="flex min-w-0 flex-1 flex-col bg-background lg:my-2 lg:mr-2 lg:rounded-xl lg:border lg:shadow-sm">
             <Routes>
               <Route path="/" element={<Dashboard />} />
@@ -140,7 +145,7 @@ function Sidebar({ me, openRequests, onLogout, open }: { me: Me; openRequests: n
               <div className="text-xs text-muted-foreground">{me.user}</div>
             </DropdownMenuLabel>
             <DropdownMenuSeparator />
-            <DropdownMenuItem onSelect={() => nav('/account')}><Icon name="key" />账号设置 · 修改密码</DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => nav('/account')}><Icon name="key" />{me.source ? '账号设置' : '账号设置 · 修改密码'}</DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">外观</DropdownMenuLabel>
             <DropdownMenuItem onSelect={() => setTheme('light')}><Sun />浅色{theme === 'light' && <Icon name="check" className="ml-auto" />}</DropdownMenuItem>

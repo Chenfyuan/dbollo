@@ -43,6 +43,13 @@ var migrations = []func(tx *sql.Tx) error{
 		}
 		return addColumn(tx, "change_requests", "gray_strategy", "TEXT NOT NULL DEFAULT ''")
 	},
+	// 2: single sign-on (v1.3): where a user and an app role came from
+	func(tx *sql.Tx) error {
+		if err := addColumn(tx, "users", "source", "TEXT NOT NULL DEFAULT ''"); err != nil {
+			return err
+		}
+		return addColumn(tx, "app_members", "source", "TEXT NOT NULL DEFAULT ''")
+	},
 }
 
 func migrate(db *sql.DB) error {
@@ -97,7 +104,7 @@ func addColumn(tx *sql.Tx, table, col, def string) error {
 const schema = `
 CREATE TABLE IF NOT EXISTS users(
   username TEXT PRIMARY KEY, display TEXT NOT NULL DEFAULT '', password_hash TEXT NOT NULL,
-  is_admin INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL);
+  is_admin INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, source TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS envs(
   name TEXT PRIMARY KEY, description TEXT NOT NULL DEFAULT '', sort INTEGER NOT NULL DEFAULT 0, protected INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS apps(
@@ -105,7 +112,7 @@ CREATE TABLE IF NOT EXISTS apps(
   client_auth INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS app_members(
   app_id TEXT NOT NULL REFERENCES apps(id) ON DELETE CASCADE, username TEXT NOT NULL, role TEXT NOT NULL,
-  PRIMARY KEY(app_id, username));
+  source TEXT NOT NULL DEFAULT '', PRIMARY KEY(app_id, username));
 CREATE TABLE IF NOT EXISTS clusters(
   app_id TEXT NOT NULL REFERENCES apps(id) ON DELETE CASCADE, env TEXT NOT NULL, name TEXT NOT NULL, created_at TEXT NOT NULL,
   PRIMARY KEY(app_id, env, name));
