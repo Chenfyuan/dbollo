@@ -19,6 +19,7 @@ import (
 	"github.com/Chenfyuan/dbollo/server/internal/apolloimport"
 	"github.com/Chenfyuan/dbollo/server/internal/core"
 	"github.com/Chenfyuan/dbollo/server/internal/httpapi"
+	"github.com/Chenfyuan/dbollo/server/internal/mcpserver"
 	"github.com/Chenfyuan/dbollo/server/internal/secure"
 	"github.com/Chenfyuan/dbollo/server/internal/sso"
 	"github.com/Chenfyuan/dbollo/server/internal/webui"
@@ -30,6 +31,10 @@ var version = "dev"
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "import-apollo" {
 		os.Exit(apolloimport.Run(os.Args[2:], os.Stdout, os.Stderr))
+	}
+	if len(os.Args) > 1 && os.Args[1] == "mcp" {
+		// read-only MCP server for AI assistants; stdout carries the protocol
+		os.Exit(mcpserver.Run(os.Args[2:], version, os.Stderr))
 	}
 	addr := flag.String("addr", envOr("DBOLLO_ADDR", ":8080"), "listen address")
 	data := flag.String("data", envOr("DBOLLO_DATA", "./data"), "data directory (database and master key)")

@@ -510,6 +510,16 @@ Notifications are written to the `webhook_deliveries` table in the same transact
 
 The delivery log under App settings → Webhooks (visible to app owners) shows each delivery's status, attempts, error and next retry time, with filters by status, URL and event and the full payload on expand. Failed or cancelled deliveries can be retried by hand with the same `X-Dbollo-Delivery`. Finished records are kept for 7 days. APIs: `GET /api/apps/{app}/webhook-deliveries` and `POST /api/apps/{app}/webhook-deliveries/{id}/retry`.
 
+### AI assistants (MCP)
+
+`dbollo mcp` is a read-only [MCP](https://modelcontextprotocol.io) server, so AI assistants such as Claude Desktop, Claude Code, Cursor and VS Code can look up apps, environments, namespaces, configuration, release history and the change history. It has no tool that edits, publishes or approves anything; it reads with your own Open API token or user, so Dbollo's permission checks apply, and secret values stay masked. It speaks stdio and Streamable HTTP:
+
+```bash
+claude mcp add dbollo -e DBOLLO_SERVER=http://localhost:8080 -e DBOLLO_TOKEN=dbk_xxx -- dbollo mcp
+```
+
+Client setup for Claude Desktop, Cursor and VS Code, the tool list and the masking rules are in the [MCP guide](docs/MCP.en.md).
+
 ## Configuration
 
 | Flag | Environment variable | Default | Description |
@@ -697,6 +707,7 @@ dbollo/
 │   ├── internal/secure/       # encryption, sessions, tokens
 │   ├── internal/httpapi/      # HTTP API and metrics
 │   ├── internal/apolloimport/ # dbollo import-apollo: importing from Apollo
+│   ├── internal/mcpserver/    # dbollo mcp: read-only MCP server for AI assistants
 │   ├── internal/webui/        # embedded console build
 │   └── sdk/dbollo/            # Go SDK
 ├── sdk/java/                  # Java SDK and Spring Boot starter (Maven)
@@ -792,6 +803,7 @@ Roadmap:
 - [x] Password change in the console
 - [x] Import configuration from Apollo (`dbollo import-apollo`)
 - [x] Single sign-on: OIDC / OAuth2, CAS, LDAP ([guide](docs/SSO.en.md))
+- [x] Read-only MCP server for AI assistants (`dbollo mcp`)
 - [x] Publish SDKs to Maven Central, PyPI and npm, and publish a Docker image
 
 ## Contributing

@@ -514,6 +514,16 @@ API の一覧は[設計ドキュメント · API 一覧](docs/DESIGN.md#9-接口
 
 「アプリ設定 → Webhook」の下にある配信記録（アプリのオーナーが閲覧可能）には、各配信の状態、試行回数、失敗理由、次回リトライ時刻が表示され、状態・URL・イベントで絞り込めます。行を開くと送信した内容全体を確認できます。失敗またはキャンセルされた配信は手動でリトライでき、同じ `X-Dbollo-Delivery` が使われます。完了した記録は 7 日間保持されます。API：`GET /api/apps/{app}/webhook-deliveries`、`POST /api/apps/{app}/webhook-deliveries/{id}/retry`。
 
+### AI アシスタント（MCP）
+
+`dbollo mcp` は読み取り専用の [MCP](https://modelcontextprotocol.io) サーバーです。Claude Desktop、Claude Code、Cursor、VS Code などの AI アシスタントから、アプリ、環境、ネームスペース、設定、公開履歴、変更履歴を参照できます。編集・公開・承認のツールは一切ありません。あなた自身の Open API トークンまたはユーザーで読み取るので Dbollo の権限チェックがそのまま適用され、機密値は常にマスクされます。stdio と Streamable HTTP に対応しています：
+
+```bash
+claude mcp add dbollo -e DBOLLO_SERVER=http://localhost:8080 -e DBOLLO_TOKEN=dbk_xxx -- dbollo mcp
+```
+
+Claude Desktop、Cursor、VS Code の設定、ツール一覧、マスクのルールは [MCP ガイド](docs/MCP.en.md)（英語）を参照してください。
+
 ## 設定パラメーター
 
 | コマンドライン引数 | 環境変数 | デフォルト | 説明 |
@@ -701,6 +711,7 @@ dbollo/
 │   ├── internal/secure/       # 暗号化、セッション、トークン
 │   ├── internal/httpapi/      # HTTP API とメトリクス
 │   ├── internal/apolloimport/ # dbollo import-apollo：Apollo からのインポート
+│   ├── internal/mcpserver/    # dbollo mcp：AI アシスタント向けの読み取り専用 MCP サーバー
 │   ├── internal/webui/        # 内蔵するコンソールのビルド成果物
 │   └── sdk/dbollo/            # Go SDK
 ├── sdk/java/                  # Java SDK と Spring Boot Starter（Maven）
@@ -796,6 +807,7 @@ Dbollo は新しいプロジェクトです。1.0.0 は 2026-12-18 にリリー�
 - [x] コンソールでのパスワード変更
 - [x] Apollo からの設定のインポート（`dbollo import-apollo`）
 - [x] シングルサインオン：OIDC / OAuth2、CAS、LDAP（[ガイド](docs/SSO.en.md)）
+- [x] AI アシスタント向けの読み取り専用 MCP サーバー（`dbollo mcp`）
 - [x] SDK の Maven Central、PyPI、npm への公開と Docker イメージの公開
 
 ## コントリビュート

@@ -514,6 +514,16 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -d '{"title":"CI 게시"}' $BASE/
 
 "앱 설정 → Webhook" 아래의 전송 기록(앱 소유자가 볼 수 있음)에서 각 전송의 상태, 시도 횟수, 실패 이유, 다음 재시도 시각을 볼 수 있고, 상태, URL, 이벤트로 거를 수 있습니다. 행을 펼치면 보낸 내용 전체를 볼 수 있습니다. 실패했거나 취소된 전송은 수동으로 재시도할 수 있으며 같은 `X-Dbollo-Delivery`를 사용합니다. 완료된 기록은 7일간 보관합니다. API: `GET /api/apps/{app}/webhook-deliveries`, `POST /api/apps/{app}/webhook-deliveries/{id}/retry`.
 
+### AI 어시스턴트 (MCP)
+
+`dbollo mcp`는 읽기 전용 [MCP](https://modelcontextprotocol.io) 서버로, Claude Desktop, Claude Code, Cursor, VS Code 같은 AI 어시스턴트가 앱, 환경, 네임스페이스, 설정, 게시 기록, 변경 기록을 조회할 수 있게 합니다. 수정, 게시, 승인 도구는 전혀 없습니다. 본인의 Open API 토큰이나 사용자로 읽기 때문에 Dbollo의 권한 검사가 그대로 적용되고, 민감한 값은 항상 마스킹됩니다. stdio와 Streamable HTTP를 지원합니다:
+
+```bash
+claude mcp add dbollo -e DBOLLO_SERVER=http://localhost:8080 -e DBOLLO_TOKEN=dbk_xxx -- dbollo mcp
+```
+
+Claude Desktop, Cursor, VS Code 설정, 도구 목록, 마스킹 규칙은 [MCP 가이드](docs/MCP.en.md)(영어)를 참고하세요.
+
 ## 설정 항목
 
 | 명령줄 인자 | 환경 변수 | 기본값 | 설명 |
@@ -701,6 +711,7 @@ dbollo/
 │   ├── internal/secure/       # 암호화, 세션, 토큰
 │   ├── internal/httpapi/      # HTTP API와 메트릭
 │   ├── internal/apolloimport/ # dbollo import-apollo: Apollo에서 가져오기
+│   ├── internal/mcpserver/    # dbollo mcp: AI 어시스턴트용 읽기 전용 MCP 서버
 │   ├── internal/webui/        # 내장되는 콘솔 빌드 결과물
 │   └── sdk/dbollo/            # Go SDK
 ├── sdk/java/                  # Java SDK와 Spring Boot Starter(Maven)
@@ -796,6 +807,7 @@ Dbollo는 새 프로젝트입니다. 1.0.0은 2026-12-18에 출시했고, 이후
 - [x] 콘솔에서 비밀번호 변경
 - [x] Apollo 설정 가져오기(`dbollo import-apollo`)
 - [x] 싱글 사인온: OIDC / OAuth2, CAS, LDAP([가이드](docs/SSO.en.md))
+- [x] AI 어시스턴트용 읽기 전용 MCP 서버(`dbollo mcp`)
 - [x] SDK를 Maven Central, PyPI, npm에 공개하고 Docker 이미지 공개
 
 ## 기여하기

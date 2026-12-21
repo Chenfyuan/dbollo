@@ -508,6 +508,16 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -d '{"title":"CI 自动发布"}' 
 
 控制台“应用设置 → Webhook”下方的投递记录（应用负责人可见）列出每次投递的状态、尝试次数、失败原因和下次重试时间，可按状态、地址、事件筛选，点开一行能看到发出的完整内容；失败或已取消的投递可以手动重试（沿用同一个 `X-Dbollo-Delivery`）。已完成的记录保留 7 天。对应接口：`GET /api/apps/{app}/webhook-deliveries`、`POST /api/apps/{app}/webhook-deliveries/{id}/retry`。
 
+### AI 助手（MCP）
+
+`dbollo mcp` 是一个只读的 [MCP](https://modelcontextprotocol.io) 服务器，让 Claude Desktop、Claude Code、Cursor、VS Code 等 AI 助手查询应用、环境、命名空间、配置、发布记录和变更历史。它没有任何修改、发布或审批的工具；用你自己的 Open API 令牌或用户读取，服务端的权限检查照常生效，敏感值始终打码。支持 stdio 和 Streamable HTTP：
+
+```bash
+claude mcp add dbollo -e DBOLLO_SERVER=http://localhost:8080 -e DBOLLO_TOKEN=dbk_xxx -- dbollo mcp
+```
+
+Claude Desktop、Cursor、VS Code 的配置，工具列表和打码规则见 [MCP 接入文档](docs/MCP.md)。
+
 ## 配置参数
 
 | 命令行参数 | 环境变量 | 默认值 | 说明 |
@@ -695,6 +705,7 @@ dbollo/
 │   ├── internal/secure/       # 加密、会话、令牌
 │   ├── internal/httpapi/      # HTTP 接口与指标
 │   ├── internal/apolloimport/ # dbollo import-apollo：从 Apollo 导入
+│   ├── internal/mcpserver/    # dbollo mcp：给 AI 助手用的只读 MCP 服务器
 │   ├── internal/webui/        # 内嵌的前端构建产物
 │   └── sdk/dbollo/            # Go SDK
 ├── sdk/java/                  # Java SDK 与 Spring Boot Starter（Maven）
@@ -790,6 +801,7 @@ Dbollo 是一个新项目，1.0.0 于 2026-12-18 发布，之后的功能记在 
 - [x] 控制台修改密码
 - [x] 从 Apollo 导入配置（`dbollo import-apollo`）
 - [x] 单点登录：OIDC / OAuth2、CAS、LDAP（[配置说明](docs/SSO.md)）
+- [x] 给 AI 助手用的只读 MCP 服务器（`dbollo mcp`）
 - [x] SDK 发布到 Maven Central、PyPI、npm，发布 Docker 镜像
 
 ## 参与贡献
