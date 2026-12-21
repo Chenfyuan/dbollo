@@ -15,6 +15,11 @@ name: Publish
 #   取消“演练”并填一个已存在的标签，可以补发某次失败的发布；已经发出去的部分会自动跳过。
 #
 # 第一次发布前要先在各平台配好账号和授权，步骤见 docs/PUBLISHING.md。
+# 某个仓库还没配好时，这次发布会跳过它，并在 GitHub Release 的说明里写明：
+# - Maven Central：仓库 Secrets 里没有 MAVEN_CENTRAL_USERNAME / PASSWORD / MAVEN_GPG_PRIVATE_KEY 时跳过
+# - PyPI：仓库变量 PUBLISH_PYPI 不是 true 时跳过（Trusted Publishing 没法从工作流里探测是否配好）
+# - npm：既没有 NPM_TOKEN Secret、仓库变量 PUBLISH_NPM 也不是 true 时跳过
+# 配好后手动运行本工作流、填同一个标签并取消“演练”，就能补发这个版本。
 
 on:
   push:
@@ -89,6 +94,8 @@ jobs:
     needs: [meta, ci]
     if: needs.meta.outputs.stable == 'true'
     runs-on: ubuntu-latest
+    outputs:
+      status: ${{ steps.publish.outputs.status }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -107,6 +114,7 @@ jobs:
       - name: Set version from tag
         run: scripts/set-sdk-version.sh "${{ needs.meta.outputs.version }}" java
       - name: Build, sign and upload to Maven Central
+        id: publish
         env:
           VERSION: ${{ needs.meta.outputs.version }}
           DRY_RUN: ${{ needs.meta.outputs.dry_run }}
@@ -126,16 +134,19 @@ jobs:
             fi
           else
             if [ "$HAS_KEY" != true ] || [ "$HAS_TOKEN" != true ]; then
-              echo "::error::缺少 Maven Central 的 secrets（MAVEN_CENTRAL_USERNAME、MAVEN_CENTRAL_PASSWORD、MAVEN_GPG_PRIVATE_KEY、MAVEN_GPG_PASSPHRASE），见 docs/PUBLISHING.md"
-              exit 1
+              echo "::warning::没有配置 Maven Central 的 secrets（MAVEN_CENTRAL_USERNAME、MAVEN_CENTRAL_PASSWORD、MAVEN_GPG_PRIVATE_KEY、MAVEN_GPG_PASSPHRASE），这次跳过 Maven Central，见 docs/PUBLISHING.md"
+              echo "status=skipped" >> "$GITHUB_OUTPUT"
+              exit 0
             fi
             pom="https://repo1.maven.org/maven2/io/github/chenfyuan/dbollo/dbollo-client/$VERSION/dbollo-client-$VERSION.pom"
             if curl -fsI "$pom" >/dev/null; then
               echo "::notice::Maven Central 上已经有 $VERSION，跳过"
+              echo "status=exists" >> "$GITHUB_OUTPUT"
               exit 0
             fi
           fi
           mvn "${args[@]}" deploy
+          if [ "$DRY_RUN" = true ]; then echo "status=dry-run" >> "$GITHUB_OUTPUT"; else echo "status=published" >> "$GITHUB_OUTPUT"; fi
       - uses: actions/upload-artifact@v4
         with:
           name: maven-central-bundle-${{ needs.meta.outputs.version }}
@@ -181,7 +192,8 @@ jobs:
 
   pypi:
     needs: [meta, python-build]
-    if: needs.meta.outputs.dry_run != 'true'
+    # 配好 PyPI 的 Trusted Publisher 后，把仓库变量 PUBLISH_PYPI 设为 true
+    if: needs.meta.outputs.dry_run != 'true' && vars.PUBLISH_PYPI == 'true'
     runs-on: ubuntu-latest
     # PyPI 的 Trusted Publisher 里要填同一个环境名
     environment:
@@ -209,6 +221,8 @@ jobs:
     permissions:
       contents: read
       id-token: write
+    outputs:
+      status: ${{ steps.publish.outputs.status }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -222,9 +236,12 @@ jobs:
       - name: Set version from tag
         run: scripts/set-sdk-version.sh "${{ needs.meta.outputs.version }}" node
       - name: Publish
+        id: publish
         env:
           VERSION: ${{ needs.meta.outputs.version }}
           DRY_RUN: ${{ needs.meta.outputs.dry_run }}
+          # 配好 npm 的 Trusted Publisher、删掉 NPM_TOKEN 后，把仓库变量 PUBLISH_NPM 设为 true
+          ENABLED: ${{ secrets.NPM_TOKEN != '' || vars.PUBLISH_NPM == 'true' }}
           # 只在第一次发布时需要：npm 要等包存在后才能配置 Trusted Publisher。
           # 配好以后删掉这个 secret，之后都走 OIDC，不再用令牌。
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
@@ -234,13 +251,21 @@ jobs:
           npm ci
           if [ "$DRY_RUN" = true ]; then
             npm publish --dry-run
+            echo "status=dry-run" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$ENABLED" != true ]; then
+            echo "::warning::没有 NPM_TOKEN，仓库变量 PUBLISH_NPM 也不是 true，这次跳过 npm，见 docs/PUBLISHING.md"
+            echo "status=skipped" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if [ "$(npm view "dbollo@$VERSION" version 2>/dev/null)" = "$VERSION" ]; then
             echo "::notice::npm 上已经有 dbollo@$VERSION，跳过"
+            echo "status=exists" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           npm publish --provenance --access public
+          echo "status=published" >> "$GITHUB_OUTPUT"
 
   docker:
     needs: [meta, ci]
@@ -327,3 +352,77 @@ jobs:
           sbom: true
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  # 在 GitHub Release 的说明末尾写上这次发了哪些包、跳过了哪些。
+  # Release 由 release.yml 创建，这里最多等 20 分钟。重跑会替换这一段，不会重复追加。
+  release-notes:
+    needs: [meta, ci, maven-central, python-build, pypi, npm, docker]
+    # 测试没过时什么都不会发，也就不写说明
+    if: always() && needs.ci.result == 'success' && needs.meta.outputs.dry_run != 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Write what was published into the release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.meta.outputs.tag }}
+          VERSION: ${{ needs.meta.outputs.version }}
+          IMAGE: ${{ needs.meta.outputs.image }}
+          STABLE: ${{ needs.meta.outputs.stable }}
+          MAVEN_RESULT: ${{ needs.maven-central.result }}
+          MAVEN_STATUS: ${{ needs.maven-central.outputs.status }}
+          PYBUILD_RESULT: ${{ needs.python-build.result }}
+          PYPI_RESULT: ${{ needs.pypi.result }}
+          NPM_RESULT: ${{ needs.npm.result }}
+          NPM_STATUS: ${{ needs.npm.outputs.status }}
+          DOCKER_RESULT: ${{ needs.docker.result }}
+        run: |
+          state() { # result status
+            case "$1" in
+              success) case "$2" in skipped) echo skipped ;; *) echo ok ;; esac ;;
+              skipped) echo skipped ;;
+              *) echo failed ;;
+            esac
+          }
+          line() { # state ok-text
+            case "$1" in
+              ok) echo "- ✅ $2" ;;
+              skipped) echo "- ⏭️ $3：这次没有发布（发布账号还没配置好），配好后会补发 $VERSION / not published yet" ;;
+              *) echo "- ❌ $3：发布失败，见 Publish 工作流的运行记录 / failed" ;;
+            esac
+          }
+          if [ "$STABLE" = true ]; then
+            maven="$(state "$MAVEN_RESULT" "$MAVEN_STATUS")"
+            if [ "$PYBUILD_RESULT" != success ]; then pypi=failed; else pypi="$(state "$PYPI_RESULT" "")"; fi
+            npm="$(state "$NPM_RESULT" "$NPM_STATUS")"
+          fi
+          docker="$(state "$DOCKER_RESULT" "")"
+          {
+            echo "<!-- publish-status -->"
+            echo "## 安装 / Install"
+            echo
+            line "$docker" "Docker（linux/amd64、linux/arm64）：\`docker pull $IMAGE:$VERSION\`" "Docker 镜像"
+            if [ "$STABLE" = true ]; then
+              line "$maven" "Maven Central：\`io.github.chenfyuan.dbollo:dbollo-client:$VERSION\`、\`dbollo-spring-boot-starter:$VERSION\`" "Maven Central（Java SDK）"
+              line "$pypi" "PyPI：\`pip install dbollo==$VERSION\`" "PyPI（Python SDK）"
+              line "$npm" "npm：\`npm install dbollo@$VERSION\`" "npm（Node.js SDK）"
+            else
+              echo "- 预发布版本只发布 Docker 镜像，不发 SDK / pre-releases publish the image only"
+            fi
+            echo "<!-- /publish-status -->"
+          } > section.md
+          cat section.md
+          for i in $(seq 1 40); do
+            if gh release view "$TAG" --json body --jq .body > body.md 2>/dev/null; then break; fi
+            echo "等待 release.yml 创建 Release $TAG…"; sleep 30
+          done
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            echo "::warning::20 分钟内没等到 Release $TAG，没有写入安装说明"
+            exit 0
+          fi
+          # 去掉上次写入的这一段，再追加新的
+          awk '/<!-- publish-status -->/{skip=1} !skip{print} /<!-- \/publish-status -->/{skip=0}' body.md > new.md
+          { echo; cat section.md; } >> new.md
+          gh release edit "$TAG" --notes-file new.md

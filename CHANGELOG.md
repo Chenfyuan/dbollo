@@ -4,6 +4,10 @@
 
 ## [未发布]
 
+## [1.2.0] - 2026-12-21
+
+这一节也包含 v1.1.0 的改动：v1.1.0 只发布了各平台的二进制包，没有单独整理更新日志。
+
 ### 升级说明
 
 - 敏感配置改为信封加密（见下文）。升级不需要停服、不重写数据：第一个启动的新版本副本把原来的主密钥导入为数据密钥 0，导入前会先用它解开一个现有敏感值核对。第一次轮换前写入格式不变，新旧版本副本可以混跑、可以回退
@@ -33,7 +37,7 @@
   - 离线恢复密钥：`dbollo keys gen-recovery-key` 生成 RSA-4096 密钥对，`-recovery-public-key` 让每把数据密钥多一份包装，主密钥丢失时用私钥找回
   - `dbollo keys status` 查看数据密钥、包装、重新加密进度和每把密钥加密的值数；`GET /api/admin/keys`；审计 `key.rotate`
   - `scripts/keys-e2e.py`：用真实进程、PostgreSQL、Vault 和 LocalStack 走一遍从 1.2 升级、三副本在线轮换、迁到 KMS 和用恢复密钥找回；CI 新增 `keys` 任务，对真实 Vault 与 LocalStack KMS 测试
-- 发布到公开仓库：新的 Publish 工作流在推送 `vX.Y.Z` 标签时先跑完整 CI，再把 Java SDK 发到 Maven Central（`io.github.chenfyuan.dbollo:dbollo-client`、`dbollo-spring-boot-starter`，带 javadoc、源码包和 GPG 签名）、Python SDK 发到 PyPI（`dbollo`，Trusted Publishing）、Node.js SDK 发到 npm（`dbollo`，带 provenance），并把 linux/amd64 + linux/arm64 镜像推到 `ghcr.io/chenfyuan/dbollo`（`X.Y.Z`、`X.Y`、`latest`；配置后可同时推 Docker Hub）。SDK 版本号取自标签；手动运行默认演练、不上传；重跑时已发布的部分自动跳过。账号配置见 [docs/PUBLISHING.md](docs/PUBLISHING.md)
+- 发布到公开仓库：新的 Publish 工作流在推送 `vX.Y.Z` 标签时先跑完整 CI，再把 Java SDK 发到 Maven Central（`io.github.chenfyuan.dbollo:dbollo-client`、`dbollo-spring-boot-starter`，带 javadoc、源码包和 GPG 签名）、Python SDK 发到 PyPI（`dbollo`，Trusted Publishing）、Node.js SDK 发到 npm（`dbollo`，带 provenance），并把 linux/amd64 + linux/arm64 镜像推到 `ghcr.io/chenfyuan/dbollo`（`X.Y.Z`、`X.Y`、`latest`；配置后可同时推 Docker Hub）。SDK 版本号取自标签；手动运行默认演练、不上传；重跑时已发布的部分自动跳过。账号配置见 [docs/PUBLISHING.md](docs/PUBLISHING.md)。某个仓库还没配好时自动跳过，不影响其他部分，Release 说明末尾会列出这次发了哪些、跳过了哪些，配好后手动运行 Publish 工作流即可补发同一版本
 - `scripts/set-sdk-version.sh`：一次改好三个 SDK 的版本号
 - Dockerfile 在构建机架构上交叉编译，多架构镜像不再模拟整个构建；镜像带 OCI 来源标签
 - Kubernetes 清单默认使用 `ghcr.io/chenfyuan/dbollo` 镜像

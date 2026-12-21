@@ -833,7 +833,7 @@ Dbollo 是一个新项目，1.0.0 于 2026-12-18 发布，之后的功能记在 
 - docker-compose 三副本示例在本地跑通过（PostgreSQL + 3 副本 + Nginx，在一个副本发布、另一个副本上的 SSE 订阅收到推送）；
 - 仓库的 Dockerfile 和 Kubernetes 三副本清单在单节点 k3s 上实测过（[部署实测报告](docs/DEPLOY-TEST.md)），多节点、Ingress 和云负载均衡还没在真实集群里验证；
 - 1.0 之后新增的控制台页面（公共命名空间、发布管控、账号设置、Webhook 投递记录）只做过类型检查、单元测试、构建和接口冒烟测试，还没有人工在浏览器里逐页验收；
-- 从 1.2.0 起，Java、Python、Node.js SDK 发布在 Maven Central、PyPI、npm，Docker 镜像发布在 ghcr.io，都由打标签触发的 Publish 工作流自动完成。
+- 从 1.2.0 起，Docker 镜像由打标签触发的 Publish 工作流发布到 ghcr.io。同一个工作流也会把 Java、Python、Node.js SDK 发到 Maven Central、PyPI、npm，在这几个发布账号配好之前，SDK 请按各自 README 从源码安装。
 
 已知限制：
 
@@ -859,7 +859,8 @@ Dbollo 是一个新项目，1.0.0 于 2026-12-18 发布，之后的功能记在 
 - [x] 单点登录：OIDC / OAuth2、CAS、LDAP（[配置说明](docs/SSO.md)）
 - [x] 给 AI 助手用的只读 MCP 服务器（`dbollo mcp`）
 - [x] 账号管理（停用、删除、重置密码、登录锁定）和按环境的权限
-- [x] SDK 发布到 Maven Central、PyPI、npm，发布 Docker 镜像
+- [x] 发布 Docker 镜像（ghcr.io）
+- [ ] SDK 发布到 Maven Central、PyPI、npm（流程已就绪，等账号配置）
 
 ## 参与贡献
 

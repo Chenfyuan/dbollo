@@ -15,6 +15,7 @@
 - 带连字符的预发布标签（如 `v1.2.0-rc.1`）只推镜像，不打 `latest`，也不发 SDK。
 - 同一个标签还会触发原来的 Release 工作流，挂上各平台的二进制包。
 - Maven Central、PyPI、npm 上发出去的版本**删不掉、也不能用同一个版本号重发**。有问题只能发下一个补丁版本。
+- 哪个仓库还没配好，这次发布就跳过它，不影响其他部分：Maven Central 看下面第 1 步的 4 个 Secrets 是否都在；PyPI 看仓库变量 `PUBLISH_PYPI` 是否为 `true`；npm 看有没有 `NPM_TOKEN` Secret 或仓库变量 `PUBLISH_NPM` 是否为 `true`。发布完成后，GitHub Release 的说明末尾会列出这次发了哪些、跳过了哪些。
 
 ## 第一次发布前要做的事
 
@@ -61,6 +62,7 @@ GitHub Secrets 页面：仓库 **Settings → Secrets and variables → Actions 
    | Environment name | `pypi` |
 
 3. 点 **Add**。不需要任何令牌或 Secret。注意 pending publisher 不会占住名字，在第一次发布之前如果有人先注册了 `dbollo`，它就失效了，所以配好后尽快发布。
+4. 在仓库 **Settings → Secrets and variables → Actions → Variables** 标签页点 **New repository variable**，名字 `PUBLISH_PYPI`，值 `true`。工作流没法自己判断 PyPI 那边配没配好，所以靠这个变量打开。
 
 ### 3. npm
 
@@ -75,7 +77,7 @@ npm 要求包已经存在才能配置 Trusted Publisher，所以第一次要用�
    生成后存成 GitHub Secret `NPM_TOKEN`。
 3. 第一次发布成功后：
    1. 打开 <https://www.npmjs.com/package/dbollo/access>（包页面 → **Settings**），在 **Trusted Publisher** 里选 **GitHub Actions**，填：Organization or user `Chenfyuan`，Repository `dbollo`，Workflow filename `publish.yml`，Environment name `npm`。
-   2. 删掉 GitHub 上的 `NPM_TOKEN` Secret，并在 npm 的 **Access Tokens** 页面撤销那个令牌。
+   2. 删掉 GitHub 上的 `NPM_TOKEN` Secret，并在 npm 的 **Access Tokens** 页面撤销那个令牌。然后在仓库 **Settings → Secrets and variables → Actions → Variables** 加一个变量 `PUBLISH_NPM`，值 `true`，之后都走 Trusted Publisher。
    3. 建议在同一个设置页把 **Publishing access** 改成 “Require two-factor authentication and disallow tokens”，之后只有这个工作流能发布。
 
    npm 说明里写着：新配置的 Trusted Publisher 如果 2 天内没有成功发布过一次就会过期。所以如果第一次发布后很久才发下一版，可以在打下一个标签前再配置这一步。
@@ -113,4 +115,4 @@ git tag v1.2.0 && git push origin v1.2.0
 
 Maven Central 上传后要等校验和同步，通常十几分钟到半小时才能在 <https://central.sonatype.com/artifact/io.github.chenfyuan.dbollo/dbollo-client> 搜到。
 
-某一项失败时，修好原因后手动运行 Publish 工作流，填同一个标签并取消 **演练**，已经发出去的部分会自动跳过，只补发失败的。
+某一项失败或被跳过时，修好原因或配好账号后，手动运行 Publish 工作流（**Actions → Publish → Run workflow**），填同一个标签（如 `v1.2.0`）并取消 **演练**。已经发出去的部分会自动跳过，只补发缺的；Docker 镜像会用同一份代码重新推一遍，Release 说明里的安装列表也会跟着更新。

@@ -833,7 +833,7 @@ Dbollo는 새 프로젝트입니다. 1.0.0은 2026-12-18에 출시했고, 이후
 - 레플리카 3개 docker-compose 예제는 처음부터 끝까지 동작을 확인했습니다(PostgreSQL + 레플리카 3개 + Nginx에서, 한 레플리카의 게시가 다른 레플리카의 SSE 구독자에게 도착).
 - 저장소의 Dockerfile과 3개 레플리카 Kubernetes 매니페스트는 단일 노드 k3s에서 실측했습니다([배포 실측 보고서](docs/DEPLOY-TEST.en.md)). 여러 노드, Ingress, 클라우드 로드 밸런서는 아직 실제 클러스터에서 검증하지 않았습니다.
 - 1.0 이후 추가한 콘솔 화면(공개 네임스페이스, 릴리스 관리, 계정 설정, Webhook 전송 기록)은 타입 검사, 단위 테스트, 빌드, API 스모크 테스트는 통과했지만, 브라우저에서 한 화면씩 눈으로 확인하지는 않았습니다.
-- 1.2.0부터 Java, Python, Node.js SDK는 Maven Central, PyPI, npm에, Docker 이미지는 ghcr.io에 태그로 실행되는 Publish 워크플로가 자동으로 공개합니다.
+- 1.2.0부터 Docker 이미지는 태그로 실행되는 Publish 워크플로가 ghcr.io에 공개합니다. 같은 워크플로가 Java, Python, Node.js SDK도 Maven Central, PyPI, npm에 공개하지만, 공개용 계정 설정이 끝나기 전까지는 각 SDK README에 따라 소스에서 설치하세요.
 
 알려진 제약:
 
@@ -859,7 +859,8 @@ Dbollo는 새 프로젝트입니다. 1.0.0은 2026-12-18에 출시했고, 이후
 - [x] 싱글 사인온: OIDC / OAuth2, CAS, LDAP([가이드](docs/SSO.en.md))
 - [x] AI 어시스턴트용 읽기 전용 MCP 서버(`dbollo mcp`)
 - [x] 계정 관리(비활성화, 삭제, 초기화, 잠금)와 환경별 권한
-- [x] SDK를 Maven Central, PyPI, npm에 공개하고 Docker 이미지 공개
+- [x] Docker 이미지 공개(ghcr.io)
+- [ ] SDK를 Maven Central, PyPI, npm에 공개(워크플로 준비 완료, 계정 설정 대기)
 
 ## 기여하기
 

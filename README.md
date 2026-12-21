@@ -835,7 +835,7 @@ Dbollo is a new project. 1.0.0 was released on 2026-12-18, and later work is lis
 - The three-replica docker-compose example has been run end to end (PostgreSQL + 3 replicas + Nginx: a publish on one replica reached an SSE subscriber on another).
 - The repository's Dockerfile and three-replica Kubernetes manifest have been tested on single-node k3s ([deployment test report](docs/DEPLOY-TEST.en.md)); multiple nodes, Ingress and cloud load balancers have not been verified on a real cluster.
 - Console pages added after 1.0 (public namespaces, release controls, account settings, webhook deliveries) have passed type checks, unit tests, builds and API smoke tests, but have not been reviewed page by page in a browser.
-- From 1.2.0, the Java, Python and Node.js SDKs are published to Maven Central, PyPI and npm, and the Docker image to ghcr.io, all by the tag-triggered Publish workflow.
+- From 1.2.0 the Docker image is published to ghcr.io by the tag-triggered Publish workflow. The same workflow publishes the Java, Python and Node.js SDKs to Maven Central, PyPI and npm; until those publishing accounts are set up, install the SDKs from source as described in each SDK README.
 
 Known limitations:
 
@@ -861,7 +861,8 @@ Roadmap:
 - [x] Single sign-on: OIDC / OAuth2, CAS, LDAP ([guide](docs/SSO.en.md))
 - [x] Read-only MCP server for AI assistants (`dbollo mcp`)
 - [x] Account management (disable, delete, reset, lockout) and per-environment permissions
-- [x] Publish SDKs to Maven Central, PyPI and npm, and publish a Docker image
+- [x] Publish a Docker image (ghcr.io)
+- [ ] Publish SDKs to Maven Central, PyPI and npm (workflow ready, accounts pending)
 
 ## Contributing
 

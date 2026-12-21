@@ -833,7 +833,7 @@ Dbollo は新しいプロジェクトです。1.0.0 は 2026-12-18 にリリー�
 - 3 レプリカの docker-compose 構成例は最後まで動作を確認済みです（PostgreSQL + 3 レプリカ + Nginx で、1 つのレプリカでの公開が別のレプリカの SSE 購読者に届いた）。
 - リポジトリの Dockerfile と 3 レプリカの Kubernetes マニフェストはシングルノードの k3s で実測済みです（[デプロイ実測レポート](docs/DEPLOY-TEST.en.md)）。複数ノード、Ingress、クラウドのロードバランサーは実際のクラスターでまだ検証していません。
 - 1.0 以降に追加したコンソール画面（公開ネームスペース、リリース管理、アカウント設定、Webhook 配信記録）は、型チェック、単体テスト、ビルド、API のスモークテストは通っていますが、ブラウザで 1 画面ずつ目視確認はしていません。
-- 1.2.0 以降、Java、Python、Node.js の SDK は Maven Central、PyPI、npm に、Docker イメージは ghcr.io に、タグで動く Publish ワークフローが自動で公開します。
+- 1.2.0 以降、Docker イメージはタグで動く Publish ワークフローが ghcr.io に公開します。同じワークフローが Java、Python、Node.js の SDK を Maven Central、PyPI、npm にも公開しますが、公開用アカウントの設定が済むまでは各 SDK の README に従ってソースからインストールしてください。
 
 既知の制限：
 
@@ -859,7 +859,8 @@ Dbollo は新しいプロジェクトです。1.0.0 は 2026-12-18 にリリー�
 - [x] シングルサインオン：OIDC / OAuth2、CAS、LDAP（[ガイド](docs/SSO.en.md)）
 - [x] AI アシスタント向けの読み取り専用 MCP サーバー（`dbollo mcp`）
 - [x] アカウント管理（無効化、削除、リセット、ロック）と環境ごとの権限
-- [x] SDK の Maven Central、PyPI、npm への公開と Docker イメージの公開
+- [x] Docker イメージの公開（ghcr.io）
+- [ ] SDK の Maven Central、PyPI、npm への公開（ワークフローは準備済み、アカウント設定待ち）
 
 ## コントリビュート
 
