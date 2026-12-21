@@ -1,12 +1,22 @@
-import { useEffect, useState } from 'react'
+import { ReactNode, useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { App, del, enc, Env, get, Member, post, put, Token, User, Webhook } from '../api'
 import { Topbar, useSession } from '../App'
 import { AppControls } from './ReleaseControls'
 import { lastStatusBadge, WebhookDeliveries } from './WebhookDeliveries'
-import { AppIcon, Confirm, copy, Empty, fmtTime, Icon, Modal, roleName, timeAgo, useAction, useLoad, useToast } from '../ui'
+import { AppIcon, Avatar, Banner, CodeBlock, Confirm, Content, copy, Empty, Field, fmtTime, Icon, KV, Modal, PageHeader, roleName, Tag, timeAgo, useAction, useLoad, useToast } from '../ui'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card'
+import { Input } from '@/components/ui/input'
+import { NativeSelect } from '@/components/ui/native-select'
+import { Separator } from '@/components/ui/separator'
+import { Switch } from '@/components/ui/switch'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 
 type Tab = 'general' | 'members' | 'controls' | 'tokens' | 'webhooks' | 'access'
+
+const tabs = [['general', '基本信息', 'settings'], ['members', '成员与权限', 'users'], ['controls', '发布管控', 'clock'], ['tokens', '访问令牌', 'key'], ['webhooks', 'Webhook', 'hook'], ['access', '接入指南', 'code']] as const
 
 export default function AppSettings() {
   const { app = '' } = useParams()
@@ -16,21 +26,38 @@ export default function AppSettings() {
   return (
     <>
       <Topbar><Link to="/apps">应用</Link><span>/</span><Link to={`/apps/${app}`}>{a.data?.name || app}</Link><span>/</span><b>设置</b></Topbar>
-      <div className="content">
-        <div className="page-head" style={{ alignItems: 'center' }}><AppIcon id={app} size={44} /><div><h1>应用设置</h1><p className="mono">{app}</p></div></div>
-        <div className="card">
-          <div className="tabs" style={{ padding: '0 10px' }}>
-            {([['general', '基本信息'], ['members', '成员与权限'], ['controls', '发布管控'], ['tokens', '访问令牌'], ['webhooks', 'Webhook'], ['access', '接入指南']] as const).map(([k, l]) => <button key={k} className={tab === k ? 'on' : ''} onClick={() => setTab(k)}>{l}</button>)}
+      <Content>
+        <div className="max-w-[1100px]">
+        <PageHeader icon={<AppIcon id={app} size={44} />} title="应用设置" description={<span className="font-mono">{app}</span>} />
+        <Tabs value={tab} onValueChange={v => setTab(v as Tab)}>
+          <div className="-mx-1 mb-6 overflow-x-auto px-1">
+            <TabsList>
+              {tabs.map(([k, l, i]) => <TabsTrigger key={k} value={k}><Icon name={i} />{l}</TabsTrigger>)}
+            </TabsList>
           </div>
-          {a.data && tab === 'general' && <General a={a.data} isOwner={isOwner} onSaved={a.reload} />}
-          {tab === 'members' && <Members app={app} isOwner={isOwner} />}
-          {tab === 'controls' && <AppControls app={app} isOwner={isOwner} />}
-          {tab === 'tokens' && <Tokens app={app} isOwner={isOwner} />}
-          {tab === 'webhooks' && <Webhooks app={app} isOwner={isOwner} />}
-          {tab === 'access' && <Access app={app} />}
+          <TabsContent value="general" className="mt-0">{a.data && <General a={a.data} isOwner={isOwner} onSaved={a.reload} />}</TabsContent>
+          <TabsContent value="members" className="mt-0"><Members app={app} isOwner={isOwner} /></TabsContent>
+          <TabsContent value="controls" className="mt-0"><AppControls app={app} isOwner={isOwner} /></TabsContent>
+          <TabsContent value="tokens" className="mt-0"><Tokens app={app} isOwner={isOwner} /></TabsContent>
+          <TabsContent value="webhooks" className="mt-0"><Webhooks app={app} isOwner={isOwner} /></TabsContent>
+          <TabsContent value="access" className="mt-0"><Access app={app} /></TabsContent>
+        </Tabs>
         </div>
-      </div>
+      </Content>
     </>
+  )
+}
+
+/** Card title row used by the table tabs: title + description on the left, actions on the right. */
+function SectionHead({ title, description, actions }: { title: string; description?: ReactNode; actions?: ReactNode }) {
+  return (
+    <CardHeader className="flex-row items-start gap-4 space-y-0">
+      <div className="min-w-0 space-y-1.5">
+        <CardTitle className="text-base">{title}</CardTitle>
+        {description && <CardDescription className="leading-relaxed">{description}</CardDescription>}
+      </div>
+      {actions && <div className="ml-auto flex shrink-0 gap-2">{actions}</div>}
+    </CardHeader>
   )
 }
 
@@ -40,16 +67,45 @@ function General({ a, isOwner, onSaved }: { a: App; isOwner: boolean; onSaved: (
   const { busy, run } = useAction()
   const nav = useNavigate()
   return (
-    <div className="card-b" style={{ maxWidth: 680 }}>
-      <label className="field"><span>名称</span><input className="input" disabled={!isOwner} value={f.name} onChange={e => setF({ ...f, name: e.target.value })} /></label>
-      <label className="field"><span>描述</span><input className="input" disabled={!isOwner} value={f.description} onChange={e => setF({ ...f, description: e.target.value })} /></label>
-      <label className="check" style={{ marginBottom: 18 }}><input type="checkbox" disabled={!isOwner} checked={f.clientAuth} onChange={e => setF({ ...f, clientAuth: e.target.checked })} />
-        <span><b>客户端必须携带访问令牌</b> <span className="muted">· 关闭时匿名客户端可以读取非敏感配置；敏感配置始终需要令牌</span></span></label>
-      {isOwner ? <div className="row">
-        <button className="btn primary" disabled={busy} onClick={() => run(() => put(`/api/apps/${enc(a.id)}`, f), '已保存').then(onSaved)}>保存</button>
-        <button className="btn danger" style={{ marginLeft: 'auto' }} onClick={() => setDeleting(true)}><Icon name="trash" />删除应用</button>
-      </div> : <div className="faint">只有应用负责人可以修改。</div>}
-      <dl className="kv" style={{ marginTop: 26 }}><dt>创建时间</dt><dd>{fmtTime(a.createdAt)}</dd><dt>负责人</dt><dd>{a.owner}</dd></dl>
+    <div className="space-y-6">
+      <Card>
+        <SectionHead title="基本信息" description="应用的显示名称、描述和客户端访问方式。" />
+        <CardContent className="max-w-[680px]">
+          <Field label="名称"><Input disabled={!isOwner} value={f.name} onChange={e => setF({ ...f, name: e.target.value })} /></Field>
+          <Field label="描述"><Input disabled={!isOwner} value={f.description} onChange={e => setF({ ...f, description: e.target.value })} /></Field>
+          <label className="mt-6 flex cursor-pointer items-start justify-between gap-6 rounded-lg border p-4 has-[:disabled]:cursor-not-allowed">
+            <span className="min-w-0 space-y-1">
+              <span className="block text-sm font-medium">客户端必须携带访问令牌</span>
+              <span className="block text-sm leading-relaxed text-muted-foreground">关闭时匿名客户端可以读取非敏感配置；敏感配置始终需要令牌</span>
+            </span>
+            <Switch className="mt-0.5" disabled={!isOwner} checked={f.clientAuth} onCheckedChange={v => setF({ ...f, clientAuth: v })} />
+          </label>
+          <Separator className="my-6" />
+          <KV items={[['创建时间', fmtTime(a.createdAt)], ['负责人', a.owner]]} />
+        </CardContent>
+        <CardFooter className="justify-end gap-3 border-t bg-muted/30 px-6 py-4">
+          {isOwner
+            ? <Button disabled={busy} onClick={() => run(() => put(`/api/apps/${enc(a.id)}`, f), '已保存').then(onSaved)}>保存</Button>
+            : <span className="mr-auto text-sm text-muted-foreground">只有应用负责人可以修改。</span>}
+        </CardFooter>
+      </Card>
+      {isOwner && (
+        <Card className="border-red-200 dark:border-red-900/60">
+          <CardHeader className="pb-4">
+            <CardTitle className="text-base text-red-600 dark:text-red-400">危险操作</CardTitle>
+            <CardDescription>以下操作不可撤销，请谨慎执行。</CardDescription>
+          </CardHeader>
+          <CardContent>
+            <div className="flex flex-wrap items-center gap-4 rounded-lg border border-red-200 bg-red-50 p-4 dark:border-red-900/60 dark:bg-red-950/30">
+              <div className="min-w-0 flex-1">
+                <div className="text-sm font-medium">删除应用</div>
+                <div className="mt-1 text-sm leading-relaxed text-muted-foreground">所有环境的配置、发布历史、令牌和 Webhook 都会被删除，客户端将无法再拉取配置。</div>
+              </div>
+              <Button variant="destructive" onClick={() => setDeleting(true)}><Icon name="trash" />删除应用</Button>
+            </div>
+          </CardContent>
+        </Card>
+      )}
       {deleting && <Confirm title={`删除应用 ${a.id}？`} danger okText="永久删除" body="所有环境的配置、发布历史、令牌和 Webhook 都会被删除，客户端将无法再拉取配置。此操作不能撤销。"
         onOk={() => run(() => del(`/api/apps/${enc(a.id)}`), '应用已删除').then(() => nav('/apps'))} onClose={() => setDeleting(false)} />}
     </div>
@@ -66,21 +122,35 @@ function Members({ app, isOwner }: { app: string; isOwner: boolean }) {
   const set = (u: string, r: string) => run(() => (r ? put(`/api/apps/${enc(app)}/members/${enc(u)}`, { role: r }) : del(`/api/apps/${enc(app)}/members/${enc(u)}`)), r ? '权限已更新' : '已移除').then(list.reload)
   const candidates = (users.data || []).filter(u => !list.data?.some(m => m.username === u.username))
   return (
-    <div>
-      <div className="card-b faint" style={{ fontSize: 13, paddingBottom: 6 }}>负责人：管理成员、命名空间、令牌，审批发布 · 编辑者：修改和发布配置 · 只读：查看配置和历史（看不到敏感值）</div>
-      {isOwner && <div className="row card-b" style={{ paddingTop: 8 }}>
-        <select className="select" style={{ maxWidth: 240 }} value={user} onChange={e => setUser(e.target.value)}><option value="">选择用户…</option>{candidates.map(u => <option key={u.username} value={u.username}>{u.display || u.username} ({u.username})</option>)}</select>
-        <select className="select" style={{ maxWidth: 140 }} value={role} onChange={e => setRole(e.target.value)}>{['owner', 'editor', 'viewer'].map(r => <option key={r} value={r}>{roleName[r]}</option>)}</select>
-        <button className="btn primary" disabled={!user || busy} onClick={() => set(user, role).then(() => setUser(''))}>添加成员</button>
+    <Card className="overflow-hidden">
+      <SectionHead title="成员与权限" description="负责人：管理成员、命名空间、令牌，审批发布 · 编辑者：修改和发布配置 · 只读：查看配置和历史（看不到敏感值）" />
+      {isOwner && <div className="flex flex-wrap items-center gap-2 border-t bg-muted/30 px-6 py-4">
+        <NativeSelect wrapperClassName="w-full max-w-[240px]" value={user} onChange={e => setUser(e.target.value)}><option value="">选择用户…</option>{candidates.map(u => <option key={u.username} value={u.username}>{u.display || u.username} ({u.username})</option>)}</NativeSelect>
+        <NativeSelect wrapperClassName="w-[140px]" value={role} onChange={e => setRole(e.target.value)}>{['owner', 'editor', 'viewer'].map(r => <option key={r} value={r}>{roleName[r]}</option>)}</NativeSelect>
+        <Button disabled={!user || busy} onClick={() => set(user, role).then(() => setUser(''))}><Icon name="plus" />添加成员</Button>
       </div>}
-      <table className="tbl"><thead><tr><th>成员</th><th>角色</th>{isOwner && <th />}</tr></thead>
-        <tbody>{list.data?.map(m => (
-          <tr key={m.username}>
-            <td><div className="row" style={{ gap: 10 }}><div className="avatar" style={{ background: '#64748b' }}>{(m.display || m.username).slice(0, 1).toUpperCase()}</div><div><div>{m.display || m.username}{m.username === me.user && <span className="faint">（你）</span>}</div><div className="faint mono" style={{ fontSize: 12 }}>{m.username}</div></div></div></td>
-            <td>{isOwner ? <select className="select" style={{ width: 130 }} value={m.role} onChange={e => set(m.username, e.target.value)}>{['owner', 'editor', 'viewer'].map(r => <option key={r} value={r}>{roleName[r]}</option>)}</select> : <span className="badge">{roleName[m.role]}</span>}</td>
-            {isOwner && <td className="acts"><button className="btn ghost sm danger" onClick={() => set(m.username, '')}>移除</button></td>}
-          </tr>))}</tbody></table>
-    </div>
+      <div className="border-t">
+        <Table>
+          <TableHeader><TableRow className="hover:bg-transparent"><TableHead className="pl-6">成员</TableHead><TableHead className={isOwner ? '' : 'pr-6'}>角色</TableHead>{isOwner && <TableHead className="w-px pr-6" />}</TableRow></TableHeader>
+          <TableBody>{list.data?.map(m => (
+            <TableRow key={m.username}>
+              <TableCell className="pl-6 align-middle">
+                <div className="flex items-center gap-3">
+                  <Avatar name={m.display || m.username} />
+                  <div className="min-w-0">
+                    <div className="font-medium">{m.display || m.username}{m.username === me.user && <span className="ml-1 font-normal text-muted-foreground">（你）</span>}</div>
+                    <div className="font-mono text-xs text-muted-foreground">{m.username}</div>
+                  </div>
+                </div>
+              </TableCell>
+              <TableCell className={isOwner ? 'align-middle' : 'pr-6 align-middle'}>{isOwner
+                ? <NativeSelect wrapperClassName="w-[130px]" className="h-8" value={m.role} onChange={e => set(m.username, e.target.value)}>{['owner', 'editor', 'viewer'].map(r => <option key={r} value={r}>{roleName[r]}</option>)}</NativeSelect>
+                : <Tag>{roleName[m.role]}</Tag>}</TableCell>
+              {isOwner && <TableCell className="w-px whitespace-nowrap pr-6 text-right align-middle"><Button variant="ghost-destructive" size="sm" onClick={() => set(m.username, '')}>移除</Button></TableCell>}
+            </TableRow>))}</TableBody>
+        </Table>
+      </div>
+    </Card>
   )
 }
 
@@ -96,30 +166,45 @@ function Tokens({ app, isOwner }: { app: string; isOwner: boolean }) {
   const { busy, run } = useAction()
   const toast = useToast()
   return (
-    <div>
-      <div className="card-h"><div className="faint" style={{ fontSize: 13 }}>令牌只在创建时显示一次，服务端只保存它的哈希。</div>
-        {isOwner && <div className="actions"><button className="btn primary" onClick={() => setCreating(true)}><Icon name="key" />创建令牌</button></div>}</div>
-      {list.data && !list.data.length ? <Empty icon="🔑" title="还没有访问令牌">客户端读取敏感配置、或应用开启了客户端鉴权时需要令牌；CI 等系统通过 Open API 管理配置也用它。</Empty> : (
-        <table className="tbl"><thead><tr><th>名称</th><th>前缀</th><th>权限</th><th>环境</th><th>最近使用</th><th>创建</th>{isOwner && <th />}</tr></thead>
-          <tbody>{list.data?.map(t => (
-            <tr key={t.id}><td style={{ fontWeight: 500 }}>{t.name}</td><td className="mono">{t.prefix}…</td><td><span className="badge indigo">{scopeName[t.scope]}</span></td><td>{t.env || <span className="faint">全部</span>}</td>
-              <td className="faint">{t.lastUsedAt ? timeAgo(t.lastUsedAt) : '从未'}</td><td className="faint">{t.createdBy} · {fmtTime(t.createdAt)}</td>
-              {isOwner && <td className="acts"><button className="btn ghost sm danger" onClick={() => setRevoking(t)}>吊销</button></td>}</tr>))}</tbody></table>
-      )}
-      {creating && <Modal title="创建访问令牌" onClose={() => setCreating(false)} footer={<><button className="btn" onClick={() => setCreating(false)}>取消</button>
-        <button className="btn primary" disabled={busy || !f.name} onClick={() => run(() => post<Token>(`/api/apps/${enc(app)}/tokens`, f)).then(t => { setCreating(false); setCreated(t!); setF({ name: '', scope: 'client', env: '' }); list.reload() }).catch(() => {})}>创建</button></>}>
-        <label className="field"><span>名称</span><input className="input" autoFocus placeholder="order-service 生产实例" value={f.name} onChange={e => setF({ ...f, name: e.target.value })} /></label>
-        <label className="field"><span>权限</span><select className="select" value={f.scope} onChange={e => setF({ ...f, scope: e.target.value })}>{Object.entries(scopeName).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
-        <label className="field"><span>限定环境</span><select className="select" value={f.env} onChange={e => setF({ ...f, env: e.target.value })}><option value="">所有环境</option>{envs.data?.map(e => <option key={e.name} value={e.name}>{e.name}</option>)}</select><span className="hint">建议生产令牌只授权 PRO，测试环境泄露的令牌拿不到生产配置。</span></label>
+    <Card className="overflow-hidden">
+      <SectionHead title="访问令牌" description="令牌只在创建时显示一次，服务端只保存它的哈希。"
+        actions={isOwner && <Button onClick={() => setCreating(true)}><Icon name="key" />创建令牌</Button>} />
+      <div className="border-t">
+        {list.data && !list.data.length ? <Empty icon="key" title="还没有访问令牌">客户端读取敏感配置、或应用开启了客户端鉴权时需要令牌；CI 等系统通过 Open API 管理配置也用它。</Empty> : (
+          <Table>
+            <TableHeader><TableRow className="hover:bg-transparent"><TableHead className="pl-6">名称</TableHead><TableHead>前缀</TableHead><TableHead>权限</TableHead><TableHead>环境</TableHead><TableHead>最近使用</TableHead><TableHead className={isOwner ? '' : 'pr-6'}>创建</TableHead>{isOwner && <TableHead className="w-px pr-6" />}</TableRow></TableHeader>
+            <TableBody>{list.data?.map(t => (
+              <TableRow key={t.id}>
+                <TableCell className="pl-6 font-medium">{t.name}</TableCell>
+                <TableCell className="font-mono text-[13px]">{t.prefix}…</TableCell>
+                <TableCell><Tag tone="indigo">{scopeName[t.scope]}</Tag></TableCell>
+                <TableCell className="font-mono text-[13px]">{t.env || <span className="font-sans text-muted-foreground">全部</span>}</TableCell>
+                <TableCell className="whitespace-nowrap text-muted-foreground">{t.lastUsedAt ? timeAgo(t.lastUsedAt) : '从未'}</TableCell>
+                <TableCell className={isOwner ? 'whitespace-nowrap text-muted-foreground' : 'whitespace-nowrap pr-6 text-muted-foreground'}>{t.createdBy} · {fmtTime(t.createdAt)}</TableCell>
+                {isOwner && <TableCell className="w-px whitespace-nowrap pr-6 text-right"><Button variant="ghost-destructive" size="sm" onClick={() => setRevoking(t)}>吊销</Button></TableCell>}
+              </TableRow>))}</TableBody>
+          </Table>
+        )}
+      </div>
+      {creating && <Modal title="创建访问令牌" onClose={() => setCreating(false)} footer={<><Button variant="outline" onClick={() => setCreating(false)}>取消</Button>
+        <Button disabled={busy || !f.name} onClick={() => run(() => post<Token>(`/api/apps/${enc(app)}/tokens`, f)).then(t => { setCreating(false); setCreated(t!); setF({ name: '', scope: 'client', env: '' }); list.reload() }).catch(() => {})}>创建</Button></>}>
+        <Field label="名称"><Input autoFocus placeholder="order-service 生产实例" value={f.name} onChange={e => setF({ ...f, name: e.target.value })} /></Field>
+        <Field label="权限"><NativeSelect value={f.scope} onChange={e => setF({ ...f, scope: e.target.value })}>{Object.entries(scopeName).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</NativeSelect></Field>
+        <Field label="限定环境" hint="建议生产令牌只授权 PRO，测试环境泄露的令牌拿不到生产配置。" className="mb-0"><NativeSelect value={f.env} onChange={e => setF({ ...f, env: e.target.value })}><option value="">所有环境</option>{envs.data?.map(e => <option key={e.name} value={e.name}>{e.name}</option>)}</NativeSelect></Field>
       </Modal>}
-      {created && <Modal title="令牌已创建" onClose={() => setCreated(null)} footer={<button className="btn primary" onClick={() => setCreated(null)}>我已保存</button>}>
-        <div className="banner amber">这是唯一一次显示完整令牌，请立即复制保存。</div>
-        <div className="row"><code className="input mono" style={{ userSelect: 'all', overflow: 'auto', whiteSpace: 'nowrap' }}>{created.token}</code><button className="btn" onClick={() => copy(created.token!, toast)}><Icon name="copy" />复制</button></div>
+      {created && <Modal title="令牌已创建" onClose={() => setCreated(null)} footer={<Button onClick={() => setCreated(null)}>我已保存</Button>}>
+        <Banner tone="amber">这是唯一一次显示完整令牌，请立即复制保存。</Banner>
+        <div className="flex items-center gap-2">
+          <Input readOnly value={created.token} className="select-all font-mono text-[13px]" onFocus={e => e.currentTarget.select()} />
+          <Button variant="outline" className="shrink-0" onClick={() => copy(created.token!, toast)}><Icon name="copy" />复制</Button>
+        </div>
       </Modal>}
       {revoking && <Confirm title={`吊销令牌 ${revoking.name}？`} danger okText="吊销" body="使用这个令牌的客户端和系统会立刻失去访问权限。" onOk={() => run(() => del(`/api/apps/${enc(app)}/tokens/${revoking.id}`), '令牌已吊销').then(list.reload)} onClose={() => setRevoking(null)} />}
-    </div>
+    </Card>
   )
 }
+
+const inlineCode = 'rounded bg-muted px-1 py-0.5 font-mono text-[12px] text-foreground'
 
 function Webhooks({ app, isOwner }: { app: string; isOwner: boolean }) {
   const list = useLoad(() => get<Webhook[]>(`/api/apps/${enc(app)}/webhooks`), [app])
@@ -128,19 +213,33 @@ function Webhooks({ app, isOwner }: { app: string; isOwner: boolean }) {
   const { busy, run } = useAction()
   const toast = useToast()
   return (
-    <div>
-      <div className="card-b faint" style={{ fontSize: 13 }}>每次发布、灰度、回滚后，Dbollo 会向这些地址 POST 一条 JSON，并用 HMAC-SHA256 签名放在 <code>X-Dbollo-Signature</code> 头里，收不到 2xx 会在 1 秒到 30 分钟之间逐级重试，最多投递 7 次，每次带同一个 <code>X-Dbollo-Delivery</code>。可以对接钉钉、飞书机器人的中转服务或 CI。</div>
-      {isOwner && <div className="row card-b" style={{ paddingTop: 0 }}>
-        <input className="input mono" placeholder="https://hooks.example.com/dbollo" value={url} onChange={e => setUrl(e.target.value)} />
-        <button className="btn primary" disabled={!url || busy} onClick={() => run(() => post<Webhook>(`/api/apps/${enc(app)}/webhooks`, { url }), 'Webhook 已添加').then(w => { setUrl(''); setSecret(w?.secret || ''); list.reload() }).catch(() => {})}>添加</button>
-      </div>}
-      {secret && <div className="card-b" style={{ paddingTop: 0 }}><div className="banner amber" style={{ marginBottom: 0 }}>签名密钥（只显示一次）：<code className="mono" style={{ userSelect: 'all' }}>{secret}</code><div className="actions"><button className="btn sm" onClick={() => copy(secret, toast)}>复制</button></div></div></div>}
-      {list.data && !list.data.length ? <Empty icon="🪝" title="还没有 Webhook" /> : (
-        <table className="tbl"><thead><tr><th>地址</th><th>最近一次投递</th><th>创建</th>{isOwner && <th />}</tr></thead>
-          <tbody>{list.data?.map(w => (
-            <tr key={w.id}><td className="mono">{w.url}</td><td>{(b => b ? <span className={'badge ' + b.tone} title={w.lastStatus}>{b.text}</span> : <span className="faint">尚未触发</span>)(lastStatusBadge(w.lastStatus))}</td><td className="faint">{fmtTime(w.createdAt)}</td>
-              {isOwner && <td className="acts"><button className="btn ghost sm danger" onClick={() => run(() => del(`/api/apps/${enc(app)}/webhooks/${w.id}`), '已删除').then(list.reload)}>删除</button></td>}</tr>))}</tbody></table>
-      )}
+    <div className="space-y-6">
+      <Card className="overflow-hidden">
+        <SectionHead title="Webhook" description={<>每次发布、灰度、回滚后，Dbollo 会向这些地址 POST 一条 JSON，并用 HMAC-SHA256 签名放在 <code className={inlineCode}>X-Dbollo-Signature</code> 头里，收不到 2xx 会在 1 秒到 30 分钟之间逐级重试，最多投递 7 次，每次带同一个 <code className={inlineCode}>X-Dbollo-Delivery</code>。可以对接钉钉、飞书机器人的中转服务或 CI。</>} />
+        {isOwner && <div className="flex items-center gap-2 border-t bg-muted/30 px-6 py-4">
+          <Input className="font-mono" placeholder="https://hooks.example.com/dbollo" value={url} onChange={e => setUrl(e.target.value)} />
+          <Button className="shrink-0" disabled={!url || busy} onClick={() => run(() => post<Webhook>(`/api/apps/${enc(app)}/webhooks`, { url }), 'Webhook 已添加').then(w => { setUrl(''); setSecret(w?.secret || ''); list.reload() }).catch(() => {})}><Icon name="plus" />添加</Button>
+        </div>}
+        {secret && <div className="border-t px-6 py-4">
+          <Banner tone="amber" className="mb-0" actions={<Button variant="outline" size="sm" onClick={() => copy(secret, toast)}><Icon name="copy" />复制</Button>}>
+            签名密钥（只显示一次）：<code className="select-all break-all font-mono text-[12.5px]">{secret}</code>
+          </Banner>
+        </div>}
+        <div className="border-t">
+          {list.data && !list.data.length ? <Empty icon="hook" title="还没有 Webhook" /> : (
+            <Table>
+              <TableHeader><TableRow className="hover:bg-transparent"><TableHead className="pl-6">地址</TableHead><TableHead>最近一次投递</TableHead><TableHead className={isOwner ? '' : 'pr-6'}>创建</TableHead>{isOwner && <TableHead className="w-px pr-6" />}</TableRow></TableHeader>
+              <TableBody>{list.data?.map(w => (
+                <TableRow key={w.id}>
+                  <TableCell className="break-all pl-6 font-mono text-[13px]">{w.url}</TableCell>
+                  <TableCell>{(b => b ? <Tag tone={b.tone} title={w.lastStatus}>{b.text}</Tag> : <span className="text-muted-foreground">尚未触发</span>)(lastStatusBadge(w.lastStatus))}</TableCell>
+                  <TableCell className={isOwner ? 'whitespace-nowrap text-muted-foreground' : 'whitespace-nowrap pr-6 text-muted-foreground'}>{fmtTime(w.createdAt)}</TableCell>
+                  {isOwner && <TableCell className="w-px whitespace-nowrap pr-6 text-right"><Button variant="ghost-destructive" size="sm" onClick={() => run(() => del(`/api/apps/${enc(app)}/webhooks/${w.id}`), '已删除').then(list.reload)}>删除</Button></TableCell>}
+                </TableRow>))}</TableBody>
+            </Table>
+          )}
+        </div>
+      </Card>
       {list.data && list.data.length > 0 && <WebhookDeliveries app={app} hooks={list.data} isOwner={isOwner} />}
     </div>
   )
@@ -176,10 +275,19 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -d '{"title":"CI 自动发布"}' 
   ${origin}/api/apps/${app}/envs/FAT/clusters/default/namespaces/application/publish`],
   ]
   return (
-    <div className="card-b" style={{ display: 'grid', gap: 18 }}>
-      {blocks.map(([t, c]) => (
-        <div key={t}><div className="row" style={{ marginBottom: 8 }}><h3>{t}</h3><button className="btn ghost sm" style={{ marginLeft: 'auto' }} onClick={() => copy(c, toast)}><Icon name="copy" size={13} />复制</button></div><pre className="code-block">{c}</pre></div>
-      ))}
-    </div>
+    <Card>
+      <SectionHead title="接入指南" description="用 SDK、HTTP 或 Open API 接入这个应用的配置。" />
+      <CardContent className="space-y-6">
+        {blocks.map(([t, c]) => (
+          <section key={t}>
+            <div className="mb-2 flex items-center gap-2">
+              <h3 className="text-sm font-semibold">{t}</h3>
+              <Button variant="ghost" size="sm" className="-mr-2 ml-auto text-muted-foreground" onClick={() => copy(c, toast)}><Icon name="copy" size={13} />复制</Button>
+            </div>
+            <CodeBlock>{c}</CodeBlock>
+          </section>
+        ))}
+      </CardContent>
+    </Card>
   )
 }

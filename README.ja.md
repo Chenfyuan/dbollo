@@ -289,7 +289,11 @@ cd web && npm ci && npm run dev    # Vite 開発サーバー。/api と /v1 を�
 | --- | --- |
 | ![比較](docs/screenshots/09-compare.png) | ![承認](docs/screenshots/08-requests.png) |
 
-その他は [docs/screenshots](docs/screenshots) にあります。スクリーンショットは v1.0.0 のもので、その後追加された公開ネームスペース、リリース管理、アカウント設定、Webhook 配信記録の画面は含まれていません。
+| リリース管理（変更凍結、予約リリース） | ダークテーマ |
+| --- | --- |
+| ![リリース管理](docs/screenshots/13-release-controls.png) | ![ダークテーマ](docs/screenshots/03-namespace-items-dark.png) |
+
+その他は [docs/screenshots](docs/screenshots) にあります（公開ネームスペース、アプリ設定、アカウント設定、Webhook 配信記録など）。
 
 ## 基本概念
 
@@ -572,7 +576,7 @@ API の一覧は[設計ドキュメント · API 一覧](docs/DESIGN.md#9-接口
 | 機密設定 | 😄 AES-256-GCM で暗号化保存、コンソールでマスク、閲覧はすべて監査記録 | 😢 平文で保存し平文で表示 |
 | ロールバック | 😄 任意の過去バージョンへ。下書きも同時に復元できる | 😢 UI では直前のバージョンにしか戻せない |
 | 承認 | 😄 変更申請、自己承認の禁止、下書き変更で申請が自動失効、完全な監査記録 | 😢 リリースレビューのみ。申請や失効の仕組みはない |
-| コンソール | 😄 React 18 + TypeScript | 😢 AngularJS 1.x |
+| コンソール | 😄 React 18 + TypeScript + shadcn/ui、ライト / ダークテーマ | 😢 AngularJS 1.x |
 
 この表には、両方にあって Dbollo のほうが優れている機能だけを載せています。Apollo には長年の大規模な本番実績と大きなコミュニティがあり、公式の .NET クライアント、より多くのコミュニティ SDK、組み込みのシングルサインオン（LDAP / OIDC）があります。環境間の設定同期は両方にあります。これらの点では Apollo のほうが成熟しているか、Dbollo と同等です。Apollo の詳しい分析は[設計ドキュメント](docs/DESIGN.md#1-apollo-分析)（中国語）にあります。
 
@@ -697,7 +701,7 @@ dbollo/
 ├── sdk/java/                  # Java SDK と Spring Boot Starter（Maven）
 ├── sdk/python/                # Python SDK（同期 + asyncio）
 ├── sdk/node/                  # Node.js SDK（TypeScript、ESM + CommonJS）
-├── web/                       # React + TypeScript コンソール
+├── web/                       # React + TypeScript コンソール（shadcn/ui + Tailwind）
 ├── deploy/                    # docker-compose と Kubernetes の複数レプリカ構成例、Apollo インポートの実環境テスト
 ├── docs/                      # 設計ドキュメントとスクリーンショット
 ├── scripts/dist.sh            # 複数プラットフォーム向けアーカイブのビルド

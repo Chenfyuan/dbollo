@@ -289,7 +289,11 @@ cd web && npm ci && npm run dev    # Vite 개발 서버. /api와 /v1을 프록�
 | --- | --- |
 | ![비교](docs/screenshots/09-compare.png) | ![승인](docs/screenshots/08-requests.png) |
 
-나머지는 [docs/screenshots](docs/screenshots)에 있습니다. 스크린샷은 v1.0.0 기준이며, 이후 추가된 공개 네임스페이스, 릴리스 관리, 계정 설정, Webhook 전송 기록 화면은 들어 있지 않습니다.
+| 릴리스 관리 (변경 동결, 예약 릴리스) | 다크 테마 |
+| --- | --- |
+| ![릴리스 관리](docs/screenshots/13-release-controls.png) | ![다크 테마](docs/screenshots/03-namespace-items-dark.png) |
+
+나머지는 [docs/screenshots](docs/screenshots)에 있습니다 (공개 네임스페이스, 앱 설정, 계정 설정, Webhook 전송 기록 등).
 
 ## 핵심 개념
 
@@ -572,7 +576,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -d '{"title":"CI 게시"}' $BASE/
 | 민감 설정 | 😄 AES-256-GCM 암호화 저장, 콘솔에서 마스킹, 모든 조회를 감사 기록 | 😢 평문으로 저장하고 평문으로 표시 |
 | 롤백 | 😄 임의의 과거 버전으로. 초안도 함께 복원 가능 | 😢 UI에서는 직전 버전으로만 롤백 |
 | 승인 | 😄 변경 요청, 자기 승인 금지, 초안이 바뀌면 요청 자동 만료, 전체 감사 기록 | 😢 릴리스 검토만 있고 요청이나 만료 확인은 없음 |
-| 콘솔 | 😄 React 18 + TypeScript | 😢 AngularJS 1.x |
+| 콘솔 | 😄 React 18 + TypeScript + shadcn/ui, 라이트 / 다크 테마 | 😢 AngularJS 1.x |
 
 이 표에는 두 프로젝트 모두에 있고 Dbollo가 더 나은 기능만 실었습니다. Apollo는 수년간의 대규모 운영 실적과 더 큰 커뮤니티, 공식 .NET 클라이언트, 더 많은 커뮤니티 SDK, 내장 싱글 사인온(LDAP / OIDC)을 갖추고 있습니다. 환경 간 설정 동기화는 양쪽 모두 있습니다. 이런 부분에서는 Apollo가 더 성숙하거나 Dbollo와 비슷합니다. Apollo에 대한 자세한 분석은 [설계 문서](docs/DESIGN.md#1-apollo-分析)(중국어)에 있습니다.
 
@@ -697,7 +701,7 @@ dbollo/
 ├── sdk/java/                  # Java SDK와 Spring Boot Starter(Maven)
 ├── sdk/python/                # Python SDK(동기 + asyncio)
 ├── sdk/node/                  # Node.js SDK(TypeScript, ESM + CommonJS)
-├── web/                       # React + TypeScript 콘솔
+├── web/                       # React + TypeScript 콘솔 (shadcn/ui + Tailwind)
 ├── deploy/                    # docker-compose와 Kubernetes 여러 레플리카 예제, Apollo 가져오기 실제 환경 테스트
 ├── docs/                      # 설계 문서와 스크린샷
 ├── scripts/dist.sh            # 여러 플랫폼용 아카이브 빌드

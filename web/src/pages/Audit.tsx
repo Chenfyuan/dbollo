@@ -2,7 +2,11 @@ import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { App, AuditEntry, get } from '../api'
 import { Topbar } from '../App'
-import { Empty, fmtTime, useLoad } from '../ui'
+import { Content, Empty, fmtTime, PageHeader, useLoad } from '../ui'
+import { Button } from '@/components/ui/button'
+import { Card } from '@/components/ui/card'
+import { NativeSelect } from '@/components/ui/native-select'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 
 const names: Record<string, string> = {
   'app.create': '创建了应用', 'app.update': '修改了应用', 'app.delete': '删除了应用', 'cluster.create': '创建了集群',
@@ -13,6 +17,9 @@ const names: Record<string, string> = {
   'request.open': '提交了发布申请', 'request.approve': '批准了发布申请', 'request.rejected': '驳回了发布申请', 'request.closed': '撤回了发布申请', 'request.stale': '发布申请已失效',
   'member.set': '设置了成员权限', 'member.remove': '移除了成员', 'token.create': '创建了访问令牌', 'token.delete': '删除了访问令牌',
   'webhook.create': '添加了 Webhook', 'webhook.delete': '删除了 Webhook', 'webhook.retry': '手动重试了 Webhook 投递', 'user.create': '创建了用户', 'user.password': '修改了密码', 'env.create': '创建了环境',
+  'namespace.link': '关联了公共命名空间', 'namespace.unlink': '取消关联了公共命名空间', 'policy.windows': '设置了发布窗口',
+  'freeze.create': '创建了变更冻结', 'freeze.cancel': '取消了变更冻结', 'release.emergency': '紧急发布了',
+  'schedule.create': '创建了定时发布', 'schedule.cancel': '取消了定时发布',
 }
 export const actionText = (a: string) => names[a] || a
 
@@ -32,28 +39,27 @@ export default function Audit() {
   return (
     <>
       <Topbar><b>审计日志</b></Topbar>
-      <div className="content">
-        <div className="page-head"><div><h1>审计日志</h1><p>每一次修改、发布、审批和查看敏感配置都会留下记录，不可修改。</p></div>
-          <div className="actions"><select className="select" style={{ width: 220 }} value={app} onChange={e => { setApp(e.target.value); setPages([]) }}>
-            <option value="">全部应用</option>{apps.data?.map(a => <option key={a.id} value={a.id}>{a.name || a.id}</option>)}</select></div>
-        </div>
-        <div className="card">
-          {first.data && !all.length ? <Empty icon="📜" title="暂无记录" /> : (
-            <table className="tbl">
-              <thead><tr><th style={{ width: 150 }}>时间</th><th style={{ width: 110 }}>操作人</th><th>操作</th><th>位置</th><th>详情</th></tr></thead>
-              <tbody>{all.map(r => (
-                <tr key={r.id}>
-                  <td className="faint" style={{ fontSize: 13 }}>{fmtTime(r.ts)}</td>
-                  <td>{r.actor}</td>
-                  <td>{actionText(r.action)}</td>
-                  <td className="mono" style={{ fontSize: 12.5 }}>{r.app && <Link to={`/apps/${r.app}`}>{r.app}</Link>}{r.env && <span className="faint"> / {[r.env, r.cluster, r.namespace].filter(Boolean).join(' / ')}</span>}</td>
-                  <td className="mono faint" style={{ fontSize: 12, maxWidth: 360, wordBreak: 'break-all' }}>{detail(r.detail)}</td>
-                </tr>))}</tbody>
-            </table>
+      <Content>
+        <PageHeader title="审计日志" description="每一次修改、发布、审批和查看敏感配置都会留下记录，不可修改。"
+          actions={<NativeSelect wrapperClassName="w-56" value={app} onChange={e => { setApp(e.target.value); setPages([]) }}>
+            <option value="">全部应用</option>{apps.data?.map(a => <option key={a.id} value={a.id}>{a.name || a.id}</option>)}</NativeSelect>} />
+        <Card>
+          {first.data && !all.length ? <Empty icon="log" title="暂无记录" /> : (
+            <Table>
+              <TableHeader><TableRow><TableHead className="w-40">时间</TableHead><TableHead className="w-28">操作人</TableHead><TableHead>操作</TableHead><TableHead>位置</TableHead><TableHead>详情</TableHead></TableRow></TableHeader>
+              <TableBody>{all.map(r => (
+                <TableRow key={r.id}>
+                  <TableCell className="whitespace-nowrap text-[13px] tabular-nums text-muted-foreground">{fmtTime(r.ts)}</TableCell>
+                  <TableCell className="font-medium">{r.actor}</TableCell>
+                  <TableCell>{actionText(r.action)}</TableCell>
+                  <TableCell className="font-mono text-[12.5px]">{r.app && <Link to={`/apps/${r.app}`} className="font-medium hover:underline">{r.app}</Link>}{r.env && <span className="text-muted-foreground"> / {[r.env, r.cluster, r.namespace].filter(Boolean).join(' / ')}</span>}</TableCell>
+                  <TableCell className="max-w-[360px] break-all font-mono text-xs text-muted-foreground">{detail(r.detail)}</TableCell>
+                </TableRow>))}</TableBody>
+            </Table>
           )}
-          {lastPage && lastPage.length === 50 && <div style={{ padding: 14, textAlign: 'center' }}><button className="btn" onClick={more}>加载更多</button></div>}
-        </div>
-      </div>
+          {lastPage && lastPage.length === 50 && <div className="flex justify-center border-t p-4"><Button variant="outline" onClick={more}>加载更多</Button></div>}
+        </Card>
+      </Content>
     </>
   )
 }

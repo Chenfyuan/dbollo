@@ -127,7 +127,7 @@ flowchart LR
 | `server/internal/httpapi` | HTTP 层：管理 API、客户端 API、指标、静态资源 |
 | `server/internal/webui` | 通过 `go:embed` 内嵌前端构建产物 |
 | `server/sdk/dbollo` | Go 客户端 SDK |
-| `web/` | React 18 + TypeScript + Vite 前端 |
+| `web/` | React 18 + TypeScript + Vite 前端，界面用 shadcn/ui + Tailwind CSS |
 
 ### 3.2 技术选型
 
@@ -138,7 +138,8 @@ flowchart LR
 | MySQL 8 / PostgreSQL 13+（go-sql-driver、pgx，纯 Go） | 多副本部署的共享存储；企业里最常见的两种数据库，备份和主从都有现成方案 |
 | SSE | 基于普通 HTTP，穿透代理和网关；浏览器、curl 都能直接看；自带断线重连语义 |
 | 长轮询 | 兼容 Apollo 风格的客户端，方便迁移 |
-| React + Vite | 生态成熟、构建快；手写 CSS，产物 JS 约 80 KB（gzip） |
+| React + Vite | 生态成熟、构建快 |
+| shadcn/ui + Tailwind CSS | 组件源码直接放在 `web/src/components/ui`，样式可以随意改；基于 Radix，键盘操作和读屏可用；支持浅色 / 深色主题。产物 JS 约 165 KB、CSS 约 10 KB（gzip） |
 
 ---
 

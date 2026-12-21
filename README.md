@@ -285,7 +285,11 @@ cd web && npm ci && npm run dev    # Vite dev server, proxies /api and /v1
 | --- | --- |
 | ![Compare](docs/screenshots/09-compare.png) | ![Approval](docs/screenshots/08-requests.png) |
 
-More in [docs/screenshots](docs/screenshots). The screenshots are from v1.0.0 and don't show the pages added since then (public namespaces, release controls, account settings and webhook deliveries).
+| Release controls (freezes, scheduled releases) | Dark theme |
+| --- | --- |
+| ![Release controls](docs/screenshots/13-release-controls.png) | ![Dark theme](docs/screenshots/03-namespace-items-dark.png) |
+
+More in [docs/screenshots](docs/screenshots), including public namespaces, app settings, account settings and webhook deliveries.
 
 ## Concepts
 
@@ -568,7 +572,7 @@ For reference, Apollo scans its database for new releases once per second by def
 | Secrets | 😄 AES-256-GCM at rest, masked in the console, every reveal audited | 😢 Stored and shown in plain text |
 | Rollback | 😄 To any earlier version, optionally restoring the draft | 😢 Only to the previous version in the UI |
 | Approval | 😄 Change requests, no self-approval, requests expire when the draft changes, full audit trail | 😢 Release review only, without requests or expiry checks |
-| Console | 😄 React 18 + TypeScript | 😢 AngularJS 1.x |
+| Console | 😄 React 18 + TypeScript + shadcn/ui, light and dark themes | 😢 AngularJS 1.x |
 
 The table lists only features both projects have where Dbollo does better. Apollo has years of large-scale production use and a larger community, an official .NET client, more community SDKs, and built-in single sign-on (LDAP / OIDC); both projects can sync configuration between environments. In these areas Apollo is more mature or on par with Dbollo. The full analysis of Apollo is in the [design doc](docs/DESIGN.md#1-apollo-分析) (in Chinese).
 
@@ -693,7 +697,7 @@ dbollo/
 ├── sdk/java/                  # Java SDK and Spring Boot starter (Maven)
 ├── sdk/python/                # Python SDK (sync + asyncio)
 ├── sdk/node/                  # Node.js SDK (TypeScript, ESM + CommonJS)
-├── web/                       # React + TypeScript console
+├── web/                       # React + TypeScript console (shadcn/ui + Tailwind)
 ├── deploy/                    # docker-compose and Kubernetes multi-replica examples, Apollo import end-to-end test
 ├── docs/                      # design doc and screenshots
 ├── scripts/dist.sh            # multi-platform release archives

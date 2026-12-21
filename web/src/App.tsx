@@ -1,7 +1,14 @@
-import { createContext, useContext, useEffect, useState } from 'react'
+import { createContext, ReactNode, useContext, useEffect, useState } from 'react'
 import { Link, Navigate, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
+import { ChevronsUpDown, Monitor, Moon, PanelLeft, Sun } from 'lucide-react'
 import { get, Me, post, setUnauthorizedHandler } from './api'
-import { Icon, Logo } from './ui'
+import { Content, Empty, Icon, Logo } from './ui'
+import { cn } from '@/lib/utils'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { useTheme } from '@/hooks/use-theme'
 import Login from './pages/Login'
 import Dashboard from './pages/Dashboard'
 import AppPage from './pages/AppPage'
@@ -17,10 +24,12 @@ import ReleaseControls from './pages/ReleaseControls'
 interface Session { me: Me; setMe: (m: Me | null) => void; openRequests: number; refreshCounts: () => void }
 const SessionCtx = createContext<Session>(null as any)
 export const useSession = () => useContext(SessionCtx)
+const MobileNavCtx = createContext<() => void>(() => {})
 
 export default function App() {
   const [me, setMe] = useState<Me | null | undefined>(undefined)
   const [openRequests, setOpen] = useState(0)
+  const [mobileNav, setMobileNav] = useState(false)
   const nav = useNavigate()
   const loc = useLocation()
 
@@ -30,6 +39,7 @@ export default function App() {
   }, [])
   const refreshCounts = () => { get('/api/requests?status=open').then((r: any[]) => setOpen(r.filter(x => x.canReview).length)).catch(() => {}) }
   useEffect(() => { if (me) refreshCounts() }, [me, loc.pathname])
+  useEffect(() => setMobileNav(false), [loc.pathname])
 
   if (me === undefined) return null
   if (me === null) {
@@ -42,61 +52,138 @@ export default function App() {
   }
   return (
     <SessionCtx.Provider value={{ me, setMe, openRequests, refreshCounts }}>
-      <div className="shell">
-        <aside className="side">
-          <div className="brand">
-            <Logo size={30} />
-            <div>Dbollo<small>大菠萝配置中心</small></div>
-          </div>
-          <nav className="nav">
-            <NavLink to="/" end><Icon name="home" />概览</NavLink>
-            <NavLink to="/apps"><Icon name="apps" />应用</NavLink>
-            <NavLink to="/requests"><Icon name="check" />发布审批{openRequests > 0 && <span className="count">{openRequests}</span>}</NavLink>
-            <NavLink to="/controls"><Icon name="lock" />发布管控</NavLink>
-            <NavLink to="/compare"><Icon name="compare" />环境对比</NavLink>
-            <NavLink to="/search"><Icon name="search" />全局搜索</NavLink>
-            <NavLink to="/audit"><Icon name="log" />审计日志</NavLink>
-            {me.admin && <NavLink to="/users"><Icon name="users" />用户与环境</NavLink>}
-          </nav>
-          <div className="foot">
-            <div className="avatar">{(me.display || me.user).slice(0, 1).toUpperCase()}</div>
-            <div className="grow"><div style={{ color: '#fff' }}>{me.display || me.user}</div><div style={{ color: '#64748b', fontSize: 11.5 }}>{me.admin ? '管理员' : me.user}</div></div>
-            <NavLink to="/account" className="btn ghost icon" style={{ color: '#94a3b8' }} title="账号设置 · 修改密码"><Icon name="key" /></NavLink>
-            <button className="btn ghost icon" style={{ color: '#94a3b8' }} title="退出登录" onClick={async () => { await post('/api/logout'); setMe(null) }}><Icon name="logout" /></button>
-          </div>
-        </aside>
-        <main className="main">
-          <Routes>
-            <Route path="/" element={<Dashboard />} />
-            <Route path="/apps" element={<Dashboard appsOnly />} />
-            <Route path="/apps/:app" element={<AppPage />} />
-            <Route path="/apps/:app/settings" element={<AppSettings />} />
-            <Route path="/requests" element={<Requests />} />
-            <Route path="/controls" element={<ReleaseControls />} />
-            <Route path="/compare" element={<Compare />} />
-            <Route path="/search" element={<Search />} />
-            <Route path="/audit" element={<Audit />} />
-            <Route path="/account" element={<Account />} />
-            <Route path="/users" element={me.admin ? <Users /> : <Navigate to="/" />} />
-            <Route path="/login" element={<Navigate to="/" />} />
-            <Route path="*" element={<div className="content"><h1>页面不存在</h1><p><Link to="/">返回概览</Link></p></div>} />
-          </Routes>
-        </main>
-      </div>
+      <MobileNavCtx.Provider value={() => setMobileNav(o => !o)}>
+        <div className="flex min-h-screen bg-sidebar">
+          {mobileNav && <div className="fixed inset-0 z-30 bg-black/40 lg:hidden" onClick={() => setMobileNav(false)} />}
+          <Sidebar me={me} openRequests={openRequests} onLogout={async () => { await post('/api/logout'); setMe(null) }} open={mobileNav} />
+          <main className="flex min-w-0 flex-1 flex-col bg-background lg:my-2 lg:mr-2 lg:rounded-xl lg:border lg:shadow-sm">
+            <Routes>
+              <Route path="/" element={<Dashboard />} />
+              <Route path="/apps" element={<Dashboard appsOnly />} />
+              <Route path="/apps/:app" element={<AppPage />} />
+              <Route path="/apps/:app/settings" element={<AppSettings />} />
+              <Route path="/requests" element={<Requests />} />
+              <Route path="/controls" element={<ReleaseControls />} />
+              <Route path="/compare" element={<Compare />} />
+              <Route path="/search" element={<Search />} />
+              <Route path="/audit" element={<Audit />} />
+              <Route path="/account" element={<Account />} />
+              <Route path="/users" element={me.admin ? <Users /> : <Navigate to="/" />} />
+              <Route path="/login" element={<Navigate to="/" />} />
+              <Route path="*" element={<><Topbar><b>页面不存在</b></Topbar><Content><Empty icon="search" title="页面不存在"><Link to="/" className="font-medium text-foreground underline underline-offset-4">返回概览</Link></Empty></Content></>} />
+            </Routes>
+          </main>
+        </div>
+      </MobileNavCtx.Provider>
     </SessionCtx.Provider>
   )
 }
 
-export function Topbar({ children }: { children?: React.ReactNode }) {
+function NavItem({ to, icon, children, end, badge }: { to: string; icon: string; children: ReactNode; end?: boolean; badge?: number }) {
+  return (
+    <NavLink to={to} end={end} className={({ isActive }) => cn(
+      'group flex h-8 items-center gap-2.5 rounded-md px-2.5 text-[13.5px] font-medium text-sidebar-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground',
+      isActive && 'bg-background text-foreground shadow-sm ring-1 ring-sidebar-border',
+    )}>
+      <Icon name={icon} size={16} className="text-muted-foreground transition-colors group-hover:text-foreground" />
+      <span className="truncate">{children}</span>
+      {badge ? <span className="ml-auto grid h-5 min-w-5 place-items-center rounded-full bg-primary px-1.5 text-[11px] font-semibold tabular-nums text-primary-foreground">{badge}</span> : null}
+    </NavLink>
+  )
+}
+
+function Sidebar({ me, openRequests, onLogout, open }: { me: Me; openRequests: number; onLogout: () => void; open: boolean }) {
   const nav = useNavigate()
+  const { theme, setTheme } = useTheme()
+  const name = me.display || me.user
+  return (
+    <aside className={cn(
+      'fixed inset-y-0 left-0 z-40 flex w-60 shrink-0 flex-col border-r border-sidebar-border bg-sidebar px-3 py-4 transition-transform lg:sticky lg:top-0 lg:h-screen lg:translate-x-0 lg:border-r-0',
+      open ? 'translate-x-0' : '-translate-x-full',
+    )}>
+      <Link to="/" className="mb-6 flex items-center gap-2.5 px-2 text-foreground">
+        <Logo size={30} />
+        <div className="leading-tight">
+          <div className="text-[15px] font-semibold tracking-tight">Dbollo</div>
+          <div className="text-[11.5px] text-muted-foreground">大菠萝配置中心</div>
+        </div>
+      </Link>
+      <div className="mb-1.5 px-2.5 text-[11px] font-medium tracking-wider text-muted-foreground/70">工作台</div>
+      <nav className="flex flex-col gap-0.5">
+        <NavItem to="/" icon="home" end>概览</NavItem>
+        <NavItem to="/apps" icon="apps">应用</NavItem>
+        <NavItem to="/requests" icon="check" badge={openRequests}>发布审批</NavItem>
+        <NavItem to="/controls" icon="lock">发布管控</NavItem>
+      </nav>
+      <div className="mb-1.5 mt-6 px-2.5 text-[11px] font-medium tracking-wider text-muted-foreground/70">工具</div>
+      <nav className="flex flex-col gap-0.5">
+        <NavItem to="/compare" icon="compare">环境对比</NavItem>
+        <NavItem to="/search" icon="search">全局搜索</NavItem>
+        <NavItem to="/audit" icon="log">审计日志</NavItem>
+        {me.admin && <NavItem to="/users" icon="users">用户与环境</NavItem>}
+      </nav>
+      <div className="mt-auto">
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button className="flex w-full items-center gap-2.5 rounded-lg p-2 text-left transition-colors hover:bg-sidebar-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring data-[state=open]:bg-sidebar-accent" aria-label="账号菜单">
+              <div className="grid size-8 shrink-0 place-items-center rounded-lg bg-primary text-xs font-semibold text-primary-foreground">{name.slice(0, 1).toUpperCase()}</div>
+              <div className="min-w-0 flex-1 leading-tight">
+                <div className="truncate text-sm font-medium">{name}</div>
+                <div className="truncate text-xs text-muted-foreground">{me.admin ? '管理员' : me.user}</div>
+              </div>
+              <ChevronsUpDown className="size-4 text-muted-foreground" />
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent side="top" align="start" className="w-56">
+            <DropdownMenuLabel className="font-normal">
+              <div className="text-sm font-medium">{name}</div>
+              <div className="text-xs text-muted-foreground">{me.user}</div>
+            </DropdownMenuLabel>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onSelect={() => nav('/account')}><Icon name="key" />账号设置 · 修改密码</DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">外观</DropdownMenuLabel>
+            <DropdownMenuItem onSelect={() => setTheme('light')}><Sun />浅色{theme === 'light' && <Icon name="check" className="ml-auto" />}</DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => setTheme('dark')}><Moon />深色{theme === 'dark' && <Icon name="check" className="ml-auto" />}</DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => setTheme('system')}><Monitor />跟随系统{theme === 'system' && <Icon name="check" className="ml-auto" />}</DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onSelect={onLogout} className="text-destructive focus:text-destructive"><Icon name="logout" />退出登录</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
+    </aside>
+  )
+}
+
+function ThemeToggle() {
+  const { resolved, setTheme } = useTheme()
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Button variant="ghost" size="icon-sm" onClick={() => setTheme(resolved === 'dark' ? 'light' : 'dark')} aria-label="切换浅色 / 深色">
+          {resolved === 'dark' ? <Sun /> : <Moon />}
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent>{resolved === 'dark' ? '切换到浅色' : '切换到深色'}</TooltipContent>
+    </Tooltip>
+  )
+}
+
+/** Page top bar: breadcrumbs on the left (children: <Link>, <span>/</span>, <b>), search and theme toggle on the right. */
+export function Topbar({ children }: { children?: ReactNode }) {
+  const nav = useNavigate()
+  const toggle = useContext(MobileNavCtx)
   const [q, setQ] = useState('')
   return (
-    <div className="topbar">
-      <div className="crumbs">{children}</div>
-      <form className="searchbox" onSubmit={e => { e.preventDefault(); if (q.trim()) nav('/search?q=' + encodeURIComponent(q.trim())) }}>
-        <Icon name="search" size={15} />
-        <input placeholder="搜索配置 key 或 value…" value={q} onChange={e => setQ(e.target.value)} />
+    <header className="sticky top-0 z-20 flex h-14 shrink-0 items-center gap-3 border-b bg-background/80 px-4 backdrop-blur supports-[backdrop-filter]:bg-background/70 lg:rounded-t-xl lg:px-6">
+      <Button variant="ghost" size="icon-sm" className="lg:hidden" onClick={toggle} aria-label="菜单"><PanelLeft /></Button>
+      <div className="flex min-w-0 items-center gap-1.5 text-sm text-muted-foreground [&>a:hover]:text-foreground [&>a]:transition-colors [&>b]:truncate [&>b]:font-medium [&>b]:text-foreground [&>span]:text-muted-foreground/50">{children}</div>
+      <div className="ml-auto" />
+      <form className="relative hidden sm:block" onSubmit={e => { e.preventDefault(); if (q.trim()) nav('/search?q=' + encodeURIComponent(q.trim())) }}>
+        <Icon name="search" size={15} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" />
+        <Input className="h-8 w-72 bg-muted/40 pl-8 shadow-none" placeholder="搜索配置 key 或 value…" value={q} onChange={e => setQ(e.target.value)} />
       </form>
-    </div>
+      <ThemeToggle />
+    </header>
   )
 }

@@ -283,7 +283,11 @@ cd web && npm ci && npm run dev    # Vite 开发服务器，自动代理 /api、
 | --- | --- |
 | ![对比](docs/screenshots/09-compare.png) | ![审批](docs/screenshots/08-requests.png) |
 
-更多截图在 [docs/screenshots](docs/screenshots)。截图来自 v1.0.0，之后新增的公共命名空间、发布管控、账号设置和 Webhook 投递记录页面没有包含在内。
+| 发布管控（变更冻结、定时发布） | 深色主题 |
+| --- | --- |
+| ![发布管控](docs/screenshots/13-release-controls.png) | ![深色主题](docs/screenshots/03-namespace-items-dark.png) |
+
+更多截图在 [docs/screenshots](docs/screenshots)，包括公共命名空间、应用设置、账号设置和 Webhook 投递记录。
 
 ## 核心概念
 
@@ -566,7 +570,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -d '{"title":"CI 自动发布"}' 
 | 敏感配置 | 😄 AES-256-GCM 加密存储、界面打码、每次查看明文都记审计 | 😢 明文存储、明文展示 |
 | 回滚 | 😄 回滚到任意历史版本，可同时恢复草稿 | 😢 界面只能回滚到上一个版本 |
 | 审批 | 😄 发布申请单、禁止自己批自己、草稿一改申请自动失效、全程审计 | 😢 只有发布审核，没有申请单和失效检测 |
-| 控制台 | 😄 React 18 + TypeScript | 😢 AngularJS 1.x |
+| 控制台 | 😄 React 18 + TypeScript + shadcn/ui，浅色 / 深色主题 | 😢 AngularJS 1.x |
 
 表里只列两边都有、且 Dbollo 更强的地方。Apollo 有多年大规模生产验证和更大的社区，官方提供 .NET 客户端、社区 SDK 更多，还自带 LDAP / OIDC 等单点登录接入；环境间同步配置两边都有。这些方面 Apollo 更成熟或与 Dbollo 相当。Apollo 的完整分析见[设计说明](docs/DESIGN.md#1-apollo-分析)。
 
@@ -691,7 +695,7 @@ dbollo/
 ├── sdk/java/                  # Java SDK 与 Spring Boot Starter（Maven）
 ├── sdk/python/                # Python SDK（同步 + asyncio）
 ├── sdk/node/                  # Node.js SDK（TypeScript，ESM + CommonJS）
-├── web/                       # React + TypeScript 控制台
+├── web/                       # React + TypeScript 控制台（shadcn/ui + Tailwind）
 ├── deploy/                    # docker-compose 与 Kubernetes 多副本部署示例，Apollo 导入实测脚本
 ├── docs/                      # 设计说明与截图
 ├── scripts/dist.sh            # 多平台发行包构建
