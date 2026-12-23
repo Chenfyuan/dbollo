@@ -27,7 +27,7 @@ spec:
         prometheus.io/scrape: "true"
         prometheus.io/port: "8080"
     spec:
-      # On SIGTERM a replica fails /healthz and keeps serving for
+      # On SIGTERM a replica fails /readyz and keeps serving for
       # DBOLLO_SHUTDOWN_DELAY while the Service drops it, then closes its
       # change streams (clients reconnect to another replica), finishes
       # in-flight requests and hands over leadership
@@ -61,12 +61,19 @@ spec:
               valueFrom: {fieldRef: {fieldPath: status.podIP}}
             - name: DBOLLO_ADVERTISE
               value: $(POD_IP):8080
+          # /readyz stays 200 while the database is down (replicas keep
+          # serving what they hold in memory) and is 503 only while a
+          # replica starts (waiting for its database) or drains. /livez
+          # only checks the process, so a database outage never restarts
+          # replicas. Alert on dbollo_db_up instead.
           readinessProbe:
-            httpGet: {path: /healthz, port: http}
+            httpGet: {path: /readyz, port: http}
             periodSeconds: 5
+            timeoutSeconds: 2
           livenessProbe:
-            httpGet: {path: /healthz, port: http}
+            httpGet: {path: /livez, port: http}
             periodSeconds: 15
+            timeoutSeconds: 2
             failureThreshold: 4
           resources:
             requests: {cpu: 250m, memory: 128Mi}

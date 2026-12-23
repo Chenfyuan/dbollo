@@ -147,6 +147,12 @@ func (s *storeFlags) open(ctx context.Context) (*core.DB, *core.Keyring, string,
 	if err != nil {
 		return nil, nil, "", err
 	}
+	return s.openWith(ctx, opt)
+}
+
+// openWith is open with keyring options already resolved, so the server can
+// retry it while the database is unreachable.
+func (s *storeFlags) openWith(ctx context.Context, opt core.KeyringOptions) (*core.DB, *core.Keyring, string, error) {
 	where := *s.dsn
 	if where == "" {
 		if err := os.MkdirAll(*s.data, 0o700); err != nil {

@@ -43,7 +43,7 @@ type Server struct {
 	logins loginLimiter
 }
 
-// Drain starts a graceful shutdown: /healthz answers 503 so load balancers
+// Drain starts a graceful shutdown: /readyz and /healthz answer 503 so load balancers
 // and Kubernetes stop sending traffic, and new watch or long-poll requests
 // are refused so clients reconnect to another replica. Other requests and
 // open change streams are still served.
@@ -119,17 +119,17 @@ func (h *Server) auth(next func(http.ResponseWriter, *http.Request)) http.Handle
 func (h *Server) routes() {
 	m := h.mux
 	a := h.auth
-	m.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
-		if h.draining.Load() {
-			writeJSON(w, 503, map[string]string{"status": "draining", "node": h.S.NodeID()})
-			return
-		}
-		if err := h.S.DB.PingContext(r.Context()); err != nil {
-			writeJSON(w, 503, map[string]string{"status": "down", "error": err.Error()})
-			return
-		}
-		writeJSON(w, 200, map[string]string{"status": "up", "node": h.S.NodeID()})
+	// Probes. /livez only says the process answers HTTP, so a database outage
+	// never makes Kubernetes restart replicas. /readyz (and /healthz, kept for
+	// existing load balancers) is ready unless the replica is draining: with
+	// the database down a replica still serves the configuration it has in
+	// memory, so it stays in the Service. The database state is reported in
+	// the body and in dbollo_db_up, never the driver's error text.
+	m.HandleFunc("GET /livez", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, map[string]string{"status": "alive", "node": h.S.NodeID()})
 	})
+	m.HandleFunc("GET /readyz", h.ready)
+	m.HandleFunc("GET /healthz", h.ready)
 	m.HandleFunc("GET /metrics", h.metrics)
 
 	// session
@@ -767,6 +767,7 @@ func (h *Server) metrics(w http.ResponseWriter, r *http.Request) {
 		leader = 1
 	}
 	fmt.Fprintf(w, "# TYPE dbollo_leader gauge\ndbollo_leader %d\n", leader)
+	fmt.Fprintf(w, "# HELP dbollo_db_up Whether this replica reached its database within %s.\n# TYPE dbollo_db_up gauge\ndbollo_db_up %d\n", dbPingTimeout, b2i(h.dbUp(r.Context())))
 	fmt.Fprintf(w, "# TYPE dbollo_cluster_events_received_total counter\ndbollo_cluster_events_received_total %d\n", h.S.EventsReceived())
 	writeRuntimeMetrics(w)
 }
@@ -888,3 +889,49 @@ func clientIP(r *http.Request) string {
 }
 
 func jsonMarshal(v any) ([]byte, error) { return json.Marshal(v) }
+
+// dbPingTimeout bounds the database check of /readyz and /metrics, below the
+// one second Kubernetes gives a probe by default.
+const dbPingTimeout = 500 * time.Millisecond
+
+func (h *Server) dbUp(ctx context.Context) bool {
+	ctx, cancel := context.WithTimeout(ctx, dbPingTimeout)
+	defer cancel()
+	return h.S.DB.PingContext(ctx) == nil
+}
+
+func (h *Server) ready(w http.ResponseWriter, r *http.Request) {
+	if h.draining.Load() {
+		writeJSON(w, 503, map[string]string{"status": "draining", "node": h.S.NodeID()})
+		return
+	}
+	db := "up"
+	if !h.dbUp(r.Context()) {
+		db = "down"
+	}
+	writeJSON(w, 200, map[string]string{"status": "up", "node": h.S.NodeID(), "db": db})
+}
+
+func b2i(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// Starting answers the probes while the replica waits for its database at
+// startup: /livez is 200 so Kubernetes does not restart it, /readyz and
+// /healthz are 503 so it gets no traffic, and every other request is 503.
+func Starting(node string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/livez":
+			writeJSON(w, 200, map[string]string{"status": "alive", "node": node})
+		case "/readyz", "/healthz":
+			writeJSON(w, 503, map[string]string{"status": "starting", "node": node})
+		default:
+			w.Header().Set("Retry-After", "5")
+			writeJSON(w, 503, map[string]string{"error": "服务正在启动，等待数据库"})
+		}
+	})
+}

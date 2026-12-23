@@ -7,10 +7,12 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -54,6 +56,7 @@ func main() {
 	authConfig := flag.String("auth-config", envOr("DBOLLO_AUTH_CONFIG", ""), "YAML file with single sign-on providers (OIDC, OAuth2, CAS, LDAP); see docs/SSO.md")
 	authDefault := flag.String("client-auth-default", envOr("DBOLLO_CLIENT_AUTH_DEFAULT", "enforce"), "client auth mode of new apps that do not choose one: enforce (clients need a token), warn (tokenless clients are served but flagged) or off")
 	authMin := flag.String("client-auth-min", envOr("DBOLLO_CLIENT_AUTH_MIN", "off"), "raise every app to at least this client auth mode (off, warn or enforce); use warn to find tokenless clients of all apps before enforcing")
+	dbWait := flag.Duration("db-wait", envDuration("DBOLLO_DB_WAIT", 0), "at startup, keep retrying an unreachable database this long before exiting (0: until it answers); /livez answers meanwhile")
 	demo := flag.Bool("demo", false, "load sample apps into an empty instance")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
@@ -67,12 +70,9 @@ func main() {
 		log.Fatalf("-client-auth-default / -client-auth-min: %v", err)
 	}
 
-	db, ring, where, err := st.open(context.Background())
-	if err != nil {
-		log.Fatal(err)
-	}
 	var ssoConf *sso.Config
 	if *authConfig != "" {
+		var err error
 		if ssoConf, err = sso.Load(*authConfig); err != nil {
 			log.Fatal(err)
 		}
@@ -81,7 +81,51 @@ func main() {
 		}
 		log.Printf("single sign-on: password login for %s", ssoConf.PasswordLogin)
 	}
-	svc, err := core.NewWithOptions(db, ring.Cipher(), core.Options{NodeID: *nodeID, Addr: *advertise, Version: version, ClientAuth: policy, DemoAdmin: *demo, Keyring: ring})
+	kopt, err := st.keyringOptions(context.Background())
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	// Listen before the database answers: /livez is 200 and /readyz 503
+	// while this replica waits for it, so a database outage keeps new
+	// replicas waiting instead of crash-looping.
+	var handler atomic.Pointer[http.Handler]
+	starting := httpapi.Starting(*nodeID)
+	handler.Store(&starting)
+	baseCtx, cancelBase := context.WithCancel(context.Background())
+	srv := &http.Server{
+		Addr:              *addr,
+		BaseContext:       func(net.Listener) context.Context { return baseCtx },
+		Handler:           http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { (*handler.Load()).ServeHTTP(w, r) }),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	ln, err := net.Listen("tcp", *addr)
+	if err != nil {
+		log.Fatal(err)
+	}
+	go func() {
+		if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
+			log.Fatal(err)
+		}
+	}()
+
+	var (
+		db    *core.DB
+		ring  *core.Keyring
+		where string
+		svc   *core.Service
+	)
+	err = retryStartup(*dbWait, func() error {
+		var err error
+		if db, ring, where, err = st.openWith(context.Background(), kopt); err != nil {
+			return err
+		}
+		svc, err = core.NewWithOptions(db, ring.Cipher(), core.Options{NodeID: *nodeID, Addr: *advertise, Version: version, ClientAuth: policy, DemoAdmin: *demo, Keyring: ring})
+		if err != nil {
+			db.Close()
+		}
+		return err
+	})
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -92,23 +136,13 @@ func main() {
 		log.Printf("demo data loaded (users lihua / wangfang, password demo1234)")
 	}
 	svc.StartScheduler(time.Second)
-	baseCtx, cancelBase := context.WithCancel(context.Background())
 	api := httpapi.NewWithSSO(svc, webui.FS(), sso.NewManager(ssoConf, ring.Cipher()))
-	srv := &http.Server{
-		Addr:              *addr,
-		BaseContext:       func(net.Listener) context.Context { return baseCtx },
-		Handler:           api,
-		ReadHeaderTimeout: 10 * time.Second,
-	}
 	if p := svc.ClientAuthPolicy(); p.Min != core.AuthOff {
 		log.Printf("client auth: every app is raised to at least %q (-client-auth-min)", p.Min)
 	}
-	go func() {
-		log.Printf("Dbollo %s listening on %s (database: %s, %s; secrets: data key %d, wrapped by %s)", version, *addr, db.Dialect, core.RedactDSN(where), ring.Cipher().ActiveVersion(), ring.Primary())
-		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			log.Fatal(err)
-		}
-	}()
+	var ready http.Handler = api
+	handler.Store(&ready)
+	log.Printf("Dbollo %s listening on %s (database: %s, %s; secrets: data key %d, wrapped by %s)", version, *addr, db.Dialect, core.RedactDSN(where), ring.Cipher().ActiveVersion(), ring.Primary())
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
 	<-stop
@@ -153,4 +187,27 @@ func envOr(k, d string) string {
 		return v
 	}
 	return d
+}
+
+// retryStartup runs open until it succeeds, waiting 1s, 2s, 4s ... up to 30s
+// (with jitter) between tries, and gives up after wait (0: never).
+func retryStartup(wait time.Duration, open func() error) error {
+	start := time.Now()
+	delay := time.Second
+	for try := 1; ; try++ {
+		err := open()
+		if err == nil {
+			if try > 1 {
+				log.Printf("startup: database reachable after %d tries", try)
+			}
+			return nil
+		}
+		if wait > 0 && time.Since(start)+delay > wait {
+			return fmt.Errorf("startup: giving up after %s: %w", time.Since(start).Round(time.Second), err)
+		}
+		d := delay/2 + time.Duration(rand.Int64N(int64(delay/2)+1))
+		log.Printf("startup: %v (try %d, retrying in %s)", err, try, d.Round(100*time.Millisecond))
+		time.Sleep(d)
+		delay = min(2*delay, 30*time.Second)
+	}
 }
