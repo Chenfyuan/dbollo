@@ -4,6 +4,7 @@ import { App, ClientAuthMode, del, enc, Env, get, Member, post, put, Token, User
 import { Topbar, useSession } from '../App'
 import { authModeName, AuthModePicker } from './ClientAuth'
 import { AppControls } from './ReleaseControls'
+import { ExportCard } from './Backup'
 import { lastStatusBadge, WebhookDeliveries } from './WebhookDeliveries'
 import { AppIcon, Avatar, Banner, CodeBlock, Confirm, Content, copy, Empty, Field, fmtTime, Icon, KV, Modal, PageHeader, roleName, Tag, timeAgo, useAction, useLoad, useToast } from '../ui'
 import { Button } from '@/components/ui/button'
@@ -14,9 +15,9 @@ import { Separator } from '@/components/ui/separator'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 
-type Tab = 'general' | 'members' | 'controls' | 'tokens' | 'webhooks' | 'access'
+type Tab = 'general' | 'members' | 'controls' | 'tokens' | 'webhooks' | 'backup' | 'access'
 
-const tabs = [['general', '基本信息', 'settings'], ['members', '成员与权限', 'users'], ['controls', '发布管控', 'clock'], ['tokens', '访问令牌', 'key'], ['webhooks', 'Webhook', 'hook'], ['access', '接入指南', 'code']] as const
+const tabs = [['general', '基本信息', 'settings'], ['members', '成员与权限', 'users'], ['controls', '发布管控', 'clock'], ['tokens', '访问令牌', 'key'], ['webhooks', 'Webhook', 'hook'], ['backup', '备份与迁移', 'download'], ['access', '接入指南', 'code']] as const
 
 export default function AppSettings() {
   const { app = '' } = useParams()
@@ -41,6 +42,7 @@ export default function AppSettings() {
           <TabsContent value="controls" className="mt-0"><AppControls app={app} isOwner={isOwner} /></TabsContent>
           <TabsContent value="tokens" className="mt-0"><Tokens app={app} isOwner={isOwner} info={a.data ?? undefined} /></TabsContent>
           <TabsContent value="webhooks" className="mt-0"><Webhooks app={app} isOwner={isOwner} /></TabsContent>
+          <TabsContent value="backup" className="mt-0"><ExportCard app={app} /></TabsContent>
           <TabsContent value="access" className="mt-0"><Access app={app} info={a.data ?? undefined} /></TabsContent>
         </Tabs>
         </div>

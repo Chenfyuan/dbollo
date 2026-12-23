@@ -132,6 +132,7 @@ Apollo is one of the most widely used configuration centers in China and its mod
 - **Zero-config single node** on SQLite.
 - **Multi-replica HA** on MySQL 8 or PostgreSQL 13+ behind any load balancer. A database lease elects a leader for scheduled releases and cleanup, and another replica takes over if it dies.
 - **Observability.** Prometheus metrics at `/metrics`, health checks at `/healthz`, and online instances and their versions in the console.
+- **Export and import**: write apps or environments to a file and load it into the same or another instance, to recover a deleted app, move clusters or keep a disaster-recovery copy; secret values are left out unless sealed with a passphrase, imports can be previewed and publish under approval and freeze rules ([guide](docs/BACKUP.en.md)).
 - **Deployment examples** for Docker, a three-replica docker-compose stack and Kubernetes.
 
 ## Architecture
@@ -591,7 +592,7 @@ Client setup for Claude Desktop, Cursor and VS Code, the tool list and the maski
 - **Health check:** `GET /healthz`, including the replica name in `node`.
 - **Metrics:** `GET /metrics` in Prometheus format: requests, config fetches, 304s, releases, push events, current subscribers, and sent / failed / pending webhooks. Multi-replica mode adds `dbollo_leader` and `dbollo_cluster_events_received_total`. Go runtime gauges: `go_goroutines`, `go_memstats_heap_inuse_bytes`, `go_memstats_sys_bytes`, `go_gc_cycles_total`, `go_gc_pause_seconds_total`, `go_gc_pause_max_recent_seconds`.
 - **Cluster status:** `GET /api/cluster` (admins) lists replicas, liveness, the current leader and subscriber counts.
-- **Backup:** for SQLite, stop the server and copy the data directory, or run `sqlite3 dbollo.db ".backup backup.db"` while it runs. For MySQL / PostgreSQL use their own tools, and keep the master key safe.
+- **Backup:** for SQLite, stop the server and copy the data directory, or run `sqlite3 dbollo.db ".backup backup.db"` while it runs. For MySQL / PostgreSQL use their own tools, and keep the master key safe. `dbollo export` / `dbollo import` also copy apps one by one, to recover a deleted app or move to a new cluster; see [export and import](docs/BACKUP.en.md) for the steps and a recovery drill.
 - **Rolling upgrades:** restart replicas one at a time. Migrations run under a database lock at startup, so they run once even if replicas start together.
 - **Graceful shutdown:** on `SIGINT` / `SIGTERM` all push connections are closed and clients reconnect.
 - **Reverse proxies:** SSE needs buffering off, e.g. `proxy_buffering off;` and a long enough `proxy_read_timeout` for `/v1/watch` in Nginx.
@@ -862,6 +863,7 @@ Roadmap:
 - [x] Read-only MCP server for AI assistants (`dbollo mcp`)
 - [x] Account management (disable, delete, reset, lockout) and per-environment permissions
 - [x] Publish a Docker image (ghcr.io)
+- [x] Export and import configuration by app and environment (`dbollo export` / `dbollo import`, [guide](docs/BACKUP.en.md))
 - [ ] Publish SDKs to Maven Central, PyPI and npm (workflow ready, accounts pending)
 
 ## Contributing

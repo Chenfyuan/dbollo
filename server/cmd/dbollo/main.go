@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Chenfyuan/dbollo/server/internal/apolloimport"
+	"github.com/Chenfyuan/dbollo/server/internal/bundlecli"
 	"github.com/Chenfyuan/dbollo/server/internal/core"
 	"github.com/Chenfyuan/dbollo/server/internal/httpapi"
 	"github.com/Chenfyuan/dbollo/server/internal/mcpserver"
@@ -28,6 +29,12 @@ var version = "dev"
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "import-apollo" {
 		os.Exit(apolloimport.Run(os.Args[2:], os.Stdout, os.Stderr))
+	}
+	if len(os.Args) > 1 && os.Args[1] == "export" {
+		os.Exit(bundlecli.RunExport(os.Args[2:], os.Stdout, os.Stderr))
+	}
+	if len(os.Args) > 1 && os.Args[1] == "import" {
+		os.Exit(bundlecli.RunImport(os.Args[2:], os.Stdout, os.Stderr))
 	}
 	if len(os.Args) > 1 && os.Args[1] == "mcp" {
 		// read-only MCP server for AI assistants; stdout carries the protocol

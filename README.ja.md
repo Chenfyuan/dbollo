@@ -131,6 +131,7 @@ Apollo は中国で最も広く使われている設定センターの 1 つで�
 - **設定不要のシングルノード**：デフォルトは SQLite。
 - **複数レプリカによる高可用性**：MySQL 8 または PostgreSQL 13+ を使い、ロードバランサーの後ろに複数レプリカを置きます。データベースのリースでリーダーを選び、予約公開とクリーンアップを担当させ、落ちれば別のレプリカが引き継ぎます。
 - **可観測性**：`/metrics` で Prometheus メトリクス、`/healthz` でヘルスチェック。コンソールでオンラインのインスタンスと使用中のバージョンを確認できます。
+- **エクスポートとインポート**：アプリ・環境単位で設定をファイルに書き出し、同じまたは別のインスタンスに取り込めます。誤って削除したアプリの復旧、クラスタの移行、災害対策に使えます。シークレットの値は既定では含まれず、パスフレーズで暗号化して書き出せます。インポートは事前確認ができ、承認や凍結のルールに従って公開します（[ガイド](docs/BACKUP.en.md)）。
 - **デプロイ例**：Docker、3 レプリカの docker-compose、Kubernetes マニフェスト。
 
 ## アーキテクチャ
@@ -589,7 +590,7 @@ Claude Desktop、Cursor、VS Code の設定、ツール一覧、マスクのル�
 - **ヘルスチェック**：`GET /healthz`。レプリカ名を `node` で返します。
 - **メトリクス**：`GET /metrics`（Prometheus 形式）。リクエスト数、設定取得数、304 の回数、公開回数、プッシュイベント数、現在の購読接続数、Webhook の成功 / 失敗 / 配信待ち数。複数レプリカ時は `dbollo_leader` と `dbollo_cluster_events_received_total` も出ます。Go ランタイム指標：`go_goroutines`、`go_memstats_heap_inuse_bytes`、`go_memstats_sys_bytes`、`go_gc_cycles_total`、`go_gc_pause_seconds_total`、`go_gc_pause_max_recent_seconds`。
 - **クラスターの状態**：`GET /api/cluster`（管理者）で、レプリカ一覧、生存状態、現在のリーダー、購読接続数を確認できます。
-- **バックアップ**：SQLite はサーバーを止めてデータディレクトリをコピーするか、稼働中に `sqlite3 dbollo.db ".backup backup.db"` を実行します。MySQL / PostgreSQL はそれぞれのツールでバックアップし、マスターキーも保管してください。
+- **バックアップ**：SQLite はサーバーを止めてデータディレクトリをコピーするか、稼働中に `sqlite3 dbollo.db ".backup backup.db"` を実行します。MySQL / PostgreSQL はそれぞれのツールでバックアップし、マスターキーも保管してください。`dbollo export` / `dbollo import` でアプリ単位のエクスポートとインポートもできます。手順と復旧訓練は[ガイド](docs/BACKUP.en.md)を参照してください。
 - **ローリングアップグレード**：複数レプリカモードではレプリカを 1 つずつ再起動します。マイグレーションは起動時にデータベースのロックを取って実行されるので、同時に起動しても 1 回だけです。
 - **グレースフルシャットダウン**：`SIGINT` / `SIGTERM` を受けるとプッシュ接続をすべて閉じ、クライアントは自動で再接続します。
 - **リバースプロキシ**：SSE にはバッファリングの無効化が必要です。Nginx なら `/v1/watch` に `proxy_buffering off;` と十分長い `proxy_read_timeout` を設定します。
@@ -860,6 +861,7 @@ Dbollo は新しいプロジェクトです。1.0.0 は 2026-12-18 にリリー�
 - [x] AI アシスタント向けの読み取り専用 MCP サーバー（`dbollo mcp`）
 - [x] アカウント管理（無効化、削除、リセット、ロック）と環境ごとの権限
 - [x] Docker イメージの公開（ghcr.io）
+- [x] アプリ・環境単位の設定のエクスポートとインポート（`dbollo export` / `dbollo import`、[ガイド](docs/BACKUP.en.md)）
 - [ ] SDK の Maven Central、PyPI、npm への公開（ワークフローは準備済み、アカウント設定待ち）
 
 ## コントリビュート

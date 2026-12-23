@@ -130,6 +130,7 @@ Apollo 是国内使用最广的配置中心之一，模型设计得很好，但�
 - **单机零配置**：默认 SQLite，一个进程即可
 - **多副本高可用**：接 MySQL 8 或 PostgreSQL 13+，多副本放在负载均衡后面；主节点租约负责定时发布和清理，崩溃后自动接管
 - **可观测**：`/metrics` 提供 Prometheus 指标，`/healthz` 健康检查，控制台显示在线实例和所用版本
+- **导出导入**：按应用 / 环境把配置导出成文件，导入到同一套或另一套实例，用于误删恢复、搬迁集群和灾备；敏感值默认不导出，可用口令加密导出，导入可预演、按审批与冻结规则发布（[导出导入](docs/BACKUP.md)）
 - **部署示例**：Docker、docker-compose 三副本、Kubernetes 清单
 
 ## 架构
@@ -589,7 +590,7 @@ Claude Desktop、Cursor、VS Code 的配置，工具列表和打码规则见 [MC
 - **健康检查**：`GET /healthz`，返回中带副本名称 `node`
 - **指标**：`GET /metrics`（Prometheus 格式），包括请求数、配置拉取数、304 次数、发布次数、推送事件数、当前订阅连接数、Webhook 成功 / 失败 / 待投递数；多副本时另有 `dbollo_leader` 和 `dbollo_cluster_events_received_total`；Go 运行时指标 `go_goroutines`、`go_memstats_heap_inuse_bytes`、`go_memstats_sys_bytes`、`go_gc_cycles_total`、`go_gc_pause_seconds_total`、`go_gc_pause_max_recent_seconds`
 - **集群状态**：`GET /api/cluster`（管理员），列出各副本、存活状态、当前主节点和订阅连接数
-- **备份**：SQLite 停机后复制整个数据目录即可，不停机时可用 `sqlite3 dbollo.db ".backup backup.db"`；MySQL / PostgreSQL 用各自的备份工具，同时保管好主密钥
+- **备份**：SQLite 停机后复制整个数据目录即可，不停机时可用 `sqlite3 dbollo.db ".backup backup.db"`；MySQL / PostgreSQL 用各自的备份工具，同时保管好主密钥。另外可以用 `dbollo export` / `dbollo import` 按应用导出导入，找回误删的应用或搬到新集群，步骤和恢复演练见[导出导入](docs/BACKUP.md)
 - **滚动升级**：多副本模式下逐个重启副本即可，数据库迁移在启动时加锁执行，多个副本同时启动也只执行一次
 - **优雅退出**：收到 `SIGINT` / `SIGTERM` 后关闭所有推送连接，客户端会自动重连
 - **反向代理**：SSE 需要关闭代理缓冲，例如 Nginx 中为 `/v1/watch` 设置 `proxy_buffering off;` 和足够长的 `proxy_read_timeout`
@@ -860,6 +861,7 @@ Dbollo 是一个新项目，1.0.0 于 2026-12-18 发布，之后的功能记在 
 - [x] 给 AI 助手用的只读 MCP 服务器（`dbollo mcp`）
 - [x] 账号管理（停用、删除、重置密码、登录锁定）和按环境的权限
 - [x] 发布 Docker 镜像（ghcr.io）
+- [x] 按应用 / 环境导出导入配置（`dbollo export` / `dbollo import`，[说明](docs/BACKUP.md)）
 - [ ] SDK 发布到 Maven Central、PyPI、npm（流程已就绪，等账号配置）
 
 ## 参与贡献

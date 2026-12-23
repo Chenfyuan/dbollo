@@ -131,6 +131,7 @@ Apollo는 중국에서 가장 널리 쓰이는 설정 센터 중 하나이고 �
 - **설정이 필요 없는 단일 노드**: 기본은 SQLite.
 - **여러 레플리카로 고가용성**: MySQL 8 또는 PostgreSQL 13+를 쓰고, 로드 밸런서 뒤에 여러 레플리카를 둡니다. 데이터베이스 리스로 리더를 뽑아 예약 게시와 정리 작업을 맡기며, 리더가 죽으면 다른 레플리카가 이어받습니다.
 - **관측성**: `/metrics`의 Prometheus 메트릭, `/healthz` 헬스 체크. 콘솔에서 온라인 인스턴스와 사용 중인 버전을 볼 수 있습니다.
+- **내보내기와 가져오기**: 앱·환경 단위로 설정을 파일로 내보내고 같은 인스턴스나 다른 인스턴스로 가져옵니다. 실수로 삭제한 앱 복구, 클러스터 이전, 재해 복구에 씁니다. 시크릿 값은 기본적으로 빠지며 패스프레이즈로 암호화해 내보낼 수 있습니다. 가져오기는 미리 확인할 수 있고 승인과 동결 규칙에 따라 배포합니다([가이드](docs/BACKUP.en.md)).
 - **배포 예제**: Docker, 3개 레플리카 docker-compose, Kubernetes 매니페스트.
 
 ## 아키텍처
@@ -589,7 +590,7 @@ Claude Desktop, Cursor, VS Code 설정, 도구 목록, 마스킹 규칙은 [MCP 
 - **헬스 체크**: `GET /healthz`. 레플리카 이름을 `node`로 반환합니다.
 - **메트릭**: `GET /metrics`(Prometheus 형식). 요청 수, 설정 조회 수, 304 횟수, 게시 횟수, 푸시 이벤트 수, 현재 구독 연결 수, Webhook 성공 / 실패 / 대기 수. 여러 레플리카일 때는 `dbollo_leader`와 `dbollo_cluster_events_received_total`도 있습니다. Go 런타임 지표: `go_goroutines`, `go_memstats_heap_inuse_bytes`, `go_memstats_sys_bytes`, `go_gc_cycles_total`, `go_gc_pause_seconds_total`, `go_gc_pause_max_recent_seconds`.
 - **클러스터 상태**: `GET /api/cluster`(관리자)로 레플리카 목록, 생존 여부, 현재 리더, 구독 연결 수를 봅니다.
-- **백업**: SQLite는 서버를 멈추고 데이터 디렉터리를 복사하거나, 실행 중에 `sqlite3 dbollo.db ".backup backup.db"`를 실행합니다. MySQL / PostgreSQL은 각자의 도구로 백업하고, 마스터 키도 보관하세요.
+- **백업**: SQLite는 서버를 멈추고 데이터 디렉터리를 복사하거나, 실행 중에 `sqlite3 dbollo.db ".backup backup.db"`를 실행합니다. MySQL / PostgreSQL은 각자의 도구로 백업하고, 마스터 키도 보관하세요. `dbollo export` / `dbollo import`로 앱 단위 내보내기와 가져오기도 할 수 있습니다. 절차와 복구 훈련은 [가이드](docs/BACKUP.en.md)를 보세요.
 - **롤링 업그레이드**: 여러 레플리카 모드에서는 레플리카를 하나씩 재시작합니다. 마이그레이션은 시작할 때 데이터베이스 잠금을 잡고 실행되므로 동시에 시작해도 한 번만 실행됩니다.
 - **정상 종료**: `SIGINT` / `SIGTERM`을 받으면 모든 푸시 연결을 닫고, 클라이언트는 자동으로 다시 연결합니다.
 - **리버스 프록시**: SSE에는 버퍼링을 꺼야 합니다. Nginx라면 `/v1/watch`에 `proxy_buffering off;`와 충분히 긴 `proxy_read_timeout`을 설정하세요.
@@ -860,6 +861,7 @@ Dbollo는 새 프로젝트입니다. 1.0.0은 2026-12-18에 출시했고, 이후
 - [x] AI 어시스턴트용 읽기 전용 MCP 서버(`dbollo mcp`)
 - [x] 계정 관리(비활성화, 삭제, 초기화, 잠금)와 환경별 권한
 - [x] Docker 이미지 공개(ghcr.io)
+- [x] 앱·환경 단위 설정 내보내기와 가져오기(`dbollo export` / `dbollo import`, [가이드](docs/BACKUP.en.md))
 - [ ] SDK를 Maven Central, PyPI, npm에 공개(워크플로 준비 완료, 계정 설정 대기)
 
 ## 기여하기

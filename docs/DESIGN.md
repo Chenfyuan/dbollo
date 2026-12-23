@@ -436,7 +436,7 @@ order-service / PRO / default / common.redis  ← 关联层（只存 order-servi
 
 `GET /api/apps/{app}` 返回 `envRoles`，即当前用户在各环境的实际角色；`GET /api/apps/{app}/members` 的每个成员带 `envRoles`（单独授权）和 `disabled`。
 
-其他接口：`/api/login`、`/api/me`、`/api/overview`、`/api/apps`、`/api/envs`、`/api/users`、`/api/requests`、`/api/compare`、`/api/sync`、`/api/search`、`/api/audit`、`/api/apps/{app}/members|tokens|webhooks|webhook-deliveries`、`/api/schema/check`。
+其他接口：`/api/login`、`/api/me`、`/api/overview`、`/api/apps`、`/api/envs`、`/api/users`、`/api/requests`、`/api/compare`、`/api/sync`、`/api/search`、`/api/audit`、`/api/export`、`/api/import`（导出导入，见 [BACKUP.md](BACKUP.md)）、`/api/apps/{app}/members|tokens|webhooks|webhook-deliveries`、`/api/schema/check`。
 
 公共命名空间与发布管控：
 

@@ -550,6 +550,32 @@ func (h *Server) routes() {
 		n, err := h.S.Sync(principal(r), in.From, in.To, in.Keys, in.DeleteMissing, in.Source)
 		respond(w, map[string]int{"changed": n}, err)
 	}))
+	// logical backup: export apps to a file, import one (docs/BACKUP.md)
+	m.HandleFunc("POST /api/export", a(func(w http.ResponseWriter, r *http.Request) {
+		var in core.ExportOptions
+		if !decode(w, r, &in) {
+			return
+		}
+		b, err := h.S.Export(principal(r), in)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		w.Header().Set("Content-Disposition", `attachment; filename="`+core.ExportFileName(b)+`"`)
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, 200, b)
+	}))
+	m.HandleFunc("POST /api/import", a(func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Bundle  *core.Bundle       `json:"bundle"`
+			Options core.ImportOptions `json:"options"`
+		}
+		if !decodeLimit(w, r, &in, maxImportBody) {
+			return
+		}
+		rep, err := h.S.Import(principal(r), in.Bundle, in.Options)
+		respond(w, rep, err)
+	}))
 	m.HandleFunc("GET /api/search", a(func(w http.ResponseWriter, r *http.Request) {
 		x, err := h.S.Search(principal(r), r.URL.Query().Get("q"))
 		respond(w, x, err)
@@ -792,8 +818,15 @@ func nonNil(i []formats.Issue) []formats.Issue {
 	return i
 }
 
+// maxImportBody bounds an import request (the export file and options).
+const maxImportBody = 64 << 20
+
 func decode(w http.ResponseWriter, r *http.Request, v any) bool {
-	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
+	return decodeLimit(w, r, v, 4<<20)
+}
+
+func decodeLimit(w http.ResponseWriter, r *http.Request, v any, limit int64) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	dec := json.NewDecoder(r.Body)
 	if err := dec.Decode(v); err != nil && !errors.Is(err, io.EOF) {
 		writeJSON(w, 400, map[string]string{"error": "请求体不是合法 JSON: " + err.Error()})

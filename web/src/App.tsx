@@ -20,6 +20,7 @@ import Audit from './pages/Audit'
 import Users from './pages/Users'
 import Account, { PasswordForm } from './pages/Account'
 import ReleaseControls from './pages/ReleaseControls'
+import ImportPage from './pages/Backup'
 
 interface Session { me: Me; setMe: (m: Me | null) => void; openRequests: number; refreshCounts: () => void }
 const SessionCtx = createContext<Session>(null as any)
@@ -79,6 +80,7 @@ export default function App() {
               <Route path="/compare" element={<Compare />} />
               <Route path="/search" element={<Search />} />
               <Route path="/audit" element={<Audit />} />
+              <Route path="/import" element={<ImportPage />} />
               <Route path="/account" element={<Account />} />
               <Route path="/users" element={me.admin ? <Users /> : <Navigate to="/" />} />
               <Route path="/login" element={<Navigate to="/" />} />
@@ -148,6 +150,7 @@ function Sidebar({ me, openRequests, onLogout, open }: { me: Me; openRequests: n
         <NavItem to="/compare" icon="compare">环境对比</NavItem>
         <NavItem to="/search" icon="search">全局搜索</NavItem>
         <NavItem to="/audit" icon="log">审计日志</NavItem>
+        <NavItem to="/import" icon="upload">导入配置</NavItem>
         {me.admin && <NavItem to="/users" icon="users">用户与环境</NavItem>}
       </nav>
       <div className="mt-auto">
