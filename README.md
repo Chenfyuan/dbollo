@@ -97,6 +97,7 @@ Apollo is one of the most widely used configuration centers in China and its mod
 - **Drafts and diffs.** Edit drafts freely without touching production, and review the diff against the live version before publishing.
 - **Validation before publish.** Attach a JSON Schema to any namespace; wrong types, out-of-range values or missing keys block the publish.
 - **Gray release.** Target a stable percentage of instances, IPs / CIDRs or instance labels; promote or abort with one click. You can also publish in full during a gray release and choose to end or keep the gray.
+- **Metric gate and progressive rollout.** During a gray release, Prometheus metrics or Alertmanager alerts are evaluated and a release that makes things worse is aborted automatically. Rollouts can step 1% → 10% → 50% → 100%, each step passing the gate; a monitoring outage pauses the rollout instead of rolling back ([guide](docs/GATES.en.md)).
 - **Two-person approval.** When enabled, a publish becomes a request that someone else must approve. Self-approval is blocked, and editing the draft expires the request.
 - **Rollback to any version.** Rollback creates a new version instead of rewriting history. Any two versions can be compared.
 - **Release controls.** Scheduled releases, per-environment release windows (overnight windows and time zones supported), and app-level or global change freezes. Owners can publish outside a window or during a freeze by giving a reason, which is recorded.
@@ -536,7 +537,7 @@ The full API list is in [Design · API reference](docs/DESIGN.md#9-接口一览)
 
 ### Webhooks
 
-After a publish, gray release or rollback, Dbollo POSTs a JSON body to the configured URL. When a scheduled release does not run (blocked by a freeze or window, or its content went stale), it sends `release.schedule-failed` / `release.schedule-stale`.
+After a publish, gray release or rollback, Dbollo POSTs a JSON body to the configured URL. When a scheduled release does not run (blocked by a freeze or window, or its content went stale), it sends `release.schedule-failed` / `release.schedule-stale`. The metric gate and progressive rollouts add `release.gate-fail` and `release.rollout-*` events; see the [metric gate guide](docs/GATES.en.md#webhooks-audit-and-metrics).
 
 > Webhooks may only reach public addresses by default: this host, internal networks and cloud metadata addresses are refused (checked when the hook is created and on every connection), and redirects are not followed. For an internal receiver, the server admin allows its range with `DBOLLO_WEBHOOK_ALLOW`.
 
@@ -579,6 +580,8 @@ Client setup for Claude Desktop, Cursor and VS Code, the tool list and the maski
 | `-auth-config` | `DBOLLO_AUTH_CONFIG` | | YAML file with single sign-on providers (OIDC / OAuth2, CAS, LDAP); values may use `${VAR}` for secrets. See [docs/SSO.en.md](docs/SSO.en.md) |
 | `-trusted-proxies` | `DBOLLO_TRUSTED_PROXIES` | `127.0.0.0/8,::1/128` | Addresses or CIDR ranges (comma separated) of your load balancers / reverse proxies. Only requests from them may set `X-Forwarded-For` / `X-Real-IP`, read right to left up to the first address not in the list; `none` trusts no proxy. The login limit counts per client address, so set this behind a proxy, or every user shares the proxy's address |
 | `-webhook-allow` | `DBOLLO_WEBHOOK_ALLOW` | empty | Webhooks may only reach public addresses by default; this host, internal networks and link-local addresses (including cloud metadata at `169.254.169.254`) are refused. List the addresses or ranges of internal receivers here, e.g. `10.20.0.0/16`; `private` allows every internal range |
+| `-prometheus-url` | `DBOLLO_PROMETHEUS_URL` | empty | Prometheus base URL of the metric gates' `default` source; see [docs/GATES.en.md](docs/GATES.en.md) |
+| `-metric-sources` | `DBOLLO_METRIC_SOURCES` | empty | YAML file for several metric sources or sources that need authentication; the console can only pick these, never enter an address |
 | `-db-wait` | `DBOLLO_DB_WAIT` | `0` | At startup, retry an unreachable database with backoff for up to this long before exiting; `0` waits forever. Meanwhile `/livez` answers 200 and `/readyz` 503 |
 | `-demo` | | `false` | Load demo data into an empty database |
 | `-version` | | | Print the version |
@@ -882,8 +885,8 @@ Roadmap:
 
 1.4 metric gates and 2.0 AI configuration (details, order and estimates in the [roadmap](docs/ROADMAP.en.md)):
 
-- [ ] 1.4 Metric gate: pause or abort a gray release on Prometheus metrics or alerts
-- [ ] 1.4 Progressive rollout: step up automatically, gated at each step
+- [x] 1.4 Metric gate: pause or abort a gray release on Prometheus metrics or alerts ([guide](docs/GATES.en.md))
+- [x] 1.4 Progressive rollout: step up automatically, gated at each step
 - [ ] 2.0 AI namespace types `prompt` and `model-route`, with optional version labels
 - [ ] 2.0 Outcome reporting from SDKs, gray releases gated on quality, cost, latency and errors
 - [ ] 2.0 Evaluation gate before release, with results on the change request

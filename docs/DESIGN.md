@@ -248,6 +248,17 @@ sequenceDiagram
 - `grayStrategy: "end"`：发布新版本并结束灰度，所有实例回到同一份配置。
 - `grayStrategy: "keep"`：发布新版本，灰度继续指向原来的灰度版本，灰度规则不变。适合“线上紧急修复一个 key，灰度实验继续跑”。
 
+### 6.1 指标门禁与自动放量（1.4）
+
+用法见 [GATES.md](GATES.md)，这里记设计上的取舍：
+
+- **三态判定。** 每次判定是通过、失败或不确定。没有数据、NaN、来源不可达、查询写错都算不确定：不放量也不撤销；自动放量持续不确定超过时限就暂停，指标恢复后也要人点继续。宁可停下来，也不在看不清的时候替人做决定。
+- **失败才撤销，撤销不受管控。** 连续失败 N 次撤销（或暂停）。撤销只是回到已经在线上的版本，所以发布窗口和冻结不拦它；放量和全量会被拦，到点后自动继续。
+- **指标来源只在服务端配。** 门禁里只能选来源的名字，地址和认证由运维在 `-metric-sources` / `DBOLLO_PROMETHEUS_URL` 里配，避免负责人借门禁让服务端访问任意地址（和 Webhook 的出站限制同一个考虑）。`MetricSource` 是接口，2.0 的 SDK 效果上报会作为另一种来源接进来。
+- **灰度组从实例注册表来。** 查询里的 `{{grayIDs}}` 等变量由服务端按当前在线实例是否命中灰度生成，用户不用自己维护灰度实例列表。
+- **状态全在数据库。** 每个灰度一行 `rollouts`（`watch` 只观察，`auto` 还会放量），判定记录在 `gate_evals`（每个最多留 200 条），告警在 `gate_alerts`。主节点每秒检查到期的判定（和定时发布分开的循环）；每次状态变化在一个写事务里按 `rev` 和灰度本身做条件更新，主节点切换或短暂双主时同一步只执行一次。
+- **人优先。** 人工改灰度规则会暂停自动放量；人工全量、撤销、重新灰度发布会在同一个事务里结束观察。开启自动放量要有手动全量的权限（需审批的命名空间只有负责人可以），因为它最后会自动全量。
+
 ---
 
 ## 6A. 公共命名空间
@@ -419,6 +430,10 @@ order-service / PRO / default / common.redis  ← 关联层（只存 order-servi
 | POST | `/rollback` | 回滚到指定版本 |
 | PUT | `/gray` | 修改灰度规则 |
 | POST | `/gray/promote`、`/gray/abort` | 灰度全量 / 撤销 |
+| GET | `/rollout` | 指标门禁设置、当前观察 / 自动放量和最近判定 |
+| PUT | `/metric-gate` | 保存指标门禁（负责人） |
+| POST | `/metric-gate/test` | 试算一次门禁，不保存 |
+| POST | `/rollout`、`/rollout/pause`、`/rollout/resume`、`/rollout/stop` | 开始 / 暂停 / 继续 / 停止自动放量 |
 | GET | `/instances` | 最近访问过的客户端实例 |
 | GET | `/gate` | 当前能否发布（冻结、窗口），以及能否紧急发布 |
 
@@ -462,7 +477,8 @@ order-service / PRO / default / common.redis  ← 关联层（只存 order-servi
 | `/api/cluster` | 管理员：存储类型、各副本存活状态、主节点、订阅连接数 |
 | `GET /api/admin/keys` | 管理员：主密钥、数据密钥及其包装、重新加密进度；`?count=1` 统计每把数据密钥加密的值数 |
 | `POST /api/admin/keys/rotate` | 管理员：轮换数据密钥，后台重新加密 |
-| `/metrics` | Prometheus 指标：`dbollo_http_requests_total`、`dbollo_config_fetches_total`、`dbollo_config_not_modified_total`、`dbollo_releases_total`、`dbollo_push_events_total`、`dbollo_watchers`、`dbollo_webhooks_sent_total`、`dbollo_webhook_errors_total`、`dbollo_webhooks_pending`、`dbollo_db_up`（本副本 500 毫秒内连得上数据库为 1）；多副本时另有 `dbollo_leader`、`dbollo_cluster_events_received_total`；Go 运行时：`go_goroutines`、`go_memstats_heap_inuse_bytes`、`go_memstats_sys_bytes`、`go_gc_cycles_total`、`go_gc_pause_seconds_total`、`go_gc_pause_max_recent_seconds`（最近 256 次 GC 的最长停顿） |
+| `POST /api/alerts` | Alertmanager webhook，用应用的 `alerts` 令牌；带 `dbollo_env`、`dbollo_namespace` 标签的告警在触发期间让该命名空间的指标门禁判定失败 |
+| `/metrics` | Prometheus 指标：`dbollo_http_requests_total`、`dbollo_config_fetches_total`、`dbollo_config_not_modified_total`、`dbollo_releases_total`、`dbollo_push_events_total`、`dbollo_watchers`、`dbollo_webhooks_sent_total`、`dbollo_webhook_errors_total`、`dbollo_webhooks_pending`、`dbollo_db_up`（本副本 500 毫秒内连得上数据库为 1）、`dbollo_gate_evaluations_total{result}`、`dbollo_gate_aborts_total`；多副本时另有 `dbollo_leader`、`dbollo_cluster_events_received_total`；Go 运行时：`go_goroutines`、`go_memstats_heap_inuse_bytes`、`go_memstats_sys_bytes`、`go_gc_cycles_total`、`go_gc_pause_seconds_total`、`go_gc_pause_max_recent_seconds`（最近 256 次 GC 的最长停顿） |
 
 ---
 

@@ -27,8 +27,8 @@ This page is a plan, not a commitment. Estimates assume one person full time. Ea
 
 | ID | Item | Release | Reuse / new | Depends on | Estimate |
 |----|------|---------|-------------|------------|----------|
-| G1 | Metric gate: pause or abort a gray release on metrics | 1.4 | New evaluator; reuses percentage gray and abort | — | 2–3 weeks |
-| G2 | Progressive rollout: step up automatically, gated at each step | 1.4 | New; reuses scheduler and G1 | G1 | 1 week |
+| G1 | Metric gate: pause or abort a gray release on metrics | 1.4 | **Done** ([guide](GATES.en.md)) | — | — |
+| G2 | Progressive rollout: step up automatically, gated at each step | 1.4 | **Done** ([guide](GATES.en.md)) | G1 | — |
 | A1 | AI namespace types `prompt` and `model-route` | 2.0 | New formats and built-in schemas; reuses format plugins, schema validation, diff, rollback | — | 1.5–2 weeks |
 | A2 | Version labels (`stable` / `canary`) | 2.0 | New; reuses releases and rollback | A1 | 1 week |
 | E1 | Outcome reporting from SDKs | 2.0 | New (four SDKs plus server aggregation) | — | 1.5–2 weeks |
@@ -64,12 +64,16 @@ Total: about 3–4 weeks for 1.4 and 12–14 weeks for 2.0.
 
 ### G1 Metric gate
 
+> Done; see [Metric gate and progressive rollout](GATES.en.md). The design notes below are the original plan.
+
 - Attach gate rules to a namespace (or to one gray release): a PromQL query, a comparison and a threshold, such as "the 5xx ratio on gray instances is at most 1.2 times that of the rest". Alertmanager and similar alert webhooks can also be received; a firing alert counts as a failure.
 - While a gray release runs, the leader evaluates the rules at an interval. On failure it **pauses** or **aborts** the gray release as configured, records an audit entry, fires a webhook, and the console shows each verdict on the gray release card.
 - No data means "unknown": the release neither advances nor aborts, so a monitoring outage does not trigger a rollback.
 - Reuses percentage gray, abort, leader lease, webhooks, audit. New: rule model, evaluator, console UI.
 
 ### G2 Progressive rollout
+
+> Done; see [Metric gate and progressive rollout](GATES.en.md).
 
 - Step up automatically (for example 1% → 10% → 50% → 100%), with a soak period at each step. The next step starts only after G1 passes; the last step merges to full release.
 - Release windows, freezes and approval still apply: no step-ups during a freeze, and a namespace that needs approval is approved once when the rollout starts.

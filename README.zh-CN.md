@@ -95,6 +95,7 @@ Apollo 是国内使用最广的配置中心之一，模型设计得很好，但�
 - **草稿与差异**：随时改草稿不影响线上，发布前查看与线上版本的差异
 - **发布前校验**：每个命名空间可配置 JSON Schema，类型、范围、必填项不对就发布不出去
 - **灰度发布**：按实例比例（稳定分桶）、IP / 网段、实例标签灰度；支持一键全量和撤销；灰度期间也能全量发布，可选结束或保留灰度
+- **指标门禁与自动放量**：灰度期间按 Prometheus 指标或 Alertmanager 告警判定，变坏自动撤销；可按 1% → 10% → 50% → 100% 自动放量，每步观察通过才继续；监控断了只暂停、不误回滚（[说明](docs/GATES.md)）
 - **双人审批**：开启后发布变成申请单，不能自批，草稿再改动则申请自动过期
 - **任意版本回滚**：回滚生成新版本而不改写历史，任意两个版本可对比
 - **发布管控**：定时发布、按环境的发布窗口（支持跨天和时区）、应用级 / 全局变更冻结，窗口外或冻结中可填写原因紧急发布，全程留痕
@@ -534,7 +535,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -d '{"title":"CI 自动发布"}' 
 
 ### Webhook
 
-发布、灰度、回滚后，Dbollo 向配置的地址 POST 一条 JSON。定时发布到点没有执行时（被冻结或窗口拦下、内容已过期）会发送 `release.schedule-failed` / `release.schedule-stale`。
+发布、灰度、回滚后，Dbollo 向配置的地址 POST 一条 JSON。定时发布到点没有执行时（被冻结或窗口拦下、内容已过期）会发送 `release.schedule-failed` / `release.schedule-stale`。指标门禁和自动放量另有 `release.gate-fail`、`release.rollout-*` 事件，见[指标门禁说明](docs/GATES.md#webhook审计和监控指标)。
 
 > Webhook 默认只能投递到公网地址：本机、内网和云元数据地址会被拒绝（建 Webhook 时和每次连接时都检查），也不跟随重定向。接收方在内网时，请服务端管理员用 `DBOLLO_WEBHOOK_ALLOW` 放行它所在的网段。
 
@@ -577,6 +578,8 @@ Claude Desktop、Cursor、VS Code 的配置，工具列表和打码规则见 [MC
 | `-auth-config` | `DBOLLO_AUTH_CONFIG` | | 单点登录配置文件（YAML，OIDC / OAuth2、CAS、LDAP），密钥可写成 `${环境变量}`，见 [docs/SSO.md](docs/SSO.md) |
 | `-trusted-proxies` | `DBOLLO_TRUSTED_PROXIES` | `127.0.0.0/8,::1/128` | 负载均衡 / 反向代理的地址或网段（逗号分隔），只有来自这些地址的请求才读 `X-Forwarded-For` / `X-Real-IP`，并从右往左取第一个不在列表里的地址；`none` 表示不信任任何代理。登录限流按这个地址计数，放在代理后面时一定要配，否则所有用户共用代理的地址 |
 | `-webhook-allow` | `DBOLLO_WEBHOOK_ALLOW` | 空 | Webhook 默认只能投递到公网地址，本机、内网、链路本地（含云元数据 `169.254.169.254`）都会被拒绝。要投递到内网接收方时，在这里列出允许的地址或网段，例如 `10.20.0.0/16`；`private` 放行所有内网段 |
+| `-prometheus-url` | `DBOLLO_PROMETHEUS_URL` | 空 | 指标门禁默认指标来源（名为 `default`）的 Prometheus 地址，见 [docs/GATES.md](docs/GATES.md) |
+| `-metric-sources` | `DBOLLO_METRIC_SOURCES` | 空 | 多个指标来源或需要认证时用的 YAML 文件；控制台只能选这里配置的来源，不能填地址 |
 | `-db-wait` | `DBOLLO_DB_WAIT` | `0` | 启动时数据库连不上就带退避重试，最多等这么久后退出；`0` 表示一直等。等待期间 `/livez` 返回 200、`/readyz` 返回 503 |
 | `-demo` | | `false` | 空库启动时导入演示数据 |
 | `-version` | | | 打印版本号 |
@@ -880,8 +883,8 @@ Dbollo 是一个新项目，1.0.0 于 2026-12-18 发布，之后的功能记在 
 
 1.4 指标门禁与 2.0 AI 配置（细节、先后顺序和工作量见 [路线图](docs/ROADMAP.md)）：
 
-- [ ] 1.4 指标门禁：灰度期间按 Prometheus 指标或告警自动暂停、撤销
-- [ ] 1.4 渐进式自动灰度：按步长放量，每步过门禁
+- [x] 1.4 指标门禁：灰度期间按 Prometheus 指标或告警自动暂停、撤销（[说明](docs/GATES.md)）
+- [x] 1.4 渐进式自动灰度：按步长放量，每步过门禁
 - [ ] 2.0 AI 命名空间类型 `prompt`、`model-route`，可选版本标签
 - [ ] 2.0 SDK 效果上报，按质量分、成本、延迟、错误率自动灰度
 - [ ] 2.0 发布前评测关卡，结果写进审批单

@@ -569,9 +569,12 @@ func TestPrometheusSource(t *testing.T) {
 		"bad":   `{"status":"error","errorType":"bad_data","error":"parse error at char 3"}`,
 		"range": `{"status":"success","data":{"resultType":"matrix","result":[]}}`,
 	}
+	var authMu sync.Mutex
 	var gotAuth string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		authMu.Lock()
 		gotAuth = r.Header.Get("Authorization")
+		authMu.Unlock()
 		if r.URL.Path != "/prom/api/v1/query" {
 			http.NotFound(w, r)
 			return
@@ -595,8 +598,12 @@ func TestPrometheusSource(t *testing.T) {
 	src, err := NewMetricSource(MetricSourceConfig{Name: "p", URL: srv.URL + "/prom/", Timeout: "100ms", BearerTokenEnv: "PROM_TOKEN"})
 	must(t, err)
 	ctx := context.Background()
-	if v, err := src.Query(ctx, "one"); err != nil || v != 0.25 || gotAuth != "Bearer s3cret" {
-		t.Fatalf("one: %v %v %q", v, err, gotAuth)
+	v, err := src.Query(ctx, "one")
+	authMu.Lock()
+	auth := gotAuth
+	authMu.Unlock()
+	if err != nil || v != 0.25 || auth != "Bearer s3cret" {
+		t.Fatalf("one: %v %v %q", v, err, auth)
 	}
 	if v, err := src.Query(ctx, "sc"); err != nil || v != 3 {
 		t.Fatalf("scalar: %v %v", v, err)

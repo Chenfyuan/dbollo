@@ -4,6 +4,17 @@
 
 ## [未发布]
 
+### 新增
+
+- **指标门禁**：灰度期间按 Prometheus 查询或 Alertmanager 告警定时判定，连续失败自动撤销灰度（或暂停）。没有数据、来源不可达、查询写错都算“不确定”，不放量也不撤销。门禁按命名空间 + 环境配置，只有应用负责人能改；查询里可以用 `{{grayIDs}}`、`{{stableIDs}}` 等变量区分灰度组和其余实例。见 [docs/GATES.md](docs/GATES.md)
+- **渐进式自动灰度**：按步长（默认 1% → 10% → 50% → 100%）自动放量，每步观察期内判定通过才进入下一步，最后一步自动全量。持续拿不到指标会暂停交给人；发布窗口外和冻结期间不放量；人工改规则会暂停，人工全量 / 撤销会结束。需要审批的命名空间只有负责人可以开启
+- 新参数 `-prometheus-url` / `DBOLLO_PROMETHEUS_URL`、`-metric-sources` / `DBOLLO_METRIC_SOURCES`；新令牌权限 `alerts`（只能调 `POST /api/alerts`）；新 Webhook 事件 `release.gate-fail`、`release.rollout-start`、`-step`、`-done`、`-paused`、`-resumed`、`-stopped`，载荷新增 `percent`、`message`；新指标 `dbollo_gate_evaluations_total{result}`、`dbollo_gate_aborts_total`
+
+### 升级说明
+
+- 新增 `metric_gates`、`rollouts`、`gate_evals`、`gate_alerts` 四张表，启动时自动创建，旧数据不用迁移。不配置指标来源、不启用门禁时，行为和 1.3 完全一样
+- 多副本滚动升级时，旧版本副本不认识门禁：它当主节点期间不做判定，经它手动改灰度规则也不会暂停自动放量。建议所有副本都升级后再开启门禁
+
 ## [1.3.0] - 2026-12-23
 
 ### 升级说明

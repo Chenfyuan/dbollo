@@ -335,6 +335,9 @@ func (r *Rollout) fillView() {
 	if r.Mode == RolloutAuto && r.Step >= 0 && r.Step < len(r.Steps) {
 		r.Percent = r.Steps[r.Step]
 	}
+	if r.Status == RolloutSucceeded {
+		r.Percent = 100
+	}
 	r.StepStartedAt, r.UnknownSince, r.LastEvalAt = msTime(r.stepStarted), msTime(r.unknownSince), msTime(r.lastEval)
 	r.NextStepAt = ""
 	if r.Mode == RolloutAuto && r.Status == RolloutRunning && r.stepStarted > 0 {
@@ -1096,7 +1099,7 @@ func decide(r *Rollout, g *MetricGate, result string, now time.Time) rolloutChan
 		}
 		if ms(now)-since >= int64(g.UnknownTimeout)*1000 {
 			return rolloutChange{action: "unknown-pause", status: RolloutPaused, event: "rollout-paused",
-				msg: fmt.Sprintf("已经 %s 拿不到指标，自动放量已暂停，灰度保持不变，请人工判断后继续或处理", humanDur(time.Duration(ms(now)-since)*time.Millisecond))}
+				msg: fmt.Sprintf("已经连续 %s拿不到指标，自动放量已暂停，灰度保持不变，请人工判断后继续或处理", humanDur(time.Duration(ms(now)-since)*time.Millisecond))}
 		}
 		return rolloutChange{}
 	}
