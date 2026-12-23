@@ -878,6 +878,17 @@ Dbollo는 새 프로젝트입니다. 1.0.0은 2026-12-18에 출시했고, 이후
 - [x] 앱·환경 단위 설정 내보내기와 가져오기(`dbollo export` / `dbollo import`, [가이드](docs/BACKUP.en.md))
 - [ ] SDK를 Maven Central, PyPI, npm에 공개(워크플로 준비 완료, 계정 설정 대기)
 
+1.4 지표 게이트와 2.0 AI 설정(세부 내용, 순서, 작업량은 [로드맵](docs/ROADMAP.en.md), 영어):
+
+- [ ] 1.4 지표 게이트: 그레이 릴리스 중 Prometheus 지표나 알림으로 자동 일시 중지·취소
+- [ ] 1.4 단계적 자동 롤아웃: 단계마다 게이트를 통과하면 확대
+- [ ] 2.0 AI용 네임스페이스 형식 `prompt`, `model-route`, 선택적 버전 라벨
+- [ ] 2.0 SDK 결과 보고, 품질 점수·비용·지연·오류율 기준 그레이 릴리스
+- [ ] 2.0 게시 전 평가 게이트, 결과를 승인 요청에 기록
+- [ ] 2.0 모델 API 키 만료 알림, 앱·환경별 호출 한도와 비용 상한
+- [ ] 2.0 값의 출처를 설명하는 MCP 도구, 초안과 요청만 할 수 있는 `mcp:draft` 토큰
+- [ ] 2.0 키별 변경 이력, 설정 버전을 OpenTelemetry / Langfuse 트레이스에 기록
+
 ## 기여하기
 
 Issue와 Pull Request를 환영합니다. 개발 환경, 코드 규칙, 절차는 [CONTRIBUTING.md](CONTRIBUTING.md)(영어)를 참고하세요. 제출하기 전에 `make test`를 실행하고, Go 코드는 `gofmt`로 정리해 주세요.

@@ -880,6 +880,17 @@ Roadmap:
 - [x] Export and import configuration by app and environment (`dbollo export` / `dbollo import`, [guide](docs/BACKUP.en.md))
 - [ ] Publish SDKs to Maven Central, PyPI and npm (workflow ready, accounts pending)
 
+1.4 metric gates and 2.0 AI configuration (details, order and estimates in the [roadmap](docs/ROADMAP.en.md)):
+
+- [ ] 1.4 Metric gate: pause or abort a gray release on Prometheus metrics or alerts
+- [ ] 1.4 Progressive rollout: step up automatically, gated at each step
+- [ ] 2.0 AI namespace types `prompt` and `model-route`, with optional version labels
+- [ ] 2.0 Outcome reporting from SDKs, gray releases gated on quality, cost, latency and errors
+- [ ] 2.0 Evaluation gate before release, with results on the change request
+- [ ] 2.0 Model API key expiry reminders, call quotas and cost caps per app and environment
+- [ ] 2.0 MCP tool that explains where a value comes from; `mcp:draft` tokens that can only edit drafts and submit requests
+- [ ] 2.0 Per-key change history, config version on OpenTelemetry / Langfuse traces
+
 ## Contributing
 
 Issues and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for the development setup, code style and workflow. Run `make test` before submitting, and format Go code with `gofmt`.

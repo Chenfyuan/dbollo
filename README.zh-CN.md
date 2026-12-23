@@ -878,6 +878,17 @@ Dbollo 是一个新项目，1.0.0 于 2026-12-18 发布，之后的功能记在 
 - [x] 按应用 / 环境导出导入配置（`dbollo export` / `dbollo import`，[说明](docs/BACKUP.md)）
 - [ ] SDK 发布到 Maven Central、PyPI、npm（流程已就绪，等账号配置）
 
+1.4 指标门禁与 2.0 AI 配置（细节、先后顺序和工作量见 [路线图](docs/ROADMAP.md)）：
+
+- [ ] 1.4 指标门禁：灰度期间按 Prometheus 指标或告警自动暂停、撤销
+- [ ] 1.4 渐进式自动灰度：按步长放量，每步过门禁
+- [ ] 2.0 AI 命名空间类型 `prompt`、`model-route`，可选版本标签
+- [ ] 2.0 SDK 效果上报，按质量分、成本、延迟、错误率自动灰度
+- [ ] 2.0 发布前评测关卡，结果写进审批单
+- [ ] 2.0 模型 API Key 到期提醒，按应用和环境的调用额度与成本上限
+- [ ] 2.0 MCP 解释某个值的来源；只能写草稿、提交申请的 `mcp:draft` 令牌
+- [ ] 2.0 按 key 的修改历史，配置版本写进 OpenTelemetry / Langfuse 链路
+
 ## 参与贡献
 
 欢迎提交 Issue 和 Pull Request。开发环境、代码规范和提交流程见 [CONTRIBUTING.zh-CN.md](CONTRIBUTING.zh-CN.md)。提交前请运行 `make test`，Go 代码需经过 `gofmt`。
