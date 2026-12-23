@@ -129,7 +129,7 @@ Apollo 是国内使用最广的配置中心之一，模型设计得很好，但�
 
 - **单机零配置**：默认 SQLite，一个进程即可
 - **多副本高可用**：接 MySQL 8 或 PostgreSQL 13+，多副本放在负载均衡后面；主节点租约负责定时发布和清理，崩溃后自动接管
-- **可观测**：`/metrics` 提供 Prometheus 指标，`/healthz` 健康检查，控制台显示在线实例和所用版本
+- **可观测**：`/metrics` 提供 Prometheus 指标，`/livez`、`/readyz` 探针，控制台显示在线实例和所用版本
 - **导出导入**：按应用 / 环境把配置导出成文件，导入到同一套或另一套实例，用于误删恢复、搬迁集群和灾备；敏感值默认不导出，可用口令加密导出，导入可预演、按审批与冻结规则发布（[导出导入](docs/BACKUP.md)）
 - **部署示例**：Docker、docker-compose 三副本、Kubernetes 清单
 
@@ -271,7 +271,7 @@ export DBOLLO_MASTER_KEY=$(openssl rand -hex 32)                      # 所有�
 - [ ] 反向代理对 `/v1/watch` 关闭缓冲（Nginx：`proxy_buffering off;`），读超时大于服务端 20 秒心跳
 - [ ] 受保护环境（如 PRO）开启发布审批，按需设置发布窗口
 - [ ] 所有应用都改成强制客户端鉴权（控制台首页会列出还没改的），然后设 `DBOLLO_CLIENT_AUTH_MIN=enforce`，见[客户端鉴权指南](docs/CLIENT-AUTH.md)
-- [ ] Prometheus 抓取 `/metrics`，负载均衡用 `/healthz` 做健康检查
+- [ ] Prometheus 抓取 `/metrics`，负载均衡用 `/readyz` 做健康检查（Kubernetes 存活探针用 `/livez`），并对 `dbollo_db_up` 告警
 - [ ] 需要高可用时使用 MySQL / PostgreSQL，并为数据库本身配置主从或托管服务
 
 ### 前端开发
@@ -394,6 +394,7 @@ client, err := dbollo.New(dbollo.Options{
     CacheDir:   "/var/cache/dbollo",        // 本地缓存，服务端不可用时兜底
     MaxBackoff: 30 * time.Second,           // 断线重连的最长等待，默认 30 秒；连上后清零
     IdleTimeout: 70 * time.Second,          // 事件流静默多久后重连，默认 70 秒（服务端每 20 秒发心跳），防止挂在卡死的副本上
+    RefreshInterval: 5 * time.Minute,       // 定时兜底拉取，默认 5 分钟，负数关闭；万一漏收通知也能追上
 })
 if err != nil {
     log.Fatal(err)
@@ -535,6 +536,8 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -d '{"title":"CI 自动发布"}' 
 
 发布、灰度、回滚后，Dbollo 向配置的地址 POST 一条 JSON。定时发布到点没有执行时（被冻结或窗口拦下、内容已过期）会发送 `release.schedule-failed` / `release.schedule-stale`。
 
+> Webhook 默认只能投递到公网地址：本机、内网和云元数据地址会被拒绝（建 Webhook 时和每次连接时都检查），也不跟随重定向。接收方在内网时，请服务端管理员用 `DBOLLO_WEBHOOK_ALLOW` 放行它所在的网段。
+
 | 请求头 | 说明 |
 | --- | --- |
 | `X-Dbollo-Event` | 事件名，与请求体中的 `event` 相同，如 `release.publish` |
@@ -566,12 +569,15 @@ Claude Desktop、Cursor、VS Code 的配置，工具列表和打码规则见 [MC
 | `-kms` | `DBOLLO_KMS` | | 主密钥改放在 Vault 或 AWS KMS：`vault-transit://密钥名`、`vault-kv://路径`、`awskms://密钥ID或alias/名字?region=区域`，见[密钥管理](docs/KEYS.md) |
 | `-previous-kms` | `DBOLLO_PREVIOUS_KMS` | | 旧主密钥，只在更换主密钥或找回时用来解包装 |
 | `-recovery-public-key` | `DBOLLO_RECOVERY_PUBLIC_KEY` | | RSA 恢复公钥文件，给每把数据密钥多做一份包装，用于离线找回（`dbollo keys gen-recovery-key` 生成） |
-| `-node-id` | `DBOLLO_NODE_ID` | 主机名 + 随机后缀 | 副本名称，显示在 `/api/cluster` 和 `/healthz` 中 |
+| `-node-id` | `DBOLLO_NODE_ID` | 主机名 + 随机后缀 | 副本名称，显示在 `/api/cluster` 和 `/readyz` 中 |
 | `-advertise` | `DBOLLO_ADVERTISE` | | 本副本对外地址，仅用于展示 |
 | `-client-auth-default` | `DBOLLO_CLIENT_AUTH_DEFAULT` | `enforce` | 新建应用没指定时的客户端鉴权模式：`enforce`（客户端必须带令牌）、`warn`（观察：不带也能拉取，但会被标出）或 `off`，见[客户端鉴权指南](docs/CLIENT-AUTH.md) |
 | `-client-auth-min` | `DBOLLO_CLIENT_AUTH_MIN` | `off` | 所有应用至少按这个模式执行；设为 `warn` 可以一次性找出所有应用里没带令牌的客户端，设为 `enforce` 即全局强制 |
-| `-shutdown-delay` | `DBOLLO_SHUTDOWN_DELAY` | `0` | 收到 SIGTERM 后先让 `/healthz` 返回 503、拒绝新订阅，继续服务这么久再关闭订阅并退出，让负载均衡先把本副本摘掉；Kubernetes 清单里设为 `5s` |
+| `-shutdown-delay` | `DBOLLO_SHUTDOWN_DELAY` | `0` | 收到 SIGTERM 后先让 `/readyz` 返回 503、拒绝新订阅，继续服务这么久再关闭订阅并退出，让负载均衡先把本副本摘掉；Kubernetes 清单里设为 `5s` |
 | `-auth-config` | `DBOLLO_AUTH_CONFIG` | | 单点登录配置文件（YAML，OIDC / OAuth2、CAS、LDAP），密钥可写成 `${环境变量}`，见 [docs/SSO.md](docs/SSO.md) |
+| `-trusted-proxies` | `DBOLLO_TRUSTED_PROXIES` | `127.0.0.0/8,::1/128` | 负载均衡 / 反向代理的地址或网段（逗号分隔），只有来自这些地址的请求才读 `X-Forwarded-For` / `X-Real-IP`，并从右往左取第一个不在列表里的地址；`none` 表示不信任任何代理。登录限流按这个地址计数，放在代理后面时一定要配，否则所有用户共用代理的地址 |
+| `-webhook-allow` | `DBOLLO_WEBHOOK_ALLOW` | 空 | Webhook 默认只能投递到公网地址，本机、内网、链路本地（含云元数据 `169.254.169.254`）都会被拒绝。要投递到内网接收方时，在这里列出允许的地址或网段，例如 `10.20.0.0/16`；`private` 放行所有内网段 |
+| `-db-wait` | `DBOLLO_DB_WAIT` | `0` | 启动时数据库连不上就带退避重试，最多等这么久后退出；`0` 表示一直等。等待期间 `/livez` 返回 200、`/readyz` 返回 503 |
 | `-demo` | | `false` | 空库启动时导入演示数据 |
 | `-version` | | | 打印版本号 |
 | | `DBOLLO_ADMIN_PASSWORD` | 一次性，见日志 | 首次启动时创建的 admin 密码。不设置时生成一次性密码打印到日志，首次登录必须修改（`-demo` 用 `admin123`） |
@@ -587,7 +593,7 @@ Claude Desktop、Cursor、VS Code 的配置，工具列表和打码规则见 [MC
 
 ## 运维
 
-- **健康检查**：`GET /healthz`，返回中带副本名称 `node`
+- **探针**：`GET /livez` 只看进程是否在响应，给 Kubernetes 存活探针用；`GET /readyz` 只在副本启动（等数据库）和下线时返回 503，给就绪探针和负载均衡用。数据库断开时两者都保持 200，副本继续用内存里的配置服务，返回体的 `db` 字段为 `down`，指标 `dbollo_db_up` 为 0，请对这个指标告警。`/healthz` 与 `/readyz` 相同，保留给已有的负载均衡配置；它不再因为数据库断开返回 503，也不再返回数据库的错误信息
 - **指标**：`GET /metrics`（Prometheus 格式），包括请求数、配置拉取数、304 次数、发布次数、推送事件数、当前订阅连接数、Webhook 成功 / 失败 / 待投递数；多副本时另有 `dbollo_leader` 和 `dbollo_cluster_events_received_total`；Go 运行时指标 `go_goroutines`、`go_memstats_heap_inuse_bytes`、`go_memstats_sys_bytes`、`go_gc_cycles_total`、`go_gc_pause_seconds_total`、`go_gc_pause_max_recent_seconds`
 - **集群状态**：`GET /api/cluster`（管理员），列出各副本、存活状态、当前主节点和订阅连接数
 - **备份**：SQLite 停机后复制整个数据目录即可，不停机时可用 `sqlite3 dbollo.db ".backup backup.db"`；MySQL / PostgreSQL 用各自的备份工具，同时保管好主密钥。另外可以用 `dbollo export` / `dbollo import` 按应用导出导入，找回误删的应用或搬到新集群，步骤和恢复演练见[导出导入](docs/BACKUP.md)

@@ -130,7 +130,7 @@ Apollo는 중국에서 가장 널리 쓰이는 설정 센터 중 하나이고 �
 
 - **설정이 필요 없는 단일 노드**: 기본은 SQLite.
 - **여러 레플리카로 고가용성**: MySQL 8 또는 PostgreSQL 13+를 쓰고, 로드 밸런서 뒤에 여러 레플리카를 둡니다. 데이터베이스 리스로 리더를 뽑아 예약 게시와 정리 작업을 맡기며, 리더가 죽으면 다른 레플리카가 이어받습니다.
-- **관측성**: `/metrics`의 Prometheus 메트릭, `/healthz` 헬스 체크. 콘솔에서 온라인 인스턴스와 사용 중인 버전을 볼 수 있습니다.
+- **관측성**: `/metrics`의 Prometheus 메트릭, `/livez`, `/readyz` 프로브. 콘솔에서 온라인 인스턴스와 사용 중인 버전을 볼 수 있습니다.
 - **내보내기와 가져오기**: 앱·환경 단위로 설정을 파일로 내보내고 같은 인스턴스나 다른 인스턴스로 가져옵니다. 실수로 삭제한 앱 복구, 클러스터 이전, 재해 복구에 씁니다. 시크릿 값은 기본적으로 빠지며 패스프레이즈로 암호화해 내보낼 수 있습니다. 가져오기는 미리 확인할 수 있고 승인과 동결 규칙에 따라 배포합니다([가이드](docs/BACKUP.en.md)).
 - **배포 예제**: Docker, 3개 레플리카 docker-compose, Kubernetes 매니페스트.
 
@@ -273,7 +273,7 @@ export DBOLLO_MASTER_KEY=$(openssl rand -hex 32)                         # 모�
 - [ ] 마스터 키(`master.key` 파일 또는 `DBOLLO_MASTER_KEY`)를 백업하거나 `-kms`로 Vault / AWS KMS에 둔다. `-recovery-public-key`로 오프라인 복구 키도 추가한다. 둘 다 없으면 암호화된 민감한 설정을 복호화할 수 없다([키 관리](docs/KEYS.en.md))
 - [ ] 리버스 프록시에서 `/v1/watch`의 버퍼링을 끄고(Nginx: `proxy_buffering off;`), 읽기 타임아웃을 서버의 20초 하트비트보다 길게 한다
 - [ ] PRO 같은 보호 환경에서 게시 승인을 켜고, 필요하면 릴리스 윈도를 설정한다
-- [ ] Prometheus로 `/metrics`를 수집하고, 로드 밸런서 헬스 체크에 `/healthz`를 쓴다
+- [ ] Prometheus로 `/metrics`를 수집하고, 로드 밸런서 헬스 체크에 `/readyz`(Kubernetes liveness는 `/livez`)를 쓰고 `dbollo_db_up`에 알림을 건다
 - [ ] 고가용성이 필요하면 MySQL / PostgreSQL을 쓰고, 데이터베이스 자체도 복제나 관리형 서비스로 이중화한다
 
 ### 콘솔 개발
@@ -396,6 +396,7 @@ client, err := dbollo.New(dbollo.Options{
     CacheDir:   "/var/cache/dbollo",        // 서버에 닿지 않을 때 쓰는 로컬 캐시
     MaxBackoff: 30 * time.Second,           // 재연결 대기 상한(기본 30초). 연결되면 초기화
     IdleTimeout: 70 * time.Second,          // 이벤트 스트림이 이 시간 동안 조용하면 재연결(기본 70초, 서버는 20초마다 하트비트). 멈춘 레플리카에 붙잡히지 않도록
+    RefreshInterval: 5 * time.Minute,       // 주기적인 재조회(기본 5분, 음수면 끔). 알림을 놓쳐도 따라잡음
 })
 if err != nil {
     log.Fatal(err)
@@ -535,6 +536,8 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -d '{"title":"CI 게시"}' $BASE/
 
 게시, 그레이 릴리스, 롤백 뒤에 Dbollo는 설정된 URL로 JSON을 POST합니다. 예약 게시가 실행되지 못하면(동결이나 윈도에 막혔거나 내용이 오래된 경우) `release.schedule-failed` / `release.schedule-stale`을 보냅니다.
 
+> Webhook은 기본적으로 공인 주소로만 보낼 수 있습니다. 자기 호스트, 내부 네트워크, 클라우드 메타데이터 주소는 거부되며(생성할 때와 연결할 때마다 확인), 리다이렉트도 따르지 않습니다. 수신자가 내부에 있으면 서버 관리자가 `DBOLLO_WEBHOOK_ALLOW`로 그 대역을 허용합니다.
+
 | 헤더 | 설명 |
 | --- | --- |
 | `X-Dbollo-Event` | 이벤트 이름. 본문의 `event`와 같음(예: `release.publish`) |
@@ -566,12 +569,15 @@ Claude Desktop, Cursor, VS Code 설정, 도구 목록, 마스킹 규칙은 [MCP 
 | `-kms` | `DBOLLO_KMS` | | 마스터 키를 Vault 또는 AWS KMS에 둠: `vault-transit://KEY`, `vault-kv://PATH`, `awskms://KEY-ID 또는 alias/NAME?region=R`. [키 관리](docs/KEYS.en.md) 참고 |
 | `-previous-kms` | `DBOLLO_PREVIOUS_KMS` | | 이전 마스터 키. 이전 작업이나 복구 때 언랩에만 사용 |
 | `-recovery-public-key` | `DBOLLO_RECOVERY_PUBLIC_KEY` | | 모든 데이터 키를 추가로 래핑하는 RSA 공개 키 파일. 오프라인 복구용(`dbollo keys gen-recovery-key`) |
-| `-node-id` | `DBOLLO_NODE_ID` | 호스트 이름 + 무작위 접미사 | `/api/cluster`와 `/healthz`에 표시되는 레플리카 이름 |
+| `-node-id` | `DBOLLO_NODE_ID` | 호스트 이름 + 무작위 접미사 | `/api/cluster`와 `/readyz`에 표시되는 레플리카 이름 |
 | `-advertise` | `DBOLLO_ADVERTISE` | | 이 레플리카의 외부 주소(표시 전용) |
 | `-client-auth-default` | `DBOLLO_CLIENT_AUTH_DEFAULT` | `enforce` | 모드를 지정하지 않고 만든 앱의 클라이언트 인증 모드: `enforce`(토큰 필수), `warn`(토큰 없이도 조회되지만 콘솔에 표시), `off`. [가이드](docs/CLIENT-AUTH.en.md) |
 | `-client-auth-min` | `DBOLLO_CLIENT_AUTH_MIN` | `off` | 모든 앱에 적용되는 최소 모드. `warn`으로 모든 앱의 토큰 없는 클라이언트를 찾고, `enforce`로 전체 강제 |
-| `-shutdown-delay` | `DBOLLO_SHUTDOWN_DELAY` | `0` | SIGTERM을 받으면 `/healthz`를 503으로 바꾸고 새 구독을 거절한 채 이 시간만큼 계속 처리한 뒤 구독을 닫고 종료. 로드 밸런서가 먼저 이 레플리카를 빼도록 하기 위함. Kubernetes 매니페스트에서는 `5s` |
+| `-shutdown-delay` | `DBOLLO_SHUTDOWN_DELAY` | `0` | SIGTERM을 받으면 `/readyz`를 503으로 바꾸고 새 구독을 거절한 채 이 시간만큼 계속 처리한 뒤 구독을 닫고 종료. 로드 밸런서가 먼저 이 레플리카를 빼도록 하기 위함. Kubernetes 매니페스트에서는 `5s` |
 | `-auth-config` | `DBOLLO_AUTH_CONFIG` | | 싱글 사인온(OIDC / OAuth2, CAS, LDAP) YAML 설정 파일. 비밀 값은 `${환경변수}`로 쓸 수 있음. [docs/SSO.en.md](docs/SSO.en.md)(영어) 참고 |
+| `-trusted-proxies` | `DBOLLO_TRUSTED_PROXIES` | `127.0.0.0/8,::1/128` | 로드 밸런서 / 리버스 프록시의 주소 또는 CIDR(쉼표로 구분). 이 주소에서 온 요청만 `X-Forwarded-For` / `X-Real-IP`를 설정할 수 있고, 오른쪽부터 읽어 목록에 없는 첫 주소를 씁니다. `none`은 어떤 프록시도 믿지 않습니다. 로그인 제한은 이 주소로 세므로 프록시 뒤에서는 꼭 설정하세요 |
+| `-webhook-allow` | `DBOLLO_WEBHOOK_ALLOW` | 비어 있음 | Webhook은 기본적으로 공인 주소로만 보낼 수 있습니다. 자기 호스트, 내부 네트워크, 링크 로컬(클라우드 메타데이터 `169.254.169.254` 포함)은 거부됩니다. 내부 수신자는 여기에 주소나 대역을 적습니다(예: `10.20.0.0/16`). `private`은 모든 내부 대역을 허용 |
+| `-db-wait` | `DBOLLO_DB_WAIT` | `0` | 시작할 때 데이터베이스에 연결되지 않으면 백오프로 재시도하며 최대 이 시간만큼 기다린 뒤 종료합니다. `0`은 계속 기다립니다. 그동안 `/livez`는 200, `/readyz`는 503 |
 | `-demo` | | `false` | 빈 데이터베이스에 데모 데이터를 넣음 |
 | `-version` | | | 버전 출력 |
 | | `DBOLLO_ADMIN_PASSWORD` | 일회용(로그에 출력) | 첫 시작 때 만드는 admin의 비밀번호. 설정하지 않으면 일회용 비밀번호를 로그에 출력하고 첫 로그인 때 바꿔야 합니다(`-demo`는 `admin123`) |
@@ -587,7 +593,7 @@ Claude Desktop, Cursor, VS Code 설정, 도구 목록, 마스킹 규칙은 [MCP 
 
 ## 운영
 
-- **헬스 체크**: `GET /healthz`. 레플리카 이름을 `node`로 반환합니다.
+- **프로브**: `GET /livez`는 프로세스가 응답하는지만 봅니다(Kubernetes liveness용). `GET /readyz`는 레플리카가 시작하는 중(데이터베이스 대기)이거나 종료하는 중일 때만 503입니다(readiness와 로드 밸런서용). 데이터베이스가 끊겨도 둘 다 200을 유지하고, 레플리카는 메모리의 설정으로 계속 응답하며, 본문의 `db`는 `down`, `dbollo_db_up`은 0이 됩니다. 이 메트릭에 알림을 거세요. `/healthz`는 기존 로드 밸런서 설정을 위해 `/readyz`와 같이 동작하며, 데이터베이스가 끊겨도 503이나 오류 내용을 반환하지 않습니다.
 - **메트릭**: `GET /metrics`(Prometheus 형식). 요청 수, 설정 조회 수, 304 횟수, 게시 횟수, 푸시 이벤트 수, 현재 구독 연결 수, Webhook 성공 / 실패 / 대기 수. 여러 레플리카일 때는 `dbollo_leader`와 `dbollo_cluster_events_received_total`도 있습니다. Go 런타임 지표: `go_goroutines`, `go_memstats_heap_inuse_bytes`, `go_memstats_sys_bytes`, `go_gc_cycles_total`, `go_gc_pause_seconds_total`, `go_gc_pause_max_recent_seconds`.
 - **클러스터 상태**: `GET /api/cluster`(관리자)로 레플리카 목록, 생존 여부, 현재 리더, 구독 연결 수를 봅니다.
 - **백업**: SQLite는 서버를 멈추고 데이터 디렉터리를 복사하거나, 실행 중에 `sqlite3 dbollo.db ".backup backup.db"`를 실행합니다. MySQL / PostgreSQL은 각자의 도구로 백업하고, 마스터 키도 보관하세요. `dbollo export` / `dbollo import`로 앱 단위 내보내기와 가져오기도 할 수 있습니다. 절차와 복구 훈련은 [가이드](docs/BACKUP.en.md)를 보세요.

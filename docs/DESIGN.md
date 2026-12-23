@@ -456,11 +456,13 @@ order-service / PRO / default / common.redis  ← 关联层（只存 order-servi
 
 | 路径 | 说明 |
 | --- | --- |
-| `/healthz` | 健康检查，返回本副本名称 |
+| `/livez` | 存活探针：进程在响应就是 200 |
+| `/readyz` | 就绪探针：只在启动等数据库和下线时 503；数据库断开仍是 200，返回体 `db` 为 `down` |
+| `/healthz` | 与 `/readyz` 相同，保留给已有配置 |
 | `/api/cluster` | 管理员：存储类型、各副本存活状态、主节点、订阅连接数 |
 | `GET /api/admin/keys` | 管理员：主密钥、数据密钥及其包装、重新加密进度；`?count=1` 统计每把数据密钥加密的值数 |
 | `POST /api/admin/keys/rotate` | 管理员：轮换数据密钥，后台重新加密 |
-| `/metrics` | Prometheus 指标：`dbollo_http_requests_total`、`dbollo_config_fetches_total`、`dbollo_config_not_modified_total`、`dbollo_releases_total`、`dbollo_push_events_total`、`dbollo_watchers`、`dbollo_webhooks_sent_total`、`dbollo_webhook_errors_total`、`dbollo_webhooks_pending`；多副本时另有 `dbollo_leader`、`dbollo_cluster_events_received_total`；Go 运行时：`go_goroutines`、`go_memstats_heap_inuse_bytes`、`go_memstats_sys_bytes`、`go_gc_cycles_total`、`go_gc_pause_seconds_total`、`go_gc_pause_max_recent_seconds`（最近 256 次 GC 的最长停顿） |
+| `/metrics` | Prometheus 指标：`dbollo_http_requests_total`、`dbollo_config_fetches_total`、`dbollo_config_not_modified_total`、`dbollo_releases_total`、`dbollo_push_events_total`、`dbollo_watchers`、`dbollo_webhooks_sent_total`、`dbollo_webhook_errors_total`、`dbollo_webhooks_pending`、`dbollo_db_up`（本副本 500 毫秒内连得上数据库为 1）；多副本时另有 `dbollo_leader`、`dbollo_cluster_events_received_total`；Go 运行时：`go_goroutines`、`go_memstats_heap_inuse_bytes`、`go_memstats_sys_bytes`、`go_gc_cycles_total`、`go_gc_pause_seconds_total`、`go_gc_pause_max_recent_seconds`（最近 256 次 GC 的最长停顿） |
 
 ---
 
@@ -540,9 +542,9 @@ flowchart LR
 | --- | --- |
 | 某个副本被强制杀掉 | 负载均衡把新请求发到其他副本；连在它上面的 SDK 断线后自动重连（各 SDK 首次重连间隔 1 秒，连上后间隔清零）并按已知版本号补齐。端到端测试中，SDK 在杀掉副本约 1 秒后收到新发布 |
 | 主节点被杀掉 | 最多 10 秒内其他副本接管定时发布和清理；不影响推送和拉取 |
-| 滚动升级 | 逐个重启副本即可；迁移在初始化锁里执行。副本收到 SIGTERM 后先让 `/healthz` 返回 503、拒绝新订阅，继续服务 `DBOLLO_SHUTDOWN_DELAY`（Kubernetes 清单里 5 秒）等负载均衡摘掉自己，再关闭订阅、等正在处理的请求做完后退出。实测两轮滚动更新 293 次发布 0 失败（[部署实测报告](DEPLOY-TEST.md)） |
+| 滚动升级 | 逐个重启副本即可；迁移在初始化锁里执行。副本收到 SIGTERM 后先让 `/readyz` 返回 503、拒绝新订阅，继续服务 `DBOLLO_SHUTDOWN_DELAY`（Kubernetes 清单里 5 秒）等负载均衡摘掉自己，再关闭订阅、等正在处理的请求做完后退出。实测两轮滚动更新 293 次发布 0 失败（[部署实测报告](DEPLOY-TEST.md)） |
 | 某个副本卡死、连接不断 | 就绪探针失败后负载均衡不再把新请求发给它；连在它上面的 SDK 在事件流静默 70 秒（`IdleTimeout` / `sseIdleTimeout`）后断开，重连到其他副本并补齐 |
-| 数据库不可用 | 已运行的副本继续用内存中最后读到的配置和鉴权信息回答拉取与订阅（副本从没读过的命名空间返回错误，SDK 用本地缓存）；写操作失败，新副本无法启动；数据库恢复后各副本清缓存并通知客户端重新同步 |
+| 数据库不可用 | 已运行的副本继续用内存中最后读到的配置和鉴权信息回答拉取与订阅（副本从没读过的命名空间返回错误，SDK 用本地缓存）；写操作失败。`/livez` 和 `/readyz` 保持 200，所以 Kubernetes 既不会把副本从 Service 摘掉，也不会重启它们；`dbollo_db_up` 变为 0。这期间新启动的副本先监听端口（`/livez` 200、`/readyz` 503），带退避重试连接数据库，不会退出；数据库恢复后它变为就绪，已运行的副本清缓存并通知客户端重新同步。实测见 `cmd/dbollo/dbdown_e2e_test.go`（切断数据库网络 20 秒） |
 | 所有副本都不可用 | 与单机模式相同：SDK 使用本地缓存，业务照常启动 |
 | 副本在投递 Webhook 前或投递中崩溃 | 通知已和发布一起写入数据库，其他副本在 60 秒租约过期后接管投递；如果对方其实已收下，会收到同一 `X-Dbollo-Delivery` 的重复通知 |
 
@@ -558,6 +560,8 @@ Webhook 用事务发件箱（outbox）实现，单机和多副本走同一套逻
 6. **清理**：主节点每小时删除 7 天前已完成（`sent` / `failed` / `cancelled`）的记录。`GET /api/apps/{app}/webhook-deliveries` 查看投递记录（控制台「应用设置 → Webhook」下方，可按状态、地址、事件筛选），`POST .../webhook-deliveries/{id}/retry` 把失败或已取消的投递重新排队（只限应用负责人，沿用同一个投递 ID；自动重试已用完时只再试一次，并写入审计），`dbollo_webhooks_pending` 指标给出待投递数量。
 
 不同通知可能由不同副本并行投递，重试也会让后发生的通知先到，所以不保证顺序；接收方应以请求体里的 `releaseId` 和时间为准。
+
+**能投递到哪里**：Webhook 请求由服务端发出，所以默认只能连公网地址，本机、内网（10/8、172.16/12、192.168/16、fc00::/7）、链路本地（含云元数据 169.254.169.254）、运营商 NAT 段（含阿里云元数据 100.100.100.200）、NAT64 和各种保留地址一律拒绝。建 Webhook 时检查一次地址；真正投递时在建立 TCP 连接那一刻检查解析出来的 IP，所以先解析到公网、投递时改解析到内网（DNS 重绑定）也会被拒绝。不跟随重定向（3xx 记为失败），`127.1`、`0x7f000001` 这类简写地址建不了。内网接收方由服务端管理员用 `-webhook-allow` / `DBOLLO_WEBHOOK_ALLOW` 放行（地址或网段，`private` 放行所有内网段）。环境变量里的 `HTTP(S)_PROXY` 照常使用，连到代理本身不做检查，目标地址在交给代理前按域名解析检查。接收方返回的内容（失败时前 200 个字符）只有管理员能在投递记录里看到，应用负责人只看到状态码。
 
 ---
 

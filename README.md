@@ -131,7 +131,7 @@ Apollo is one of the most widely used configuration centers in China and its mod
 
 - **Zero-config single node** on SQLite.
 - **Multi-replica HA** on MySQL 8 or PostgreSQL 13+ behind any load balancer. A database lease elects a leader for scheduled releases and cleanup, and another replica takes over if it dies.
-- **Observability.** Prometheus metrics at `/metrics`, health checks at `/healthz`, and online instances and their versions in the console.
+- **Observability.** Prometheus metrics at `/metrics`, probes at `/livez` and `/readyz`, and online instances and their versions in the console.
 - **Export and import**: write apps or environments to a file and load it into the same or another instance, to recover a deleted app, move clusters or keep a disaster-recovery copy; secret values are left out unless sealed with a passphrase, imports can be previewed and publish under approval and freeze rules ([guide](docs/BACKUP.en.md)).
 - **Deployment examples** for Docker, a three-replica docker-compose stack and Kubernetes.
 
@@ -273,7 +273,7 @@ Admins can check replica health and the current leader at `GET /api/cluster`.
 - [ ] Turn off proxy buffering for `/v1/watch` (Nginx: `proxy_buffering off;`) and set a read timeout longer than the server's 20-second heartbeat
 - [ ] Require approval on protected environments such as PRO, and set release windows where needed
 - [ ] Switch every app to enforce client auth (the console home page lists the ones left), then set `DBOLLO_CLIENT_AUTH_MIN=enforce`; see the [client auth guide](docs/CLIENT-AUTH.en.md)
-- [ ] Scrape `/metrics` with Prometheus and point load balancer health checks at `/healthz`
+- [ ] Scrape `/metrics` with Prometheus and point load balancer health checks at `/readyz` (Kubernetes liveness at `/livez`), and alert on `dbollo_db_up`
 - [ ] For high availability, use MySQL / PostgreSQL and make the database itself highly available (replication or a managed service)
 
 ### Console development
@@ -396,6 +396,7 @@ client, err := dbollo.New(dbollo.Options{
     CacheDir:   "/var/cache/dbollo",        // local cache used when the server is unreachable
     MaxBackoff: 30 * time.Second,           // longest reconnect wait (default 30s), reset after connecting
     IdleTimeout: 70 * time.Second,          // reconnect when the stream is silent this long (default 70s; the server sends a heartbeat every 20s), so a frozen replica can't hold the client
+    RefreshInterval: 5 * time.Minute,       // safety-net re-fetch (default 5m, negative disables), catches up after a lost notification
 })
 if err != nil {
     log.Fatal(err)
@@ -537,6 +538,8 @@ The full API list is in [Design · API reference](docs/DESIGN.md#9-接口一览)
 
 After a publish, gray release or rollback, Dbollo POSTs a JSON body to the configured URL. When a scheduled release does not run (blocked by a freeze or window, or its content went stale), it sends `release.schedule-failed` / `release.schedule-stale`.
 
+> Webhooks may only reach public addresses by default: this host, internal networks and cloud metadata addresses are refused (checked when the hook is created and on every connection), and redirects are not followed. For an internal receiver, the server admin allows its range with `DBOLLO_WEBHOOK_ALLOW`.
+
 | Header | Meaning |
 | --- | --- |
 | `X-Dbollo-Event` | Event name, same as `event` in the body, e.g. `release.publish` |
@@ -568,12 +571,15 @@ Client setup for Claude Desktop, Cursor and VS Code, the tool list and the maski
 | `-kms` | `DBOLLO_KMS` | | Keep the master key in Vault or AWS KMS instead: `vault-transit://KEY`, `vault-kv://PATH`, `awskms://KEY-ID-OR-alias/NAME?region=R`. See [key management](docs/KEYS.en.md) |
 | `-previous-kms` | `DBOLLO_PREVIOUS_KMS` | | Older master keys, only to unwrap while moving to a new one or recovering |
 | `-recovery-public-key` | `DBOLLO_RECOVERY_PUBLIC_KEY` | | RSA public key file(s) that also wrap every data key, for offline recovery (`dbollo keys gen-recovery-key`) |
-| `-node-id` | `DBOLLO_NODE_ID` | hostname + random suffix | Replica name shown in `/api/cluster` and `/healthz` |
+| `-node-id` | `DBOLLO_NODE_ID` | hostname + random suffix | Replica name shown in `/api/cluster` and `/readyz` |
 | `-advertise` | `DBOLLO_ADVERTISE` | | This replica's external address, for display only |
 | `-client-auth-default` | `DBOLLO_CLIENT_AUTH_DEFAULT` | `enforce` | Client auth mode of new apps that do not choose one: `enforce` (clients need a token), `warn` (tokenless clients are served but flagged) or `off`; see the [client auth guide](docs/CLIENT-AUTH.en.md) |
 | `-client-auth-min` | `DBOLLO_CLIENT_AUTH_MIN` | `off` | Every app runs at least in this mode. `warn` finds the tokenless clients of all apps at once; `enforce` requires tokens everywhere |
-| `-shutdown-delay` | `DBOLLO_SHUTDOWN_DELAY` | `0` | On SIGTERM, fail `/healthz` and refuse new streams but keep serving this long before closing streams and exiting, so the load balancer drops this replica first; `5s` in the Kubernetes manifest |
+| `-shutdown-delay` | `DBOLLO_SHUTDOWN_DELAY` | `0` | On SIGTERM, fail `/readyz` and refuse new streams but keep serving this long before closing streams and exiting, so the load balancer drops this replica first; `5s` in the Kubernetes manifest |
 | `-auth-config` | `DBOLLO_AUTH_CONFIG` | | YAML file with single sign-on providers (OIDC / OAuth2, CAS, LDAP); values may use `${VAR}` for secrets. See [docs/SSO.en.md](docs/SSO.en.md) |
+| `-trusted-proxies` | `DBOLLO_TRUSTED_PROXIES` | `127.0.0.0/8,::1/128` | Addresses or CIDR ranges (comma separated) of your load balancers / reverse proxies. Only requests from them may set `X-Forwarded-For` / `X-Real-IP`, read right to left up to the first address not in the list; `none` trusts no proxy. The login limit counts per client address, so set this behind a proxy, or every user shares the proxy's address |
+| `-webhook-allow` | `DBOLLO_WEBHOOK_ALLOW` | empty | Webhooks may only reach public addresses by default; this host, internal networks and link-local addresses (including cloud metadata at `169.254.169.254`) are refused. List the addresses or ranges of internal receivers here, e.g. `10.20.0.0/16`; `private` allows every internal range |
+| `-db-wait` | `DBOLLO_DB_WAIT` | `0` | At startup, retry an unreachable database with backoff for up to this long before exiting; `0` waits forever. Meanwhile `/livez` answers 200 and `/readyz` 503 |
 | `-demo` | | `false` | Load demo data into an empty database |
 | `-version` | | | Print the version |
 | | `DBOLLO_ADMIN_PASSWORD` | one-time, in the log | Password of the `admin` user created on first start. When unset, a one-time password is printed to the log and must be changed at the first sign-in (`-demo` uses `admin123`) |
@@ -589,7 +595,7 @@ Client setup for Claude Desktop, Cursor and VS Code, the tool list and the maski
 
 ## Operations
 
-- **Health check:** `GET /healthz`, including the replica name in `node`.
+- **Probes:** `GET /livez` only checks that the process answers (Kubernetes liveness). `GET /readyz` is 503 only while a replica starts (waiting for its database) or drains (readiness and load balancers). Both stay 200 while the database is down: replicas keep serving what they hold in memory, the body says `"db":"down"` and `dbollo_db_up` is 0, so alert on that metric. `/healthz` equals `/readyz` for existing load balancer setups; it no longer fails when the database is down and no longer returns database error text.
 - **Metrics:** `GET /metrics` in Prometheus format: requests, config fetches, 304s, releases, push events, current subscribers, and sent / failed / pending webhooks. Multi-replica mode adds `dbollo_leader` and `dbollo_cluster_events_received_total`. Go runtime gauges: `go_goroutines`, `go_memstats_heap_inuse_bytes`, `go_memstats_sys_bytes`, `go_gc_cycles_total`, `go_gc_pause_seconds_total`, `go_gc_pause_max_recent_seconds`.
 - **Cluster status:** `GET /api/cluster` (admins) lists replicas, liveness, the current leader and subscriber counts.
 - **Backup:** for SQLite, stop the server and copy the data directory, or run `sqlite3 dbollo.db ".backup backup.db"` while it runs. For MySQL / PostgreSQL use their own tools, and keep the master key safe. `dbollo export` / `dbollo import` also copy apps one by one, to recover a deleted app or move to a new cluster; see [export and import](docs/BACKUP.en.md) for the steps and a recovery drill.

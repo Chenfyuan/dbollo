@@ -130,7 +130,7 @@ Apollo は中国で最も広く使われている設定センターの 1 つで�
 
 - **設定不要のシングルノード**：デフォルトは SQLite。
 - **複数レプリカによる高可用性**：MySQL 8 または PostgreSQL 13+ を使い、ロードバランサーの後ろに複数レプリカを置きます。データベースのリースでリーダーを選び、予約公開とクリーンアップを担当させ、落ちれば別のレプリカが引き継ぎます。
-- **可観測性**：`/metrics` で Prometheus メトリクス、`/healthz` でヘルスチェック。コンソールでオンラインのインスタンスと使用中のバージョンを確認できます。
+- **可観測性**：`/metrics` で Prometheus メトリクス、`/livez`・`/readyz` でプローブ。コンソールでオンラインのインスタンスと使用中のバージョンを確認できます。
 - **エクスポートとインポート**：アプリ・環境単位で設定をファイルに書き出し、同じまたは別のインスタンスに取り込めます。誤って削除したアプリの復旧、クラスタの移行、災害対策に使えます。シークレットの値は既定では含まれず、パスフレーズで暗号化して書き出せます。インポートは事前確認ができ、承認や凍結のルールに従って公開します（[ガイド](docs/BACKUP.en.md)）。
 - **デプロイ例**：Docker、3 レプリカの docker-compose、Kubernetes マニフェスト。
 
@@ -273,7 +273,7 @@ export DBOLLO_MASTER_KEY=$(openssl rand -hex 32)                         # 全�
 - [ ] マスターキー（`master.key` ファイルまたは `DBOLLO_MASTER_KEY`）をバックアップするか、`-kms` で Vault / AWS KMS に置く。`-recovery-public-key` でオフラインのリカバリーキーも追加する。どちらもないと暗号化された機密設定は復号できない（[鍵管理](docs/KEYS.en.md)）
 - [ ] リバースプロキシで `/v1/watch` のバッファリングを無効にし（Nginx：`proxy_buffering off;`）、読み取りタイムアウトをサーバーの 20 秒ハートビートより長くする
 - [ ] PRO などの保護環境で公開承認を有効にし、必要に応じてリリースウィンドウを設定する
-- [ ] Prometheus で `/metrics` を収集し、ロードバランサーのヘルスチェックに `/healthz` を使う
+- [ ] Prometheus で `/metrics` を収集し、ロードバランサーのヘルスチェックに `/readyz`（Kubernetes の liveness は `/livez`）を使い、`dbollo_db_up` でアラートを出す
 - [ ] 高可用性が必要なら MySQL / PostgreSQL を使い、データベース自体もレプリケーションやマネージドサービスで冗長化する
 
 ### コンソールの開発
@@ -396,6 +396,7 @@ client, err := dbollo.New(dbollo.Options{
     CacheDir:   "/var/cache/dbollo",        // サーバーに届かないときに使うローカルキャッシュ
     MaxBackoff: 30 * time.Second,           // 再接続待ちの上限（デフォルト 30 秒）。接続できたらリセット
     IdleTimeout: 70 * time.Second,          // イベントストリームがこの時間無音なら再接続（デフォルト 70 秒、サーバーは 20 秒ごとにハートビート）。フリーズしたレプリカに捕まらないため
+    RefreshInterval: 5 * time.Minute,       // 定期的な取り直し（デフォルト 5 分、負の値で無効）。通知を取りこぼしても追いつく
 })
 if err != nil {
     log.Fatal(err)
@@ -535,6 +536,8 @@ API の一覧は[設計ドキュメント · API 一覧](docs/DESIGN.md#9-接口
 
 公開、グレーリリース、ロールバックの後、Dbollo は設定された URL に JSON を POST します。予約公開が実行されなかった場合（凍結やウィンドウで止められた、内容が古くなった）は `release.schedule-failed` / `release.schedule-stale` を送ります。
 
+> Webhook はデフォルトでパブリックアドレスにだけ送れます。自ホスト、内部ネットワーク、クラウドのメタデータアドレスは拒否され（作成時と毎回の接続時に確認）、リダイレクトにも従いません。受信先が内部にある場合は、サーバー管理者が `DBOLLO_WEBHOOK_ALLOW` でその範囲を許可します。
+
 | ヘッダー | 説明 |
 | --- | --- |
 | `X-Dbollo-Event` | イベント名。ボディの `event` と同じ（例：`release.publish`） |
@@ -566,12 +569,15 @@ Claude Desktop、Cursor、VS Code の設定、ツール一覧、マスクのル�
 | `-kms` | `DBOLLO_KMS` | | マスターキーを Vault または AWS KMS に置く：`vault-transit://KEY`、`vault-kv://PATH`、`awskms://KEY-ID または alias/NAME?region=R`。[鍵管理](docs/KEYS.en.md)を参照 |
 | `-previous-kms` | `DBOLLO_PREVIOUS_KMS` | | 以前のマスターキー。移行やリカバリーのときのアンラップにだけ使う |
 | `-recovery-public-key` | `DBOLLO_RECOVERY_PUBLIC_KEY` | | すべてのデータキーをラップする RSA 公開鍵ファイル。オフラインのリカバリー用（`dbollo keys gen-recovery-key`） |
-| `-node-id` | `DBOLLO_NODE_ID` | ホスト名 + ランダムな接尾辞 | `/api/cluster` と `/healthz` に表示されるレプリカ名 |
+| `-node-id` | `DBOLLO_NODE_ID` | ホスト名 + ランダムな接尾辞 | `/api/cluster` と `/readyz` に表示されるレプリカ名 |
 | `-advertise` | `DBOLLO_ADVERTISE` | | このレプリカの外部アドレス（表示専用） |
 | `-client-auth-default` | `DBOLLO_CLIENT_AUTH_DEFAULT` | `enforce` | モードを指定せずに作成したアプリのクライアント認証モード：`enforce`（トークン必須）、`warn`（トークンなしでも取得できるがコンソールで警告表示）、`off`。[ガイド](docs/CLIENT-AUTH.en.md) |
 | `-client-auth-min` | `DBOLLO_CLIENT_AUTH_MIN` | `off` | すべてのアプリに適用する最低モード。`warn` で全アプリのトークンなしクライアントを洗い出し、`enforce` で全体を強制 |
-| `-shutdown-delay` | `DBOLLO_SHUTDOWN_DELAY` | `0` | SIGTERM を受けたら `/healthz` を 503 にして新しい購読を断り、この時間だけ処理を続けてから購読を閉じて終了する。ロードバランサーが先にこのレプリカを外せるようにするため。Kubernetes マニフェストでは `5s` |
+| `-shutdown-delay` | `DBOLLO_SHUTDOWN_DELAY` | `0` | SIGTERM を受けたら `/readyz` を 503 にして新しい購読を断り、この時間だけ処理を続けてから購読を閉じて終了する。ロードバランサーが先にこのレプリカを外せるようにするため。Kubernetes マニフェストでは `5s` |
 | `-auth-config` | `DBOLLO_AUTH_CONFIG` | | シングルサインオン（OIDC / OAuth2、CAS、LDAP）の YAML 設定ファイル。秘密情報は `${環境変数}` と書ける。[docs/SSO.en.md](docs/SSO.en.md)（英語）を参照 |
+| `-trusted-proxies` | `DBOLLO_TRUSTED_PROXIES` | `127.0.0.0/8,::1/128` | ロードバランサー / リバースプロキシのアドレスまたは CIDR（カンマ区切り）。ここからのリクエストだけが `X-Forwarded-For` / `X-Real-IP` を設定でき、右から読んで最初のリストにないアドレスを使います。`none` はどのプロキシも信頼しません。ログイン制限はこのアドレスで数えるので、プロキシの後ろでは必ず設定してください |
+| `-webhook-allow` | `DBOLLO_WEBHOOK_ALLOW` | 空 | Webhook はデフォルトでパブリックアドレスにだけ送れます。自ホスト、内部ネットワーク、リンクローカル（クラウドのメタデータ `169.254.169.254` を含む）は拒否されます。内部の受信先はここにアドレスか範囲を列挙します（例 `10.20.0.0/16`）。`private` はすべての内部範囲を許可 |
+| `-db-wait` | `DBOLLO_DB_WAIT` | `0` | 起動時にデータベースへつながらなければバックオフ付きで再試行し、最大この時間待って終了します。`0` は待ち続けます。その間 `/livez` は 200、`/readyz` は 503 |
 | `-demo` | | `false` | 空のデータベースにデモデータを投入 |
 | `-version` | | | バージョンを表示 |
 | | `DBOLLO_ADMIN_PASSWORD` | ワンタイム（ログに出力） | 初回起動時に作成される admin のパスワード。未設定ならワンタイムパスワードをログに出力し、初回ログインで変更が必要（`-demo` は `admin123`） |
@@ -587,7 +593,7 @@ Claude Desktop、Cursor、VS Code の設定、ツール一覧、マスクのル�
 
 ## 運用
 
-- **ヘルスチェック**：`GET /healthz`。レプリカ名を `node` で返します。
+- **プローブ**：`GET /livez` はプロセスが応答するかだけを見ます（Kubernetes の liveness 用）。`GET /readyz` はレプリカの起動中（データベース待ち）と停止処理中だけ 503 です（readiness とロードバランサー用）。データベースが落ちても両方 200 のままで、レプリカはメモリ上の設定で応答を続け、本文の `db` は `down`、`dbollo_db_up` は 0 になります。このメトリクスでアラートを出してください。`/healthz` は既存のロードバランサー設定向けに `/readyz` と同じ動きをし、データベース停止で 503 を返したりエラー内容を返したりしなくなりました。
 - **メトリクス**：`GET /metrics`（Prometheus 形式）。リクエスト数、設定取得数、304 の回数、公開回数、プッシュイベント数、現在の購読接続数、Webhook の成功 / 失敗 / 配信待ち数。複数レプリカ時は `dbollo_leader` と `dbollo_cluster_events_received_total` も出ます。Go ランタイム指標：`go_goroutines`、`go_memstats_heap_inuse_bytes`、`go_memstats_sys_bytes`、`go_gc_cycles_total`、`go_gc_pause_seconds_total`、`go_gc_pause_max_recent_seconds`。
 - **クラスターの状態**：`GET /api/cluster`（管理者）で、レプリカ一覧、生存状態、現在のリーダー、購読接続数を確認できます。
 - **バックアップ**：SQLite はサーバーを止めてデータディレクトリをコピーするか、稼働中に `sqlite3 dbollo.db ".backup backup.db"` を実行します。MySQL / PostgreSQL はそれぞれのツールでバックアップし、マスターキーも保管してください。`dbollo export` / `dbollo import` でアプリ単位のエクスポートとインポートもできます。手順と復旧訓練は[ガイド](docs/BACKUP.en.md)を参照してください。

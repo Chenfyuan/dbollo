@@ -4,6 +4,24 @@
 
 ## [未发布]
 
+### 升级说明
+
+- **Kubernetes 探针要改。** 就绪探针改用 `/readyz`，存活探针改用 `/livez`（仓库里的 `deploy/kubernetes/dbollo.yaml` 已改好）。`/healthz` 保留，行为和 `/readyz` 相同：数据库断开时不再返回 503。原来靠 `/healthz` 发现数据库故障的，请改为对新指标 `dbollo_db_up` 告警
+- **放在负载均衡或反向代理后面时要配 `DBOLLO_TRUSTED_PROXIES`。** 默认只信任本机发来的 `X-Forwarded-For`。不配的话，所有用户在登录限流里共用代理的地址，30 次输错就会让经这个代理的登录都被限流 15 分钟；服务端日志会提示哪个地址发来了转发头但没被信任
+- **投递到内网的 Webhook 要放行。** Webhook 默认只能投递到公网地址；已有的指向内网、本机的 Webhook 升级后投递会失败，失败原因写明被拦截。请用 `DBOLLO_WEBHOOK_ALLOW` 放行接收方所在网段
+
+### 修复
+
+- 数据库断开时，按自带 K8s 清单部署的副本会被全部摘掉、随后被反复重启：`/healthz` 每次都 ping 数据库，就绪和存活探针又都指向它。现在拆成 `/livez`（进程在响应即可）和 `/readyz`（只在启动等数据库和下线时 503），数据库断开时副本继续用内存里的配置服务；探针返回体只给出 `db: up / down`，不再把数据库用户名、库名、地址返回给不需要登录的调用方。新指标 `dbollo_db_up`
+- 数据库连不上时新副本直接退出：现在先监听端口（`/livez` 200、`/readyz` 503），带退避和随机抖动重试连接（1 秒起、最长 30 秒），`-db-wait` / `DBOLLO_DB_WAIT` 可设上限，默认一直等
+- Go SDK 收到变更通知后，如果重新拉取失败（比如请求正好落在刚挂掉的副本上），只记一行日志就跳过，之后一直停在旧配置、还显示已连接。审查实测 1500 个客户端里有 247 个这样。现在快速重试 3 次，仍失败就断开重连，服务端看到旧版本号会重新通知；新增 `Options.RefreshInterval`（默认 5 分钟，负数关闭）定时兜底拉取；重连等待加最多 20% 的随机抖动。Java、Python、Node.js SDK 本来就是失败后重连并定时兜底，这次用同样的故障注入复核过
+- 登录限流取 `X-Forwarded-For` 的第一个值，客户端换着写就能无限次猜密码。现在只有 `-trusted-proxies` / `DBOLLO_TRUSTED_PROXIES` 里的代理发来的转发头才算数，并从右往左取第一个不可信的地址；另外每个副本每秒最多校验 20 次密码（突发 40），超出返回 429，防止密码校验耗光 CPU。灰度规则用的客户端地址同样改为按可信代理取（SDK 主动声明的 `ip` 参数仍然有效）
+- 应用负责人可以把 Webhook 指向本机、内网或云元数据地址，让服务端去访问并在投递记录里看到返回内容。现在默认只能投递到公网地址，建 Webhook 时和建立连接时都检查（防 DNS 重绑定），不跟随重定向；内网接收方用 `-webhook-allow` / `DBOLLO_WEBHOOK_ALLOW` 放行；接收方返回的内容只有管理员能看到
+
+### 新增参数
+
+- `-trusted-proxies` / `DBOLLO_TRUSTED_PROXIES`、`-webhook-allow` / `DBOLLO_WEBHOOK_ALLOW`、`-db-wait` / `DBOLLO_DB_WAIT`；新接口 `GET /livez`、`GET /readyz`；新指标 `dbollo_db_up`；Go SDK `Options.RefreshInterval`
+
 ### 新增
 
 - 导出导入（逻辑备份）：按应用、按环境把配置导出成一个带格式版本号的 JSON 文件，导入到同一套或另一套 Dbollo，用于误删一个应用后找回、搬迁到新集群和灾备。导出内容包括应用、命名空间（格式、Schema、审批、公共与关联）、各环境各集群的当前发布版本和备注、可选的未发布草稿、成员和环境授权、发布窗口；令牌、Webhook、发布历史、灰度、审批记录、会话和审计日志不导出。说明和恢复演练步骤见 [docs/BACKUP.md](docs/BACKUP.md)（英文版 `docs/BACKUP.en.md`）
