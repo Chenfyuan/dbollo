@@ -92,10 +92,12 @@ npm 要求包已经存在才能配置 Trusted Publisher，所以第一次要用�
 
 只想用 ghcr.io 就跳过这步。想同时推到 Docker Hub：
 
-1. 登录 <https://hub.docker.com>，**Account settings → Personal access tokens → Generate new token**，权限选 **Read & Write**。
+1. 登录 <https://hub.docker.com>，**Account settings → Personal access tokens → Generate new token**，权限选 **Read, Write, Delete**。只推镜像用 Read & Write 就够，但同步镜像页描述（见下）需要 Read, Write, Delete。
 2. 存成 GitHub Secrets：`DOCKERHUB_USERNAME`（你的 Docker Hub 用户名）和 `DOCKERHUB_TOKEN`（刚生成的令牌）。
 
 配了这两个 Secret，工作流会同时推 `docker.io/<用户名>/dbollo`；没配就只推 ghcr.io。
+
+镜像页的介绍（Overview）和简短描述来自 [docs/DOCKERHUB.md](DOCKERHUB.md)，由 [Docker Hub description 工作流](../.github/workflows/dockerhub-description.yml) 同步：改了这个文件并推到 main 时自动运行，也可以在 **Actions → Docker Hub description → Run workflow** 手动运行。主 README 超过 Docker Hub 25,000 字节的上限，所以单独维护这份精简版。
 
 ### 6. 发布审批（可选）
 
