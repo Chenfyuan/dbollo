@@ -13,6 +13,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
+import { GateSection, rolloutLine } from './MetricGate'
 
 type Tab = 'items' | 'history' | 'gray' | 'instances' | 'settings'
 
@@ -41,6 +42,7 @@ export default function NamespacePanel({ scope, onNamespaceChanged }: { scope: S
       {s.gray && (
         <Banner tone="amber" actions={<Button size="sm" variant="outline" onClick={() => setTab('gray')}>管理灰度</Button>}>
           灰度中：<b className="font-semibold">v{s.gray.version}</b> 正在对 <b className="font-semibold">{grayText(s.gray.rules)}</b> 生效，已命中 {s.gray.instances} 个实例。
+          {s.rollout && <span className="ml-1">{rolloutLine(s.rollout)}。</span>}
         </Banner>
       )}
       {s.schedule && <ScheduleBanner s={s} onChanged={reload} />}
@@ -638,7 +640,14 @@ function GrayPanel({ s, base, canEdit, onChanged }: { s: State; base: string; ca
   const [gate, setGate] = useState(s.gate)
   const { busy, run } = useAction()
   const onGate = (e: unknown) => { if (e instanceof ApiError && e.gate) setGate(e.gate) }
-  if (!g || !rules) return <Empty icon="gray" title="当前没有进行中的灰度">发布时勾选「灰度发布」，可以按比例、IP 网段或实例标签让一部分实例先拿到新配置。</Empty>
+  // the automatic rollout changes the rules in the background
+  useEffect(() => { if (g) setRules({ ...g.rules, ips: g.rules.ips || [], labels: g.rules.labels || [] }) }, [g?.id, g?.updatedAt, g?.rules.percent]) // eslint-disable-line
+  if (!g || !rules) return (
+    <div className="p-5">
+      <Empty icon="gray" title="当前没有进行中的灰度" className="py-8">发布时勾选「灰度发布」，可以按比例、IP 网段或实例标签让一部分实例先拿到新配置。启用指标门禁后，灰度期间会按指标自动判断好坏，还可以自动分步放量。</Empty>
+      <GateSection s={s} base={base} onChanged={onChanged} />
+    </div>
+  )
   const pct = s.instances > 0 ? Math.min(100, (g.instances / s.instances) * 100) : 0
   return (
     <div className="p-5">
@@ -674,6 +683,7 @@ function GrayPanel({ s, base, canEdit, onChanged }: { s: State; base: string; ca
       </div>
       <SectionTitle className="mt-6">灰度内容（相对线上版本）</SectionTitle>
       {diff.data ? <DiffView changes={diff.data} /> : <Skeleton className="h-16 rounded-lg" />}
+      <GateSection s={s} base={base} onChanged={onChanged} />
       {confirm === 'promote' && <Confirm title={`把 v${g.version} 全量发布？`} body={gate && !gate.open ? (gateBlocks(gate, ov) ? gateText(gate) + ' 请先在上方勾选紧急发布并填写原因。' : `紧急发布：${ov.emergencyReason}。所有实例都会拿到灰度版本的配置，灰度结束。`) : '所有实例都会拿到灰度版本的配置，灰度结束。'} okText="全量发布"
         onOk={() => { if (gateBlocks(gate, ov)) return; return run(() => post(base + '/gray/promote', ov), '已全量发布').then(onChanged).catch(onGate) }} onClose={() => setConfirm(null)} />}
       {confirm === 'abort' && <Confirm title="撤销这次灰度？" body="灰度实例会立刻回到线上版本，灰度版本保留在历史里。" danger okText="撤销灰度"

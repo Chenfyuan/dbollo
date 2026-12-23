@@ -19,7 +19,7 @@ export interface Release { id: number; scope: Scope; version: number; title: str
 export interface GrayRules { ips: string[]; labels: string[]; percent: number }
 export interface Gray { id: number; status: string; rules: GrayRules; releaseId: number; version: number; createdBy: string; createdAt: string; updatedAt: string; instances: number }
 export interface ChangeRequest { id: number; scope: Scope; title: string; description: string; status: 'open' | 'approved' | 'rejected' | 'closed' | 'stale'; author: string; reviewer: string; reviewComment: string; baseReleaseId?: number; releaseId?: number; gray?: GrayRules; createdAt: string; updatedAt: string; changes?: Change[]; canReview: boolean; scheduledAt?: string; grayStrategy?: string; scheduleId?: number }
-export interface State { namespace: Namespace; scope: Scope; role: string; items: Item[]; head: Release | null; changes: Change[]; issues: Issue[]; gray: Gray | null; pendingRequest: ChangeRequest | null; instances: number; fallback: boolean; releases: number; envProtected: boolean; link?: LinkLayer; consumers?: string[]; schedule?: Schedule; gate?: Gate }
+export interface State { namespace: Namespace; scope: Scope; role: string; items: Item[]; head: Release | null; changes: Change[]; issues: Issue[]; gray: Gray | null; pendingRequest: ChangeRequest | null; instances: number; fallback: boolean; releases: number; envProtected: boolean; link?: LinkLayer; consumers?: string[]; schedule?: Schedule; gate?: Gate; rollout?: Rollout }
 export interface Instance { id: string; ip: string; labels: string[]; releaseId: number; version: number; gray: boolean; watching: boolean; anonymous: boolean; lastSeen: string }
 export interface Member { username: string; display: string; role: string; envRoles: Record<string, string>; disabled?: boolean }
 export interface User { username: string; display: string; admin: boolean; source?: string; createdAt: string; disabled?: boolean; locked?: boolean; lockedUntil?: string; mustChangePassword?: boolean; lastLoginAt?: string }
@@ -40,6 +40,16 @@ export interface Freeze { id: number; app: string; env: string; startAt: string;
 export interface Gate { open: boolean; kind?: 'window' | 'freeze'; message?: string; freeze?: Freeze; nextOpen?: string; canOverride: boolean }
 export type ScheduleStatus = 'pending' | 'running' | 'done' | 'failed' | 'stale' | 'cancelled'
 export interface Schedule { id: number; scope: Scope; status: ScheduleStatus; runAt: string; title: string; comment: string; gray?: GrayRules; grayStrategy: string; baseReleaseId?: number; requestId?: number; releaseId?: number; message: string; createdBy: string; createdAt: string; updatedAt: string; changes?: Change[]; canCancel: boolean }
+// Metric gate (1.4): checks evaluated while a gray release runs, and the
+// automatic rollout that raises the gray step by step.
+export interface MetricCheck { name: string; query: string; op: '<' | '<=' | '>' | '>='; threshold: number }
+export interface MetricGate { app: string; env: string; namespace: string; enabled: boolean; source: string; checks: MetricCheck[]; alerts: boolean; interval: number; failAfter: number; onFail: 'abort' | 'pause'; unknownTimeout: number; steps: number[]; observe: number; minPasses: number; updatedBy?: string; updatedAt?: string }
+export type GateResult = 'pass' | 'fail' | 'unknown'
+export interface CheckResult { name: string; op?: string; threshold: number; value?: number; result: GateResult; error?: string }
+export interface GateEval { id?: number; rolloutId?: number; at: string; result: GateResult; checks: CheckResult[]; alerts?: string[]; action?: string; message?: string; grayInstances: number }
+export type RolloutStatus = 'running' | 'paused' | 'succeeded' | 'aborted' | 'ended'
+export interface Rollout { id: number; scope: Scope; grayId: number; releaseId: number; version: number; mode: 'watch' | 'auto'; status: RolloutStatus; steps: number[]; step: number; percent: number; observe: number; minPasses: number; passes: number; fails: number; stepStartedAt: string; nextStepAt?: string; unknownSince?: string; lastEvalAt?: string; lastResult: GateResult | ''; message: string; createdBy: string; createdAt: string; updatedAt: string }
+export interface RolloutState { gate: MetricGate; sources: { name: string; kind: string }[]; rollout: Rollout | null; evals: GateEval[]; canEdit: boolean; canDrive: boolean }
 // Override lets an owner (or an admin, for a global freeze) publish outside a
 // release window or during a freeze; the reason goes into the audit log.
 export interface Override { emergency?: boolean; emergencyReason?: string }

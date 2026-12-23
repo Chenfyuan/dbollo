@@ -427,6 +427,22 @@ func (s *Service) StartScheduler(interval time.Duration) {
 			}
 		}
 	}()
+	// The metric gate has its own loop: a slow metric source must not
+	// delay scheduled releases.
+	go func() {
+		t := time.NewTicker(interval)
+		defer t.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-t.C:
+				if s.IsLeader() {
+					s.RunGates(s.now())
+				}
+			}
+		}
+	}()
 }
 
 // StopScheduler stops the background scheduler, if running.

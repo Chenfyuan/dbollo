@@ -434,6 +434,71 @@ func (h *Server) routes() {
 	m.HandleFunc("POST "+base+"/gray/abort", a(func(w http.ResponseWriter, r *http.Request) {
 		respond(w, map[string]bool{"ok": true}, h.S.AbortGray(principal(r), scope(r)))
 	}))
+	// metric gate and automatic rollout
+	m.HandleFunc("GET "+base+"/rollout", a(func(w http.ResponseWriter, r *http.Request) {
+		x, err := h.S.GetRolloutState(principal(r), scope(r))
+		respond(w, x, err)
+	}))
+	m.HandleFunc("PUT "+base+"/metric-gate", a(func(w http.ResponseWriter, r *http.Request) {
+		var in core.MetricGate
+		if !decode(w, r, &in) {
+			return
+		}
+		x, err := h.S.SetMetricGate(principal(r), scope(r), in)
+		respond(w, x, err)
+	}))
+	m.HandleFunc("POST "+base+"/metric-gate/test", a(func(w http.ResponseWriter, r *http.Request) {
+		var in core.MetricGate
+		if !decode(w, r, &in) {
+			return
+		}
+		x, err := h.S.TestMetricGate(principal(r), scope(r), in)
+		respond(w, x, err)
+	}))
+	m.HandleFunc("POST "+base+"/rollout", a(func(w http.ResponseWriter, r *http.Request) {
+		var in core.RolloutInput
+		if !decode(w, r, &in) {
+			return
+		}
+		x, err := h.S.StartRollout(principal(r), scope(r), in)
+		respond(w, x, err)
+	}))
+	m.HandleFunc("POST "+base+"/rollout/{action}", a(func(w http.ResponseWriter, r *http.Request) {
+		var x *core.Rollout
+		var err error
+		switch r.PathValue("action") {
+		case "pause":
+			x, err = h.S.PauseRollout(principal(r), scope(r))
+		case "resume":
+			x, err = h.S.ResumeRollout(principal(r), scope(r))
+		case "stop":
+			x, err = h.S.StopRollout(principal(r), scope(r))
+		default:
+			err = core.ErrNotFound
+		}
+		respond(w, x, err)
+	}))
+	// Alertmanager webhook receiver: an "alerts" token of the app, as a
+	// bearer token (http_config.authorization in Alertmanager).
+	m.HandleFunc("POST /api/alerts", func(w http.ResponseWriter, r *http.Request) {
+		tok := ""
+		if a := r.Header.Get("Authorization"); strings.HasPrefix(a, "Bearer ") {
+			tok = strings.TrimPrefix(a, "Bearer ")
+		}
+		p, err := h.S.AlertTokenPrincipal(tok)
+		if err != nil {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "需要应用的 alerts 令牌"})
+			return
+		}
+		var in struct {
+			Alerts []core.Alert `json:"alerts"`
+		}
+		if !decode(w, r, &in) {
+			return
+		}
+		x, err := h.S.ReceiveAlerts(p, in.Alerts)
+		respond(w, x, err)
+	})
 	m.HandleFunc("GET "+base+"/gate", a(func(w http.ResponseWriter, r *http.Request) {
 		x, err := h.S.ReleaseGate(principal(r), scope(r))
 		respond(w, x, err)
@@ -775,6 +840,11 @@ func (h *Server) metrics(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintf(w, "# TYPE dbollo_leader gauge\ndbollo_leader %d\n", leader)
 	fmt.Fprintf(w, "# HELP dbollo_db_up Whether this replica reached its database within %s.\n# TYPE dbollo_db_up gauge\ndbollo_db_up %d\n", dbPingTimeout, b2i(h.dbUp(r.Context())))
 	fmt.Fprintf(w, "# TYPE dbollo_cluster_events_received_total counter\ndbollo_cluster_events_received_total %d\n", h.S.EventsReceived())
+	fmt.Fprintf(w, "# HELP dbollo_gate_evaluations_total Metric gate evaluations, by result.\n# TYPE dbollo_gate_evaluations_total counter\n")
+	fmt.Fprintf(w, "dbollo_gate_evaluations_total{result=\"fail\"} %d\n", m.GateFails.Load())
+	fmt.Fprintf(w, "dbollo_gate_evaluations_total{result=\"unknown\"} %d\n", m.GateUnknown.Load())
+	fmt.Fprintf(w, "dbollo_gate_evaluations_total{result=\"pass\"} %d\n", m.GateEvals.Load()-m.GateFails.Load()-m.GateUnknown.Load())
+	fmt.Fprintf(w, "# HELP dbollo_gate_aborts_total Gray releases the metric gate aborted.\n# TYPE dbollo_gate_aborts_total counter\ndbollo_gate_aborts_total %d\n", m.GateAborts.Load())
 	writeRuntimeMetrics(w)
 }
 
@@ -854,6 +924,7 @@ func writeErr(w http.ResponseWriter, err error) {
 	var br *core.BadRequest
 	var ce *core.ConflictError
 	var ge *core.GateError
+	var fe *core.Forbidden
 	switch {
 	case errors.As(err, &ge):
 		writeJSON(w, 409, map[string]any{"error": ge.Gate.Message, "gate": ge.Gate})
@@ -863,6 +934,8 @@ func writeErr(w http.ResponseWriter, err error) {
 		writeJSON(w, 409, map[string]string{"error": ce.Msg})
 	case errors.Is(err, core.ErrNotFound):
 		writeJSON(w, 404, map[string]string{"error": "资源不存在"})
+	case errors.As(err, &fe):
+		writeJSON(w, 403, map[string]string{"error": fe.Msg})
 	case errors.Is(err, core.ErrForbidden):
 		writeJSON(w, 403, map[string]string{"error": "没有权限执行此操作"})
 	default:

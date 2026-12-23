@@ -524,6 +524,7 @@ type State struct {
 	Consumers      []string          `json:"consumers,omitempty"` // public namespaces: apps that associated it
 	Schedule       *Schedule         `json:"schedule"`            // pending scheduled release
 	Gate           *Gate             `json:"gate"`                // whether a release may go out now
+	Rollout        *Rollout          `json:"rollout,omitempty"`   // metric gate watch / automatic rollout of the gray
 	Extra          map[string]string `json:"-"`
 }
 
@@ -608,6 +609,7 @@ func (s *Service) NamespaceState(p *Principal, sc Scope) (*State, error) {
 		st.Head.Content = nil
 	}
 	st.Gray, _ = s.activeGray(s.DB, sc)
+	st.Rollout, _ = s.rolloutForGray(s.DB, st.Gray)
 	st.PendingRequest, _ = s.openRequest(sc)
 	st.Schedule, _ = s.pendingSchedule(sc)
 	if st.Gate, err = s.gateAt(p, sc, s.now()); err != nil {
@@ -1087,6 +1089,11 @@ func (s *Service) doPublish(p *Principal, sc Scope, in PublishInput, load releas
 func (s *Service) endGrayFor(tx *Tx, sc Scope, strategy string) (bool, error) {
 	if strategy != GrayEnd {
 		return false, nil
+	}
+	if _, err := tx.Exec(`UPDATE rollouts SET status = 'ended', message = '全量发布时选择了结束灰度', rev = rev + 1, updated_at = ?
+		WHERE status IN ('running','paused') AND gray_id IN (SELECT id FROM grays WHERE app_id = ? AND env = ? AND cluster = ? AND ns = ? AND status = 'active')`,
+		s.ts(), sc.App, sc.Env, sc.Cluster, sc.NS); err != nil {
+		return false, err
 	}
 	res, err := tx.Exec(`UPDATE grays SET status = 'aborted', updated_at = ? WHERE app_id = ? AND env = ? AND cluster = ? AND ns = ? AND status = 'active'`,
 		s.ts(), sc.App, sc.Env, sc.Cluster, sc.NS)

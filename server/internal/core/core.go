@@ -29,6 +29,12 @@ var (
 	ErrForbidden = errors.New("forbidden")
 )
 
+// Forbidden is a 403 that says why.
+type Forbidden struct{ Msg string }
+
+func (e *Forbidden) Error() string        { return e.Msg }
+func (e *Forbidden) Is(target error) bool { return target == ErrForbidden }
+
 // ConflictError is a 409: the request is valid but the state does not allow it.
 type ConflictError struct{ Msg string }
 
@@ -61,6 +67,7 @@ const (
 	ScopeClient    = "client"        // read configs through /v1
 	ScopeOpenRead  = "openapi:read"  // read the management API for one app
 	ScopeOpenWrite = "openapi:write" // edit and publish through the management API
+	ScopeAlerts    = "alerts"        // only post alerts for the metric gate (Alertmanager)
 )
 
 // Principal is who is acting: a console user or an API token.
@@ -109,6 +116,10 @@ type Service struct {
 	loads      flight
 	opt        Options
 
+	sources map[string]MetricSource // metric gate sources, by name
+	srcMu   sync.RWMutex
+	gates   gateRunner
+
 	// hook, when a test sets it, runs at named points between the checks
 	// an operation makes and the transaction that acts on them, so tests
 	// can interleave replicas deterministically.
@@ -133,6 +144,12 @@ type Metrics struct {
 	// mode, and those of them rejected (enforce)
 	Unauthenticated atomic.Int64
 	Rejected        atomic.Int64
+	// metric gate evaluations, those that failed or had no answer, and
+	// gray releases the gate aborted
+	GateEvals   atomic.Int64
+	GateFails   atomic.Int64
+	GateUnknown atomic.Int64
+	GateAborts  atomic.Int64
 }
 
 // New builds the service and bootstraps default data.
@@ -156,6 +173,9 @@ func NewWithOptions(db *DB, c *secure.Cipher, opt Options) (*Service, error) {
 		return nil, err
 	}
 	s.egress = eg
+	if err := s.initMetricSources(opt.MetricSources); err != nil {
+		return nil, err
+	}
 	if err := db.WithInitLock(s.bootstrap); err != nil {
 		return nil, err
 	}
@@ -1192,7 +1212,7 @@ func (s *Service) DeleteNamespace(p *Principal, app, name string) error {
 		return err
 	}
 	defer tx.Rollback()
-	for _, t := range []string{"items", "heads", "grays", "change_requests", "releases", "schedules"} {
+	for _, t := range []string{"items", "heads", "grays", "change_requests", "releases", "schedules", "rollouts", "metric_gates", "gate_alerts"} {
 		if _, err := tx.Exec(`DELETE FROM `+t+` WHERE app_id = ? AND ns = ?`, app, name); err != nil {
 			return err
 		}

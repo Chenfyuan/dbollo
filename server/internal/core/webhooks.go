@@ -93,7 +93,10 @@ type WebhookPayload struct {
 	Version   int64  `json:"version,omitempty"`
 	Title     string `json:"title,omitempty"`
 	Operator  string `json:"operator,omitempty"`
-	Time      string `json:"time"`
+	// metric gate and rollout events: the gray's percentage and what happened
+	Percent int    `json:"percent,omitempty"`
+	Message string `json:"message,omitempty"`
+	Time    string `json:"time"`
 }
 
 // execQueryer is a *DB or a *Tx.
@@ -106,6 +109,16 @@ type execQueryer interface {
 // Call it inside the transaction that makes the change; an error should
 // abort that transaction.
 func (s *Service) enqueueWebhooks(x execQueryer, sc Scope, kind string, r *Release) error {
+	return s.enqueueEvent(x, sc, kind, r, hookExtra{})
+}
+
+// hookExtra carries the fields only gate and rollout events have.
+type hookExtra struct {
+	Percent int
+	Message string
+}
+
+func (s *Service) enqueueEvent(x execQueryer, sc Scope, kind string, r *Release, ex hookExtra) error {
 	rows, err := x.Query(`SELECT id FROM webhooks WHERE app_id = ? AND enabled = 1 ORDER BY id`, sc.App)
 	if err != nil {
 		return err
@@ -125,7 +138,7 @@ func (s *Service) enqueueWebhooks(x execQueryer, sc Scope, kind string, r *Relea
 	if len(ids) == 0 {
 		return nil
 	}
-	pl := WebhookPayload{Event: "release." + kind, App: sc.App, Env: sc.Env, Cluster: sc.Cluster, Namespace: sc.NS, Time: s.ts()}
+	pl := WebhookPayload{Event: "release." + kind, App: sc.App, Env: sc.Env, Cluster: sc.Cluster, Namespace: sc.NS, Percent: ex.Percent, Message: ex.Message, Time: s.ts()}
 	if r != nil {
 		pl.ReleaseID, pl.Version, pl.Title, pl.Operator = r.ID, r.Version, r.Title, r.CreatedBy
 	}

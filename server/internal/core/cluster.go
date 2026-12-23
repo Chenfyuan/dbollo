@@ -47,6 +47,10 @@ type Options struct {
 	// overrides DBOLLO_WEBHOOK_ALLOW.
 	WebhookAllow string
 
+	// MetricSources are the sources metric gates may query (Prometheus);
+	// see LoadMetricSources.
+	MetricSources []MetricSourceConfig
+
 	hooks hookOptions // webhook delivery timing; tests shorten it
 }
 

@@ -59,6 +59,8 @@ func main() {
 	dbWait := flag.Duration("db-wait", envDuration("DBOLLO_DB_WAIT", 0), "at startup, keep retrying an unreachable database this long before exiting (0: until it answers); /livez answers meanwhile")
 	trusted := flag.String("trusted-proxies", envOr("DBOLLO_TRUSTED_PROXIES", httpapi.DefaultTrustedProxies), "comma separated addresses or CIDR ranges of the load balancers / reverse proxies whose X-Forwarded-For and X-Real-IP are believed (none: trust no proxy)")
 	webhookAllow := flag.String("webhook-allow", envOr("DBOLLO_WEBHOOK_ALLOW", ""), "addresses or CIDR ranges webhooks may reach besides public addresses, e.g. 10.20.0.0/16 (private: all internal ranges); by default this host, internal networks and cloud metadata addresses are refused")
+	metricSources := flag.String("metric-sources", envOr("DBOLLO_METRIC_SOURCES", ""), "YAML file listing the metric sources (Prometheus) metric gates may query; see docs/GATES.md")
+	promURL := flag.String("prometheus-url", envOr("DBOLLO_PROMETHEUS_URL", ""), "Prometheus base URL used as the \"default\" metric source of metric gates, e.g. http://prometheus:9090")
 	demo := flag.Bool("demo", false, "load sample apps into an empty instance")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
@@ -82,6 +84,13 @@ func main() {
 			log.Printf("single sign-on: %s (%s, %s)", p.ID, p.Type, p.Name)
 		}
 		log.Printf("single sign-on: password login for %s", ssoConf.PasswordLogin)
+	}
+	sources, err := core.LoadMetricSources(*metricSources, *promURL)
+	if err != nil {
+		log.Fatal(err)
+	}
+	for _, c := range sources {
+		log.Printf("metric gate source: %s (%s)", c.Name, core.RedactDSN(c.URL))
 	}
 	proxies, err := httpapi.ParseTrustedProxies(*trusted)
 	if err != nil {
@@ -126,7 +135,7 @@ func main() {
 		if db, ring, where, err = st.openWith(context.Background(), kopt); err != nil {
 			return err
 		}
-		svc, err = core.NewWithOptions(db, ring.Cipher(), core.Options{NodeID: *nodeID, Addr: *advertise, Version: version, ClientAuth: policy, DemoAdmin: *demo, Keyring: ring, WebhookAllow: *webhookAllow})
+		svc, err = core.NewWithOptions(db, ring.Cipher(), core.Options{NodeID: *nodeID, Addr: *advertise, Version: version, ClientAuth: policy, DemoAdmin: *demo, Keyring: ring, WebhookAllow: *webhookAllow, MetricSources: sources})
 		if err != nil {
 			db.Close()
 		}

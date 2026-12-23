@@ -60,9 +60,9 @@ func (s *Service) CreateToken(p *Principal, app, name, scope, env string) (*Toke
 		return nil, ErrForbidden
 	}
 	switch scope {
-	case ScopeClient, ScopeOpenRead, ScopeOpenWrite:
+	case ScopeClient, ScopeOpenRead, ScopeOpenWrite, ScopeAlerts:
 	default:
-		return nil, bad("scope 只能是 client、openapi:read 或 openapi:write")
+		return nil, bad("scope 只能是 client、openapi:read、openapi:write 或 alerts")
 	}
 	if env != "" && !s.envExists(env) {
 		return nil, bad("环境 %s 不存在", env)
@@ -103,6 +103,19 @@ func (s *Service) TokenPrincipal(tok string) (*Principal, error) {
 	h := secure.HashToken(tok)
 	err := s.DB.QueryRow(`SELECT app_id, name, scope, env FROM tokens WHERE hash = ?`, h).Scan(&app, &name, &scope, &env)
 	if err != nil || (scope != ScopeOpenRead && scope != ScopeOpenWrite) {
+		return nil, ErrForbidden
+	}
+	s.touchToken(h)
+	return &Principal{User: "token:" + name, Display: name, TokenApp: app, Scope: scope, TokenEnv: env}, nil
+}
+
+// AlertTokenPrincipal turns an alerts token into a principal. Such a token
+// can only post alerts; the management API refuses it.
+func (s *Service) AlertTokenPrincipal(tok string) (*Principal, error) {
+	var app, name, scope, env string
+	h := secure.HashToken(tok)
+	err := s.DB.QueryRow(`SELECT app_id, name, scope, env FROM tokens WHERE hash = ?`, h).Scan(&app, &name, &scope, &env)
+	if err != nil || scope != ScopeAlerts {
 		return nil, ErrForbidden
 	}
 	s.touchToken(h)

@@ -220,7 +220,7 @@ function EnvGrants({ app, member: m, envs, onChanged, onClose }: { app: string; 
   )
 }
 
-const scopeName: Record<string, string> = { client: '客户端读取配置', 'openapi:read': 'Open API 只读', 'openapi:write': 'Open API 读写与发布' }
+const scopeName: Record<string, string> = { client: '客户端读取配置', 'openapi:read': 'Open API 只读', 'openapi:write': 'Open API 读写与发布', alerts: '接收告警（指标门禁）' }
 
 function Tokens({ app, isOwner, info }: { app: string; isOwner: boolean; info?: App }) {
   const list = useLoad(() => get<Token[]>(`/api/apps/${enc(app)}/tokens`), [app])

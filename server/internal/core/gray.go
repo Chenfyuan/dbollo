@@ -141,8 +141,10 @@ func (s *Service) upsertGray(tx *Tx, sc Scope, rules *GrayRules, releaseID int64
 		return err
 	}
 	if g != nil {
-		_, err = tx.Exec(`UPDATE grays SET rules = ?, release_id = ?, updated_at = ? WHERE id = ?`, string(rb), releaseID, now, g.ID)
-		return err
+		if _, err = tx.Exec(`UPDATE grays SET rules = ?, release_id = ?, updated_at = ? WHERE id = ?`, string(rb), releaseID, now, g.ID); err != nil {
+			return err
+		}
+		return s.endRollouts(tx, g.ID, releaseID, "灰度由 "+actor+" 重新发布，原来的门禁观察和自动放量已结束")
 	}
 	_, err = tx.Exec(`INSERT INTO grays(app_id, env, cluster, ns, status, rules, release_id, created_by, created_at, updated_at) VALUES(?,?,?,?, 'active', ?,?,?,?,?)`,
 		sc.App, sc.Env, sc.Cluster, sc.NS, string(rb), releaseID, actor, now, now)
@@ -180,13 +182,17 @@ func (s *Service) UpdateGrayRules(p *Principal, sc Scope, rules GrayRules, ov Ov
 	if _, err := tx.Exec(`UPDATE grays SET rules = ?, updated_at = ? WHERE id = ?`, string(rb), s.ts(), g.ID); err != nil {
 		return err
 	}
+	paused, err := s.pauseRolloutFor(tx, g.ID, "灰度规则被 "+p.Name()+" 手动修改，自动放量已暂停，确认后可以继续")
+	if err != nil {
+		return err
+	}
 	if err := s.enqueueWebhooks(tx, sc, "gray", nil); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	s.audit(p, "gray.rules", sc, map[string]any{"from": g.Rules, "to": rules})
+	s.audit(p, "gray.rules", sc, map[string]any{"from": g.Rules, "to": rules, "rolloutPaused": paused})
 	s.released(sc, "gray", nil)
 	return nil
 }
@@ -238,6 +244,9 @@ func (s *Service) PromoteGray(p *Principal, sc Scope, ov Override) (*Release, er
 	if _, err := tx.Exec(`UPDATE grays SET status = 'promoted', updated_at = ? WHERE id = ?`, s.ts(), g.ID); err != nil {
 		return nil, err
 	}
+	if err := s.endRollouts(tx, g.ID, 0, "由 "+p.Name()+" 手动全量"); err != nil {
+		return nil, err
+	}
 	if err := s.enqueueWebhooks(tx, sc, "promote", r); err != nil {
 		return nil, err
 	}
@@ -270,6 +279,9 @@ func (s *Service) AbortGray(p *Principal, sc Scope) error {
 		return err
 	}
 	if _, err := tx.Exec(`UPDATE grays SET status = 'aborted', updated_at = ? WHERE id = ?`, s.ts(), g.ID); err != nil {
+		return err
+	}
+	if err := s.endRollouts(tx, g.ID, 0, "由 "+p.Name()+" 手动撤销灰度"); err != nil {
 		return err
 	}
 	if err := s.enqueueWebhooks(tx, sc, "abort", nil); err != nil {
