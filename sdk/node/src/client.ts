@@ -109,6 +109,17 @@ function errorMessage(body: string): string {
   return body.trim().slice(0, 200);
 }
 
+/** Quick re-fetches after a change notification before reconnecting. */
+const REFETCH_TRIES = 3;
+const REFETCH_WAIT_MS = 200;
+
+/** A change notification named a release the server's answer does not have yet. */
+class BehindError extends DbolloError {
+  constructor(ns: string, want: number) {
+    super(`dbollo: ${ns}: the server answered with the release this client already has, not the notified release ${want}`);
+  }
+}
+
 function jitter(ms: number): number {
   return ms + Math.random() * Math.max(1, ms / 5);
 }
@@ -574,13 +585,22 @@ export class DbolloClient {
   }
 
   /** Fetch and apply under one lock so an older response never overwrites a newer one. */
-  private refreshNamespace(ns: string): Promise<void> {
+  /**
+   * Fetches and applies a namespace. With `want` (the release a change
+   * notification named), an answer that is still the release this client
+   * has is not accepted: it came from a replica that has not heard of the
+   * release yet, and BehindError is thrown instead.
+   */
+  private refreshNamespace(ns: string, want = 0): Promise<void> {
     return this.refreshLock.run(async () => {
       const s = await this.fetchNamespace(ns, true);
+      const cur = this.snaps.get(ns);
+      if (want && cur && cur.releaseId !== want && (s ? s.releaseId === cur.releaseId : true)) {
+        throw new BehindError(ns, want);
+      }
       if (s) {
         this.apply(s);
       } else {
-        const cur = this.snaps.get(ns);
         if (cur?.fromCache) this.snaps.set(ns, makeSnapshot({ ...cur, fromCache: false }));
       }
     });
@@ -781,9 +801,11 @@ export class DbolloClient {
   }
 
   /**
-   * Re-fetches the namespaces a notification names. A failed fetch is
-   * re-thrown so the stream reconnects and the server, which then sees the
-   * older release id again, sends the notification again.
+   * Re-fetches the namespaces a notification names. A fetch that fails, or
+   * that a replica not yet aware of the release answers with the release
+   * this client already has, is retried twice after a short wait; then the
+   * error is re-thrown so the stream reconnects and the server, which then
+   * sees the older release id again, sends the notification again.
    */
   private async handleNotifications(text: string): Promise<void> {
     let v: unknown;
@@ -794,14 +816,25 @@ export class DbolloClient {
       return;
     }
     if (!Array.isArray(v)) return;
-    const names: string[] = [];
+    const wanted = new Map<string, number>();
     for (const item of v) {
       if (item && typeof item === 'object' && (item as { namespace?: unknown }).namespace != null) {
         const ns = String((item as { namespace: unknown }).namespace);
-        if (this.options.namespaces.includes(ns) && !names.includes(ns)) names.push(ns);
+        if (this.options.namespaces.includes(ns)) wanted.set(ns, num((item as { releaseId?: unknown }).releaseId));
       }
     }
-    for (const ns of names) await this.refreshNamespace(ns);
+    for (const [ns, want] of wanted) {
+      for (let attempt = 1; ; attempt++) {
+        try {
+          await this.refreshNamespace(ns, want);
+          break;
+        } catch (e) {
+          if (this.closed || attempt >= REFETCH_TRIES) throw e;
+          this.log.debug(`dbollo: refetch ${ns} failed (try ${attempt} of ${REFETCH_TRIES}): ${describe(e)}`);
+          await this.sleep(jitter(REFETCH_WAIT_MS * 2 ** (attempt - 1)));
+        }
+      }
+    }
   }
 }
 

@@ -26,6 +26,9 @@ export class FakeDbollo {
   sseEnabled = true;
   forcedStatus = 0;
   forcedBody = '';
+  /** Config fetches still to answer with the previous release, like a replica that has not heard of the new one. */
+  behind = 0;
+  private readonly previous = new Map<string, Release>();
   private ids = 100;
   private readonly streams = new Set<ServerResponse>();
   private readonly pollers = new Set<() => void>();
@@ -47,6 +50,7 @@ export class FakeDbollo {
 
   publish(ns: string, cfg: Record<string, string>, format = 'properties'): number {
     const old = this.releases.get(ns);
+    if (old) this.previous.set(ns, old);
     const r: Release = { id: ++this.ids, version: old ? old.version + 1 : 1, format, cfg: { ...cfg } };
     this.releases.set(ns, r);
     const evt = `event: change\ndata: ${JSON.stringify([note(ns, r)])}\n\n`;
@@ -119,8 +123,12 @@ export class FakeDbollo {
   private configs(req: IncomingMessage, res: ServerResponse, path: string): void {
     if (this.forced(res)) return;
     const ns = decodeURIComponent(path.slice(path.lastIndexOf('/') + 1));
-    const r = this.releases.get(ns);
+    let r = this.releases.get(ns);
     if (!r) return this.send(res, 404, '{"error":"namespace not found"}');
+    if (this.behind > 0 && this.previous.has(ns)) {
+      this.behind--;
+      r = this.previous.get(ns)!;
+    }
     const etag = `"${r.id}"`;
     if (req.headers['if-none-match'] === etag) {
       this.notModified++;

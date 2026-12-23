@@ -407,11 +407,15 @@ var (
 	refetchWait  = 200 * time.Millisecond
 )
 
-// handleChange re-fetches the namespaces a notification names. A fetch that
-// still fails after a few quick tries (the request may have landed on a
-// replica that just died) ends the stream: the client reconnects with the
-// release ids it really has, and the server, seeing the older id, sends the
-// notification again. Skipping the namespace instead would leave the client
+// handleChange re-fetches the namespaces a notification names. Two things
+// can go wrong with that fetch, both seen when a replica dies under load:
+// it fails (the request landed on the dead replica), or it lands on a
+// replica that has not yet heard of the release (replicas learn of each
+// other's changes within about 100ms) and returns the release the client
+// already has. Either way it is retried a few times; if it still does not
+// bring the notified release, the stream is ended: the client reconnects
+// with the release ids it really has, and the server, seeing the older id,
+// sends the notification again. Giving up instead would leave the client
 // connected but on the old configuration until the next release.
 func (c *Client) handleChange(ctx context.Context, data string) error {
 	var notes []struct {
@@ -431,7 +435,7 @@ func (c *Client) handleChange(ctx context.Context, data string) error {
 				case <-time.After(jitter(refetchWait << (try - 1))):
 				}
 			}
-			if err = c.refresh(ctx, n.Namespace); err == nil {
+			if err = c.refreshTo(ctx, n.Namespace, n.ReleaseID); err == nil {
 				break
 			}
 			c.opt.Logf("dbollo: refetch %s failed (try %d of %d): %v", n.Namespace, try+1, refetchTries, err)
@@ -440,6 +444,31 @@ func (c *Client) handleChange(ctx context.Context, data string) error {
 			return fmt.Errorf("refetch %s: %w", n.Namespace, err)
 		}
 	}
+	return nil
+}
+
+// errBehind means the fetch was answered by a replica that does not have
+// the notified release yet.
+var errBehind = errors.New("the server answered with the release this client already has, not the notified one")
+
+// refreshTo fetches a namespace after a notification of release want and
+// applies it, unless the answer is still the release the client has.
+func (c *Client) refreshTo(ctx context.Context, ns string, want int64) error {
+	c.fetchMu.Lock()
+	defer c.fetchMu.Unlock()
+	s, err := c.fetch(ctx, ns)
+	if err != nil {
+		return err
+	}
+	if want != 0 && s.ReleaseID != want {
+		c.mu.RLock()
+		cur := c.snaps[ns]
+		c.mu.RUnlock()
+		if cur != nil && cur.ReleaseID == s.ReleaseID {
+			return errBehind
+		}
+	}
+	c.apply(s)
 	return nil
 }
 

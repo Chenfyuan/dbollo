@@ -196,6 +196,18 @@ test('stream resends known release ids on reconnect', async () => {
   assert.ok(await events.next());
 });
 
+for (const behind of [1, 5]) {
+  test(`a fetch answered by a lagging replica does not stick (${behind} stale answers)`, async () => {
+    const c = await start(['application'], { transport: 'sse', refreshIntervalMs: 0 });
+    const events = new Events(c);
+    await until(() => fake.openStreams === 1, 'stream open');
+    fake.behind = behind;
+    fake.publish('application', { greeting: 'new' });
+    assert.ok(await events.next(), 'change applied');
+    assert.equal(c.get('application', 'greeting'), 'new');
+  });
+}
+
 test('a stream that goes silent is reconnected', async () => {
   const c = await start(['application'], { transport: 'sse', sseIdleTimeoutMs: 300 });
   await until(() => fake.watchCalls >= 3, 'idle reconnects', 4000);

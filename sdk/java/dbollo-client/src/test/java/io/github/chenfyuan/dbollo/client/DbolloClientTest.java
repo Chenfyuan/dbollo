@@ -154,6 +154,19 @@ class DbolloClientTest {
         assertEquals(0, fake.watchCalls.get());
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(ints = {1, 5})
+    void fetchAnsweredByALaggingReplicaDoesNotStick(int stale) throws Exception {
+        DbolloClient c = start(opts("application").transport(Transport.SSE).refreshInterval(Duration.ZERO));
+        BlockingQueue<ConfigChangeEvent> events = new LinkedBlockingQueue<>();
+        c.addChangeListener(events::add);
+        Await.until(WAIT, () -> fake.openStreams() == 1, "stream open");
+        fake.behind.set(stale);
+        fake.publish("application", Map.of("greeting", "new"));
+        assertNotNull(events.poll(10, TimeUnit.SECONDS), "change applied");
+        assertEquals("new", c.getProperty("application", "greeting"));
+    }
+
     @Test
     void reconnectsAndCatchesUpOnChangesMissedWhileDisconnected() throws Exception {
         DbolloClient c = start(opts("application"));

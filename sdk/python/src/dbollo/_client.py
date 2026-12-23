@@ -506,10 +506,17 @@ class DbolloClient:
             log.warning("dbollo: cannot write cache for %s: %s", ns, _describe(e))
         return s
 
-    def _refresh_namespace(self, ns: str) -> None:
-        """Fetch and apply under one lock so an older response never overwrites a newer one."""
+    def _refresh_namespace(self, ns: str, want: int = 0) -> None:
+        """Fetch and apply under one lock so an older response never overwrites a newer one.
+
+        With ``want`` (the release a change notification named), an answer that
+        is still the release this client has is not accepted: it came from a
+        replica that has not heard of the release yet, and _Behind is raised."""
         with self._refresh_lock:
             s = self._fetch(ns, True)
+            cur = self._snaps.get(ns)
+            if want and cur is not None and cur.release_id != want and (s is None or s.release_id == cur.release_id):
+                raise _Behind(ns, want)
             if s is not None:
                 self._apply(s)
             else:
@@ -697,9 +704,11 @@ class DbolloClient:
             conn.close()
 
     def _handle_notifications(self, text: str) -> None:
-        """Re-fetches the namespaces a notification names. A failed fetch is
-        re-raised so the stream reconnects and the server, which then sees our
-        older release id again, re-sends the notification."""
+        """Re-fetches the namespaces a notification names. A fetch that fails,
+        or that a replica not yet aware of the release answers with the release
+        this client already has, is retried twice after a short wait; then the
+        error is re-raised so the stream reconnects and the server, which then
+        sees our older release id again, re-sends the notification."""
         try:
             v = json.loads(text)
         except ValueError as e:
@@ -707,14 +716,39 @@ class DbolloClient:
             return
         if not isinstance(v, list):
             return
-        names: List[str] = []
+        wanted: Dict[str, int] = {}
         for item in v:
             if isinstance(item, dict) and item.get("namespace") is not None:
                 ns = str(item["namespace"])
-                if ns in self._opt.namespaces and ns not in names:
-                    names.append(ns)
-        for ns in names:
-            self._refresh_namespace(ns)
+                if ns in self._opt.namespaces:
+                    try:
+                        wanted[ns] = int(item.get("releaseId") or 0)
+                    except (TypeError, ValueError):
+                        wanted[ns] = 0
+        for ns, want in wanted.items():
+            attempt = 1
+            while True:
+                try:
+                    self._refresh_namespace(ns, want)
+                    break
+                except (OSError, DbolloError, ValueError) as e:
+                    if self._stop.is_set() or attempt >= _REFETCH_TRIES:
+                        raise
+                    log.debug("dbollo: refetch %s failed (try %d of %d): %s", ns, attempt, _REFETCH_TRIES, _describe(e))
+                    self._stop.wait(_jitter(_REFETCH_WAIT * 2 ** (attempt - 1)))
+                    attempt += 1
+
+
+#: Quick re-fetches after a change notification before reconnecting.
+_REFETCH_TRIES = 3
+_REFETCH_WAIT = 0.2
+
+
+class _Behind(DbolloError):
+    """A change notification named a release the server's answer does not have yet."""
+
+    def __init__(self, ns: str, want: int) -> None:
+        super().__init__("dbollo: %s: the server answered with the release this client already has, not the notified release %d" % (ns, want))
 
 
 def _jitter(seconds: float) -> float:

@@ -211,6 +211,17 @@ def test_stream_resends_known_release_ids_on_reconnect(fake, start):
     assert poll(events) is not None
 
 
+@pytest.mark.parametrize("behind", [1, 5])
+def test_fetch_answered_by_a_lagging_replica_does_not_stick(fake, start, behind):
+    c = start("application", transport=Transport.SSE, refresh_interval=0)
+    events = collect(c)
+    until(lambda: c.connected, "stream connected")
+    fake.behind = behind
+    fake.publish("application", {"greeting": "new"})
+    assert poll(events) is not None, "change applied"
+    assert c.get("application", "greeting") == "new"
+
+
 def test_refresh_uses_etags_and_fires_nothing_when_unchanged(fake, start):
     c = start("application", transport=Transport.LONG_POLLING)
     events = collect(c)

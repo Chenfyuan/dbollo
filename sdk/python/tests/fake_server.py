@@ -38,6 +38,10 @@ class FakeDbollo:
         self.sse_enabled = True
         self.forced_status = 0
         self.forced_body = ""
+        #: config fetches still to answer with the previous release, like a
+        #: replica that has not heard of the new one yet
+        self.behind = 0
+        self._previous: Dict[str, Release] = {}
         self._ids = 100
         self._lock = threading.Condition()
         self._streams: List[Tuple[BaseHTTPRequestHandler, threading.Event]] = []
@@ -66,6 +70,8 @@ class FakeDbollo:
     def publish(self, ns: str, cfg: Dict[str, str], fmt: str = "properties") -> int:
         with self._lock:
             old = self.releases.get(ns)
+            if old is not None:
+                self._previous[ns] = old
             self._ids += 1
             r = Release(self._ids, old.version + 1 if old else 1, fmt, dict(cfg))
             self.releases[ns] = r
@@ -162,6 +168,10 @@ class FakeDbollo:
         if r is None:
             self._send(h, 404, '{"error":"namespace not found"}')
             return
+        with self._lock:
+            if self.behind > 0 and ns in self._previous:
+                self.behind -= 1
+                r = self._previous[ns]
         etag = f'"{r.id}"'
         if h.headers.get("If-None-Match") == etag:
             with self._lock:

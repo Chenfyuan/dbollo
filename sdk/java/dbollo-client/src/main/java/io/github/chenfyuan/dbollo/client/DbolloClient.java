@@ -21,7 +21,6 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -411,9 +410,24 @@ public final class DbolloClient implements AutoCloseable {
 
     /** Fetch and apply under one lock so an older response never overwrites a newer one. */
     private void refreshNamespace(String ns) throws IOException, InterruptedException {
+        refreshNamespace(ns, 0);
+    }
+
+    /**
+     * Fetches and applies a namespace. With {@code want} (the release a change
+     * notification named), an answer that is still the release this client has
+     * is not accepted: it came from a replica that has not heard of the release
+     * yet, and {@link BehindException} is thrown instead.
+     */
+    private void refreshNamespace(String ns, long want) throws IOException, InterruptedException {
         refreshLock.lockInterruptibly();
         try {
             ConfigSnapshot s = fetch(ns, true);
+            ConfigSnapshot cur0 = snaps.get(ns);
+            if (want != 0 && cur0 != null && cur0.releaseId() != want
+                    && (s == null || s.releaseId() == cur0.releaseId())) {
+                throw new BehindException(ns, want);
+            }
             if (s != null) {
                 apply(s);
             } else {
@@ -785,7 +799,9 @@ public final class DbolloClient implements AutoCloseable {
     }
 
     /**
-     * Re-fetches the namespaces a notification names. A failed fetch is
+     * Re-fetches the namespaces a notification names. A fetch that fails, or
+     * that a replica not yet aware of the release answers with the release this
+     * client already has, is retried twice after a short wait; then the error is
      * rethrown so the stream reconnects and the server, which then sees our
      * older release id again, re-sends the notification.
      */
@@ -800,17 +816,42 @@ public final class DbolloClient implements AutoCloseable {
         if (!(v instanceof List<?> list)) {
             return;
         }
-        Set<String> names = new LinkedHashSet<>();
+        Map<String, Long> wanted = new LinkedHashMap<>();
         for (Object o : list) {
             if (o instanceof Map<?, ?> m && m.get("namespace") != null) {
                 String ns = m.get("namespace").toString();
                 if (opt.namespaces().contains(ns)) {
-                    names.add(ns);
+                    wanted.put(ns, m.get("releaseId") instanceof Number n ? n.longValue() : 0L);
                 }
             }
         }
-        for (String ns : names) {
-            refreshNamespace(ns);
+        for (Map.Entry<String, Long> e : wanted.entrySet()) {
+            for (int attempt = 1; ; attempt++) {
+                try {
+                    refreshNamespace(e.getKey(), e.getValue());
+                    break;
+                } catch (IOException | RuntimeException ex) {
+                    if (closed || attempt >= REFETCH_TRIES) {
+                        throw ex;
+                    }
+                    LOG.log(Level.DEBUG, "dbollo: refetch {0} failed (try {1} of {2}): {3}", e.getKey(), attempt,
+                            REFETCH_TRIES, describe(ex));
+                    sleep(jitter(REFETCH_WAIT.multipliedBy(1L << (attempt - 1))));
+                }
+            }
+        }
+    }
+
+    /** Quick re-fetches after a change notification before reconnecting. */
+    private static final int REFETCH_TRIES = 3;
+    private static final Duration REFETCH_WAIT = Duration.ofMillis(200);
+
+    /** A change notification named a release the server's answer does not have yet. */
+    private static final class BehindException extends IOException {
+        private static final long serialVersionUID = 1L;
+
+        BehindException(String ns, long want) {
+            super("dbollo: " + ns + ": the server answered with the release this client already has, not the notified release " + want);
         }
     }
 

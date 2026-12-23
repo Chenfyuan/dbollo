@@ -45,6 +45,9 @@ final class FakeDbollo implements AutoCloseable {
     volatile boolean sseEnabled = true;
     volatile int forcedStatus;
     volatile String forcedBody = "";
+    /** Config fetches still to answer with the previous release, like a replica that has not heard of the new one. */
+    final AtomicInteger behind = new AtomicInteger();
+    private final Map<String, Release> previous = new java.util.concurrent.ConcurrentHashMap<>();
     private final Object pollMonitor = new Object();
 
     FakeDbollo() throws IOException {
@@ -62,6 +65,9 @@ final class FakeDbollo implements AutoCloseable {
 
     long publish(String ns, String format, Map<String, String> cfg) {
         long version = releases.containsKey(ns) ? releases.get(ns).version() + 1 : 1;
+        if (releases.containsKey(ns)) {
+            previous.put(ns, releases.get(ns));
+        }
         Release r = new Release(ids.incrementAndGet(), version, format, new LinkedHashMap<>(cfg));
         releases.put(ns, r);
         String evt = "event: change\ndata: " + Json.write(List.of(note(ns, r))) + "\n\n";
@@ -144,6 +150,9 @@ final class FakeDbollo implements AutoCloseable {
         if (r == null) {
             send(ex, 404, "{\"error\":\"namespace not found\"}");
             return;
+        }
+        if (previous.containsKey(ns) && behind.getAndUpdate(n -> n > 0 ? n - 1 : 0) > 0) {
+            r = previous.get(ns);
         }
         String etag = "\"" + r.id() + "\"";
         ex.getResponseHeaders().set("ETag", etag);

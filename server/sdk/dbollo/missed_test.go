@@ -22,9 +22,12 @@ type releaseServer struct {
 	mu          sync.Mutex
 	release     int64
 	failFetches atomic.Int32
-	watches     atomic.Int32
-	notify      bool
-	bump        chan struct{}
+	// behindFetches answers the previous release, like a replica that has
+	// not heard of the new one yet
+	behindFetches atomic.Int32
+	watches       atomic.Int32
+	notify        bool
+	bump          chan struct{}
 }
 
 func newReleaseServer(t *testing.T, notify bool) *releaseServer {
@@ -39,6 +42,10 @@ func newReleaseServer(t *testing.T, notify bool) *releaseServer {
 				s.failFetches.Add(-1)
 				http.Error(w, "connection refused (simulated)", http.StatusBadGateway)
 				return
+			}
+			if s.behindFetches.Load() > 0 {
+				s.behindFetches.Add(-1)
+				rel--
 			}
 			fmt.Fprintf(w, `{"format":"properties","releaseId":%d,"version":%d,"configurations":{"k":"v%d"}}`, rel, rel, rel)
 			return
@@ -163,5 +170,28 @@ func TestJitterBounds(t *testing.T) {
 	}
 	if jitter(0) != 0 {
 		t.Fatal("jitter(0)")
+	}
+}
+
+// The other case from the drill: the change event comes from one replica,
+// the fetch lands on another that has not heard of the release yet and
+// answers the old one. The client must not settle for that.
+func TestFetchFromLaggingReplicaStillCatchesUp(t *testing.T) {
+	shortRefetch(t)
+	for _, behind := range []int32{1, int32(refetchTries) + 2} {
+		t.Run(fmt.Sprint(behind), func(t *testing.T) {
+			s := newReleaseServer(t, true)
+			c, err := New(Options{Server: s.URL, App: "a", Env: "DEV", RefreshInterval: -1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			for s.watches.Load() == 0 {
+				time.Sleep(10 * time.Millisecond)
+			}
+			s.behindFetches.Store(behind)
+			s.publish(0)
+			waitValue(t, c, "v2", 5*time.Second)
+		})
 	}
 }
