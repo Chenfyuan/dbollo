@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"os"
@@ -51,8 +52,12 @@ type Options struct {
 	// left half-open does not hold the client forever. The server sends a
 	// heartbeat every 20s. Default 70s.
 	IdleTimeout time.Duration
-	HTTPClient  *http.Client
-	Logf        func(format string, args ...any)
+	// RefreshInterval re-fetches every namespace this often, as a safety
+	// net for a change notification that was lost. Default 5 minutes, the
+	// same as the other SDKs; negative disables it.
+	RefreshInterval time.Duration
+	HTTPClient      *http.Client
+	Logf            func(format string, args ...any)
 }
 
 // Snapshot is one namespace as last received.
@@ -90,6 +95,9 @@ type Client struct {
 	done      chan struct{}
 	connected bool
 	warned    atomic.Bool // logged the server's client auth warning
+	// fetchMu orders fetch-and-apply, so a periodic refresh and a change
+	// notification never apply an older answer over a newer one.
+	fetchMu sync.Mutex
 }
 
 // ErrUnauthorized is returned (wrapped) when the server refuses the
@@ -130,6 +138,9 @@ func New(opt Options) (*Client, error) {
 	if opt.IdleTimeout <= 0 {
 		opt.IdleTimeout = 70 * time.Second
 	}
+	if opt.RefreshInterval == 0 {
+		opt.RefreshInterval = 5 * time.Minute
+	}
 	c := &Client{opt: opt, snaps: map[string]*Snapshot{}, done: make(chan struct{})}
 	for _, ns := range opt.Namespaces {
 		s, err := c.fetch(context.Background(), ns)
@@ -149,7 +160,9 @@ func New(opt Options) (*Client, error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	c.cancel = cancel
-	go c.loop(ctx)
+	refreshDone := make(chan struct{})
+	go c.refreshLoop(ctx, refreshDone)
+	go func() { c.loop(ctx); <-refreshDone; close(c.done) }()
 	return c, nil
 }
 
@@ -288,7 +301,6 @@ var minBackoff = time.Second
 // reconnects within about a second instead of inheriting the long wait of
 // some earlier outage.
 func (c *Client) loop(ctx context.Context) {
-	defer close(c.done)
 	backoff := minBackoff
 	for {
 		connected, err := c.watchOnce(ctx)
@@ -299,11 +311,12 @@ func (c *Client) loop(ctx context.Context) {
 		if connected {
 			backoff = minBackoff
 		}
-		c.opt.Logf("dbollo: watch stream ended: %v; reconnecting in %s", err, backoff)
+		wait := jitter(backoff)
+		c.opt.Logf("dbollo: watch stream ended: %v; reconnecting in %s", err, wait.Round(time.Millisecond))
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(backoff):
+		case <-time.After(wait):
 		}
 		backoff = min(backoff*2, c.opt.MaxBackoff)
 	}
@@ -368,7 +381,9 @@ func (c *Client) watchOnce(ctx context.Context) (connected bool, err error) {
 		switch {
 		case line == "":
 			if event == "change" && data != "" {
-				c.handleChange(ctx, data)
+				if err := c.handleChange(ctx, data); err != nil {
+					return true, err
+				}
 			}
 			event, data = "", ""
 		case strings.HasPrefix(line, "event:"):
@@ -379,21 +394,84 @@ func (c *Client) watchOnce(ctx context.Context) (connected bool, err error) {
 	}
 }
 
-func (c *Client) handleChange(ctx context.Context, data string) {
+// jitter adds up to a fifth of d, so clients that lost the same replica do
+// not all come back in the same instant (the other SDKs do the same).
+func jitter(d time.Duration) time.Duration {
+	return d + time.Duration(rand.Int64N(int64(max(d/5, 1))))
+}
+
+// refetchTries and refetchWait bound how hard handleChange retries a
+// re-fetch before giving up on the stream. Tests shorten the wait.
+var (
+	refetchTries = 3
+	refetchWait  = 200 * time.Millisecond
+)
+
+// handleChange re-fetches the namespaces a notification names. A fetch that
+// still fails after a few quick tries (the request may have landed on a
+// replica that just died) ends the stream: the client reconnects with the
+// release ids it really has, and the server, seeing the older id, sends the
+// notification again. Skipping the namespace instead would leave the client
+// connected but on the old configuration until the next release.
+func (c *Client) handleChange(ctx context.Context, data string) error {
 	var notes []struct {
 		Namespace string `json:"namespace"`
 		ReleaseID int64  `json:"releaseId"`
 	}
 	if err := json.Unmarshal([]byte(data), &notes); err != nil {
-		return
+		return nil
 	}
 	for _, n := range notes {
-		s, err := c.fetch(ctx, n.Namespace)
-		if err != nil {
-			c.opt.Logf("dbollo: refetch %s failed: %v", n.Namespace, err)
-			continue
+		var err error
+		for try := 0; try < refetchTries; try++ {
+			if try > 0 {
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-time.After(jitter(refetchWait << (try - 1))):
+				}
+			}
+			if err = c.refresh(ctx, n.Namespace); err == nil {
+				break
+			}
+			c.opt.Logf("dbollo: refetch %s failed (try %d of %d): %v", n.Namespace, try+1, refetchTries, err)
 		}
-		c.apply(s)
+		if err != nil {
+			return fmt.Errorf("refetch %s: %w", n.Namespace, err)
+		}
+	}
+	return nil
+}
+
+// refresh fetches one namespace and applies it.
+func (c *Client) refresh(ctx context.Context, ns string) error {
+	c.fetchMu.Lock()
+	defer c.fetchMu.Unlock()
+	s, err := c.fetch(ctx, ns)
+	if err != nil {
+		return err
+	}
+	c.apply(s)
+	return nil
+}
+
+// refreshLoop re-fetches every namespace each RefreshInterval.
+func (c *Client) refreshLoop(ctx context.Context, done chan struct{}) {
+	defer close(done)
+	if c.opt.RefreshInterval < 0 {
+		return
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(jitter(c.opt.RefreshInterval)):
+		}
+		for _, ns := range c.opt.Namespaces {
+			if err := c.refresh(ctx, ns); err != nil && ctx.Err() == nil {
+				c.opt.Logf("dbollo: periodic refresh of %s failed: %v", ns, err)
+			}
+		}
 	}
 }
 
