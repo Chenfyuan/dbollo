@@ -153,6 +153,9 @@ func (s *Service) pokeWebhooks() {
 }
 
 func (s *Service) startWebhooks(opt hookOptions) {
+	if opt.client == nil {
+		opt.client = s.egress.client()
+	}
 	opt.fill()
 	b := make([]byte, 6)
 	_, _ = rand.Read(b)
@@ -312,6 +315,15 @@ func (s *Service) post(id int64, hookURL, secret string, body []byte) (bool, str
 	return resp.StatusCode < 300, st
 }
 
+// withoutBody drops what the receiver answered from a recorded result.
+// Only admins see it: with an internal receiver allowed, the answer of an
+// internal service is not something every app owner should be able to
+// read.
+func withoutBody(last string) string {
+	head, _, _ := strings.Cut(last, " | ")
+	return head
+}
+
 // bodySnippet turns the start of a response body into one short line.
 func bodySnippet(b []byte) string {
 	t := strings.Join(strings.Fields(strings.ToValidUTF8(string(b), "")), " ")
@@ -447,6 +459,9 @@ func (s *Service) WebhookDeliveries(p *Principal, app string, f DeliveryFilter) 
 		d.MaxAttempts = maxAttempts
 		if d.Status == "pending" {
 			d.NextAt = time.UnixMilli(next).UTC().Format(time.RFC3339)
+		}
+		if !p.Admin {
+			d.LastStatus = withoutBody(d.LastStatus)
 		}
 		d.ResponseCode, d.Error = describeStatus(d.LastStatus)
 		if json.Valid([]byte(payload)) {

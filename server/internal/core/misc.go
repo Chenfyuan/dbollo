@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"database/sql"
 	"net/url"
 	"os"
@@ -137,6 +138,9 @@ func (s *Service) Webhooks(p *Principal, app string) ([]Webhook, error) {
 		if err := rows.Scan(&w.ID, &w.App, &w.URL, &w.Enabled, &w.CreatedAt, &w.LastStatus); err != nil {
 			return nil, err
 		}
+		if !p.Admin {
+			w.LastStatus = withoutBody(w.LastStatus)
+		}
 		out = append(out, w)
 	}
 	return out, rows.Err()
@@ -150,6 +154,9 @@ func (s *Service) CreateWebhook(p *Principal, app, rawURL string) (*Webhook, err
 	u, err := url.Parse(rawURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return nil, bad("Webhook 地址必须是 http(s) URL")
+	}
+	if err := s.egress.checkHost(context.Background(), u.Hostname()); err != nil {
+		return nil, bad("%s", strings.TrimPrefix(err.Error(), errBlockedAddress.Error()+": "))
 	}
 	secret := "whsec_" + secure.RandomHex(16)
 	now := s.ts()

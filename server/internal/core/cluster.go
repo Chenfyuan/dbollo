@@ -42,6 +42,11 @@ type Options struct {
 	LoginMaxFailures int
 	LoginLockout     time.Duration
 
+	// WebhookAllow lists the addresses and CIDR ranges webhooks may reach
+	// besides public addresses ("private" for all internal ranges);
+	// overrides DBOLLO_WEBHOOK_ALLOW.
+	WebhookAllow string
+
 	hooks hookOptions // webhook delivery timing; tests shorten it
 }
 

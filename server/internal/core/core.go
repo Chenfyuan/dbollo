@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
 	"regexp"
 	"strings"
 	"sync"
@@ -85,6 +86,8 @@ type Service struct {
 	Cipher *secure.Cipher
 	Hub    *push.Hub
 
+	egress *egressPolicy // where webhooks may connect
+
 	cache     sync.Map // push key -> *nsCache
 	instances *instanceRegistry
 	hw        *hookWorker // webhook delivery worker
@@ -144,6 +147,15 @@ func NewWithOptions(db *DB, c *secure.Cipher, opt Options) (*Service, error) {
 	opt.ClientAuth.fill()
 	s := &Service{DB: db, Cipher: c, Hub: push.New(), instances: newRegistry(), now: time.Now, opt: opt}
 	s.authPolicy = AuthPolicy{Default: mustMode(opt.ClientAuth.Default), Min: mustMode(opt.ClientAuth.Min)}
+	allow := opt.WebhookAllow
+	if allow == "" {
+		allow = os.Getenv("DBOLLO_WEBHOOK_ALLOW")
+	}
+	eg, err := parseEgress(allow)
+	if err != nil {
+		return nil, err
+	}
+	s.egress = eg
 	if err := db.WithInitLock(s.bootstrap); err != nil {
 		return nil, err
 	}

@@ -31,6 +31,11 @@ func init() {
 	if os.Getenv("DBOLLO_ADMIN_PASSWORD") == "" {
 		os.Setenv("DBOLLO_ADMIN_PASSWORD", "admin123")
 	}
+	// test webhook receivers run on this host, which webhooks may not
+	// reach by default; tests of that rule set their own allow list
+	if _, ok := os.LookupEnv("DBOLLO_WEBHOOK_ALLOW"); !ok {
+		os.Setenv("DBOLLO_WEBHOOK_ALLOW", "127.0.0.0/8,::1/128")
+	}
 }
 
 // Server returns the configured test server DSN, or "" for SQLite.

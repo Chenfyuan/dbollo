@@ -58,6 +58,7 @@ func main() {
 	authMin := flag.String("client-auth-min", envOr("DBOLLO_CLIENT_AUTH_MIN", "off"), "raise every app to at least this client auth mode (off, warn or enforce); use warn to find tokenless clients of all apps before enforcing")
 	dbWait := flag.Duration("db-wait", envDuration("DBOLLO_DB_WAIT", 0), "at startup, keep retrying an unreachable database this long before exiting (0: until it answers); /livez answers meanwhile")
 	trusted := flag.String("trusted-proxies", envOr("DBOLLO_TRUSTED_PROXIES", httpapi.DefaultTrustedProxies), "comma separated addresses or CIDR ranges of the load balancers / reverse proxies whose X-Forwarded-For and X-Real-IP are believed (none: trust no proxy)")
+	webhookAllow := flag.String("webhook-allow", envOr("DBOLLO_WEBHOOK_ALLOW", ""), "addresses or CIDR ranges webhooks may reach besides public addresses, e.g. 10.20.0.0/16 (private: all internal ranges); by default this host, internal networks and cloud metadata addresses are refused")
 	demo := flag.Bool("demo", false, "load sample apps into an empty instance")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
@@ -125,7 +126,7 @@ func main() {
 		if db, ring, where, err = st.openWith(context.Background(), kopt); err != nil {
 			return err
 		}
-		svc, err = core.NewWithOptions(db, ring.Cipher(), core.Options{NodeID: *nodeID, Addr: *advertise, Version: version, ClientAuth: policy, DemoAdmin: *demo, Keyring: ring})
+		svc, err = core.NewWithOptions(db, ring.Cipher(), core.Options{NodeID: *nodeID, Addr: *advertise, Version: version, ClientAuth: policy, DemoAdmin: *demo, Keyring: ring, WebhookAllow: *webhookAllow})
 		if err != nil {
 			db.Close()
 		}

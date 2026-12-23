@@ -88,4 +88,3 @@ func (l *loginLimiter) failed(ip string, now time.Time) {
 	}
 	f.n++
 }
-
