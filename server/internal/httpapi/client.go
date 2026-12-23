@@ -27,9 +27,9 @@ func (h *Server) clientRoutes() {
 	m.HandleFunc("GET /v1/watch", h.watch)
 }
 
-func clientInfo(r *http.Request) core.ClientInfo {
+func (h *Server) clientInfo(r *http.Request) core.ClientInfo {
 	q := r.URL.Query()
-	return core.ClientInfo{ID: q.Get("instance"), IP: clientIP(r), Labels: core.ParseLabels(q.Get("labels"))}
+	return core.ClientInfo{ID: q.Get("instance"), IP: h.clientIP(r), Labels: core.ParseLabels(q.Get("labels"))}
 }
 
 func clientToken(r *http.Request) string {
@@ -46,7 +46,7 @@ func (h *Server) fetch(raw bool) http.HandlerFunc {
 		if !ok {
 			return
 		}
-		ci := clientInfo(r)
+		ci := h.clientInfo(r)
 		ci.Anonymous = !acc.Authorized
 		f, err := h.S.Fetch(sc, ci, acc.Authorized)
 		if err != nil {
@@ -134,7 +134,7 @@ func (h *Server) clientScope(w http.ResponseWriter, r *http.Request) (app, env, 
 	if !ok {
 		return "", "", "", nil, ci, false
 	}
-	ci = clientInfo(r)
+	ci = h.clientInfo(r)
 	ci.Anonymous = !acc.Authorized
 	return app, env, cluster, known, ci, true
 }

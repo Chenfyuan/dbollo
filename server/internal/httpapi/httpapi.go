@@ -10,7 +10,6 @@ import (
 	"io"
 	"io/fs"
 	"log"
-	"net"
 	"net/http"
 	"runtime"
 	"strconv"
@@ -41,6 +40,10 @@ type Server struct {
 	closeStreams sync.Once
 
 	logins loginLimiter
+
+	// Proxies decides which X-Forwarded-For / X-Real-IP headers to believe
+	// (default: only from this host). Set it before serving.
+	Proxies *TrustedProxies
 }
 
 // Drain starts a graceful shutdown: /readyz and /healthz answer 503 so load balancers
@@ -67,7 +70,7 @@ func NewWithSSO(s *core.Service, ui fs.FS, m *sso.Manager) *Server {
 		m = sso.NewManager(nil, s.Cipher)
 	}
 	srv := &Server{S: s, UI: ui, SSO: m, LongPollMax: 60 * time.Second, Heartbeat: 20 * time.Second, mux: http.NewServeMux(),
-		streamsDone: make(chan struct{})}
+		streamsDone: make(chan struct{}), Proxies: mustTrustedProxies(DefaultTrustedProxies)}
 	srv.routes()
 	return srv
 }
@@ -681,10 +684,13 @@ func (h *Server) login(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 403, map[string]string{"error": "已关闭密码登录，请使用单点登录"})
 		return
 	}
-	ip := loginIP(r)
+	ip := h.loginIP(r)
 	if wait := h.logins.blocked(ip, time.Now()); wait > 0 {
 		w.Header().Set("Retry-After", strconv.Itoa(int(wait/time.Second)+1))
 		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "登录失败次数过多，请稍后再试"})
+		return
+	}
+	if h.tooManyLogins(w) {
 		return
 	}
 	p, err := h.S.Login(in.Username, in.Password)
@@ -871,21 +877,29 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-func clientIP(r *http.Request) string {
+// clientIP is the address used to match gray release rules: the ip the
+// client declares (the SDKs' IP option), else where the request came from.
+// It only picks a configuration variant, so a declared ip is fine here; the
+// login limit uses loginIP, which never takes the client's word.
+func (h *Server) clientIP(r *http.Request) string {
 	if ip := r.URL.Query().Get("ip"); ip != "" {
 		return ip
 	}
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		return strings.TrimSpace(strings.Split(xff, ",")[0])
+	return h.Proxies.ClientAddr(r)
+}
+
+// loginIP is the address a sign-in is counted against.
+func (h *Server) loginIP(r *http.Request) string { return h.Proxies.ClientAddr(r) }
+
+// tooManyLogins answers 429 when the replica-wide rate of password checks
+// is used up.
+func (h *Server) tooManyLogins(w http.ResponseWriter) bool {
+	if h.logins.allow(time.Now()) {
+		return false
 	}
-	if ip := r.Header.Get("X-Real-IP"); ip != "" {
-		return ip
-	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return host
+	w.Header().Set("Retry-After", "1")
+	writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "登录请求太多，请稍后再试"})
+	return true
 }
 
 func jsonMarshal(v any) ([]byte, error) { return json.Marshal(v) }

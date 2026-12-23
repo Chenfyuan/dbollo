@@ -57,6 +57,7 @@ func main() {
 	authDefault := flag.String("client-auth-default", envOr("DBOLLO_CLIENT_AUTH_DEFAULT", "enforce"), "client auth mode of new apps that do not choose one: enforce (clients need a token), warn (tokenless clients are served but flagged) or off")
 	authMin := flag.String("client-auth-min", envOr("DBOLLO_CLIENT_AUTH_MIN", "off"), "raise every app to at least this client auth mode (off, warn or enforce); use warn to find tokenless clients of all apps before enforcing")
 	dbWait := flag.Duration("db-wait", envDuration("DBOLLO_DB_WAIT", 0), "at startup, keep retrying an unreachable database this long before exiting (0: until it answers); /livez answers meanwhile")
+	trusted := flag.String("trusted-proxies", envOr("DBOLLO_TRUSTED_PROXIES", httpapi.DefaultTrustedProxies), "comma separated addresses or CIDR ranges of the load balancers / reverse proxies whose X-Forwarded-For and X-Real-IP are believed (none: trust no proxy)")
 	demo := flag.Bool("demo", false, "load sample apps into an empty instance")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
@@ -80,6 +81,10 @@ func main() {
 			log.Printf("single sign-on: %s (%s, %s)", p.ID, p.Type, p.Name)
 		}
 		log.Printf("single sign-on: password login for %s", ssoConf.PasswordLogin)
+	}
+	proxies, err := httpapi.ParseTrustedProxies(*trusted)
+	if err != nil {
+		log.Fatalf("-trusted-proxies: %v", err)
 	}
 	kopt, err := st.keyringOptions(context.Background())
 	if err != nil {
@@ -137,6 +142,8 @@ func main() {
 	}
 	svc.StartScheduler(time.Second)
 	api := httpapi.NewWithSSO(svc, webui.FS(), sso.NewManager(ssoConf, ring.Cipher()))
+	api.Proxies = proxies
+	log.Printf("trusted proxies (X-Forwarded-For): %s", proxies)
 	if p := svc.ClientAuthPolicy(); p.Min != core.AuthOff {
 		log.Printf("client auth: every app is raised to at least %q (-client-auth-min)", p.Min)
 	}

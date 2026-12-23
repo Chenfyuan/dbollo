@@ -1,9 +1,6 @@
 package httpapi
 
 import (
-	"net"
-	"net/http"
-	"strings"
 	"sync"
 	"time"
 )
@@ -20,6 +17,34 @@ const (
 type loginLimiter struct {
 	mu sync.Mutex
 	m  map[string]*ipFailures
+
+	// a replica-wide token bucket on password checks: each one costs a
+	// bcrypt hash, so unlimited attempts (from however many addresses)
+	// could also use up the CPU
+	tokens float64
+	last   time.Time
+}
+
+const (
+	loginRate  = 20.0 // password checks per second per replica
+	loginBurst = 40.0
+)
+
+// allow takes a token for one password check, false when the replica is
+// already checking passwords as fast as loginRate allows.
+func (l *loginLimiter) allow(now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.last.IsZero() {
+		l.tokens, l.last = loginBurst, now
+	}
+	l.tokens = min(loginBurst, l.tokens+now.Sub(l.last).Seconds()*loginRate)
+	l.last = now
+	if l.tokens < 1 {
+		return false
+	}
+	l.tokens--
+	return true
 }
 
 type ipFailures struct {
@@ -64,18 +89,3 @@ func (l *loginLimiter) failed(ip string, now time.Time) {
 	f.n++
 }
 
-// loginIP is the address a sign-in came from: the first X-Forwarded-For
-// or X-Real-IP entry when a proxy sets them, otherwise the peer address.
-func loginIP(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		return strings.TrimSpace(strings.Split(xff, ",")[0])
-	}
-	if ip := r.Header.Get("X-Real-IP"); ip != "" {
-		return strings.TrimSpace(ip)
-	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return host
-}

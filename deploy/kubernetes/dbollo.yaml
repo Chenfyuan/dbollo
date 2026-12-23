@@ -55,6 +55,12 @@ spec:
               valueFrom: {secretKeyRef: {name: dbollo, key: admin-password, optional: true}}
             - name: DBOLLO_SHUTDOWN_DELAY
               value: 5s
+            # Who may set X-Forwarded-For: the addresses your ingress
+            # controller or load balancer connects from. Narrow this to its
+            # Pod CIDR or node addresses: anything in these ranges can claim
+            # any client address, which the login limit is counted on.
+            - name: DBOLLO_TRUSTED_PROXIES
+              value: 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
             - name: DBOLLO_NODE_ID
               valueFrom: {fieldRef: {fieldPath: metadata.name}}
             - name: POD_IP
