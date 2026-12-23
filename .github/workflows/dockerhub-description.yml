@@ -29,13 +29,19 @@ jobs:
         run: echo "::notice::没有配置 DOCKERHUB_USERNAME / DOCKERHUB_TOKEN，跳过"
       - uses: actions/checkout@v4
         if: env.HAS_DOCKERHUB == 'true'
+      # Docker Hub 的命名空间只认小写；用户名里有大写字母时，改描述的请求会被拒绝
+      - name: Docker Hub repository name
+        if: env.HAS_DOCKERHUB == 'true'
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+        run: echo "DH_REPO=${DOCKERHUB_USERNAME,,}/dbollo" >> "$GITHUB_ENV"
       - name: Update the Docker Hub overview
         if: env.HAS_DOCKERHUB == 'true'
         uses: peter-evans/dockerhub-description@v5
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
-          repository: ${{ secrets.DOCKERHUB_USERNAME }}/dbollo
+          repository: ${{ env.DH_REPO }}
           short-description: "Distributed configuration center in a single binary: millisecond push, gray release, approvals"
           readme-filepath: ./docs/DOCKERHUB.md
           enable-url-completion: true
