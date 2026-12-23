@@ -436,8 +436,8 @@ func migrateRemote(db *DB) error {
 // remoteMigrations upgrade MySQL / PostgreSQL databases created by older
 // versions. Step 1 is the baseline schema above.
 var remoteMigrations = []func(db *DB) error{
-	func(db *DB) error { return nil }, // 1: baseline (v1.2)
-	// 2: single sign-on (v1.3): where a user and an app role came from
+	func(db *DB) error { return nil }, // 1: baseline (v1.1)
+	// 2: single sign-on (v1.2): where a user and an app role came from
 	func(db *DB) error {
 		if err := remoteAddColumn(db, "users", "source", "VARCHAR(64) NOT NULL DEFAULT ''"); err != nil {
 			return err
@@ -446,7 +446,7 @@ var remoteMigrations = []func(db *DB) error{
 	},
 	// 3: instances remember whether they called without a client token
 	func(db *DB) error { return remoteAddColumn(db, "dbollo_instances", "anon", "INT NOT NULL DEFAULT 0") },
-	// 4: account management (v1.3)
+	// 4: account management (v1.2)
 	func(db *DB) error {
 		cols := [][2]string{
 			{"disabled", "INT NOT NULL DEFAULT 0"},

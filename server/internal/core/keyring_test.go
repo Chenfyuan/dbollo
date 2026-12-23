@@ -159,7 +159,7 @@ func TestKeyringFreshDatabase(t *testing.T) {
 	}
 }
 
-// legacyService builds a database the way 1.2 did: values sealed directly
+// legacyService builds a database the way 1.1 did: values sealed directly
 // with the master key, no keyring.
 func legacyService(t *testing.T, dsn string, key []byte) (*DB, func(s *Service)) {
 	t.Helper()
@@ -187,7 +187,7 @@ func TestKeyringUpgradeRotateReencryptDestroy(t *testing.T) {
 	defer db.Close()
 	legacyCheck := (func() string { c, _ := secure.NewCipher(old.Key()); return c.KeyCheck() })()
 
-	if _, err := OpenKeyring(context.Background(), db, fastOpts(KeyringOptions{Primary: old})); err == nil || !strings.Contains(err.Error(), "1.2 or earlier") {
+	if _, err := OpenKeyring(context.Background(), db, fastOpts(KeyringOptions{Primary: old})); err == nil || !strings.Contains(err.Error(), "1.1 or earlier") {
 		t.Fatalf("upgrade without the old key: %v", err)
 	}
 	if _, err := OpenKeyring(context.Background(), db, fastOpts(KeyringOptions{Primary: old, Legacy: localKEK(7).Key()})); err == nil || !strings.Contains(err.Error(), "old master key given") {

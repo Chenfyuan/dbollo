@@ -10,7 +10,7 @@ Dbollo 的官方 Python 客户端。**零第三方依赖**（只用标准库）�
 
 ## 安装
 
-从 1.2.0 起发布在 [PyPI](https://pypi.org/project/dbollo/)，版本号和 Dbollo 的 [Releases](https://github.com/Chenfyuan/dbollo/releases) 一致：
+会发布在 [PyPI](https://pypi.org/project/dbollo/)（发布账号还在配置，暂时还没上架；在那之前请用下面从源码安装的方式）。版本号和 Dbollo 的 [Releases](https://github.com/Chenfyuan/dbollo/releases) 一致：
 
 ```bash
 pip install dbollo

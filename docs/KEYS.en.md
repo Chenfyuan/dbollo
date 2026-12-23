@@ -2,7 +2,7 @@
 
 [简体中文](KEYS.md)
 
-Dbollo encrypts secret configuration values with AES-256-GCM. Since 1.3 it uses **envelope encryption**: values are sealed with **data keys**, and the data keys are stored in the database wrapped by a **master key** (a key encryption key, KEK). As a result:
+Dbollo encrypts secret configuration values with AES-256-GCM. Since 1.2 it uses **envelope encryption**: values are sealed with **data keys**, and the data keys are stored in the database wrapped by a **master key** (a key encryption key, KEK). As a result:
 
 - the master key can live in HashiCorp Vault or AWS KMS; Dbollo calls it at start-up and on rotation only, never per request;
 - data keys are versioned and can be rotated online, with old data re-encrypted in the background while the service keeps running;
@@ -23,7 +23,7 @@ The local master key (`DBOLLO_MASTER_KEY`, `-master-key-file`, `data/master.key`
   - [Offline recovery key](#offline-recovery-key)
 - [Rotating data keys](#rotating-data-keys)
 - [Changing the master key](#changing-the-master-key)
-- [Upgrading from 1.2](#upgrading-from-12)
+- [Upgrading from 1.1](#upgrading-from-11)
 - [Backup and recovery](#backup-and-recovery)
 - [Behaviour with several replicas](#behaviour-with-several-replicas)
 - [Commands and API](#commands-and-api)
@@ -41,8 +41,8 @@ The local master key (`DBOLLO_MASTER_KEY`, `-master-key-file`, `data/master.key`
 Sealed value formats:
 
 ```text
-enc:v1:<base64>             format of 1.2 and earlier, sealed with data key 0 (the 1.2 master key)
-enc:v2:<version>:<base64>   format of 1.3, sealed with that data key version
+enc:v1:<base64>             format of 1.1 and earlier, sealed with data key 0 (the 1.1 master key)
+enc:v2:<version>:<base64>   format of 1.2, sealed with that data key version
 ```
 
 Each data key is stored with a check value (an HMAC that reveals nothing about the key). It is compared right after unwrapping, so a wrong master key is reported at start-up instead of when a secret is read.
@@ -225,14 +225,14 @@ For example from a local master key to Vault, or from Vault to AWS KMS. Only dat
 
 > If the old master key may have leaked: with it and a database backup, an attacker can unwrap the data keys of that time. Change the master key, and also [rotate the data keys](#rotating-data-keys) and destroy the old ones.
 
-## Upgrading from 1.2
+## Upgrading from 1.1
 
 No downtime and no data rewrite:
 
-1. Replace the binary with 1.3 and keep the settings (the same local master key). The first 1.3 replica imports the 1.2 master key as **data key 0** and wraps it with the master key. It first opens an existing secret with it (and, with several replicas, compares the key fingerprint) and refuses to start, writing no key, if they do not match.
-2. Until the first rotation, data key 0 stays active and values are still written as `enc:v1:`, so 1.2 and 1.3 replicas can run side by side, and going back to 1.2 is fine (1.2 ignores the three new tables).
+1. Replace the binary with 1.2 and keep the settings (the same local master key). The first 1.2 replica imports the 1.1 master key as **data key 0** and wraps it with the master key. It first opens an existing secret with it (and, with several replicas, compares the key fingerprint) and refuses to start, writing no key, if they do not match.
+2. Until the first rotation, data key 0 stays active and values are still written as `enc:v1:`, so 1.1 and 1.2 replicas can run side by side, and going back to 1.1 is fine (1.1 ignores the three new tables).
 3. To move to Vault or KMS while upgrading: set `-kms` and **keep** the old `DBOLLO_MASTER_KEY` (or `-master-key-file`, `data/master.key`) for at least one start, so it is imported as data key 0 (wrapped only by Vault / KMS). After that the old local key settings can go. The old key itself is data key 0 and existing values are still sealed with it; to retire it for good, [rotate](#rotating-data-keys) and destroy data key 0.
-4. Rotate for the first time only **after every replica runs 1.3**. After a rotation the database holds `enc:v2:` values that 1.2 cannot read, so the rotation sets the cluster's key fingerprint to `keyring`; from then on a 1.2 replica refuses to start with "master key does not match" instead of failing on secrets. There is no going back to 1.2 after a rotation.
+4. Rotate for the first time only **after every replica runs 1.2**. After a rotation the database holds `enc:v2:` values that 1.1 cannot read, so the rotation sets the cluster's key fingerprint to `keyring`; from then on a 1.1 replica refuses to start with "master key does not match" instead of failing on secrets. There is no going back to 1.1 after a rotation.
 
 ## Backup and recovery
 
@@ -288,9 +288,9 @@ Administrator API:
 
 Verified:
 
-- Unit and integration tests run on SQLite, MySQL 8.4 and PostgreSQL 17 (`go test ./...`): a new database, importing a 1.2 database, rotation, resuming after an interruption, a second replica discovering a new key, mutual exclusion of runners, every refusal of destroy, changing the master key, recovering with the recovery key, and the admin API.
+- Unit and integration tests run on SQLite, MySQL 8.4 and PostgreSQL 17 (`go test ./...`): a new database, importing a 1.1 database, rotation, resuming after an interruption, a second replica discovering a new key, mutual exclusion of runners, every refusal of destroy, changing the master key, recovering with the recovery key, and the admin API.
 - `internal/kms` was run against a real Vault 1.18 (dev mode) for Transit and KV, and against LocalStack 4.14 for AWS KMS (including the encryption context check). A new `keys` CI job starts both services on every run; a fake Vault also covers token file re-login and KV versions.
-- `scripts/keys-e2e.py` runs it all with real processes: a 1.2 binary writes secrets on PostgreSQL (drafts, releases, a change request, a schedule) → 1.2 and 1.3 replicas run side by side and move to Vault Transit (with a token that can only encrypt and decrypt) → three replicas rotate online under continuous writes and fetches (49 values resealed, about 1000 fetches, no errors), after which a 1.2 replica refuses to start → data key 0 destroyed → move from Vault to AWS KMS (LocalStack) → the KMS key is "lost" and the data is recovered onto a new local master key with the recovery private key.
+- `scripts/keys-e2e.py` runs it all with real processes: a 1.1 binary writes secrets on PostgreSQL (drafts, releases, a change request, a schedule) → 1.1 and 1.2 replicas run side by side and move to Vault Transit (with a token that can only encrypt and decrypt) → three replicas rotate online under continuous writes and fetches (49 values resealed, about 1000 fetches, no errors), after which a 1.1 replica refuses to start → data key 0 destroyed → move from Vault to AWS KMS (LocalStack) → the KMS key is "lost" and the data is recovered onto a new local master key with the recovery private key.
 
 Not tested:
 

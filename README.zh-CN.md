@@ -215,10 +215,10 @@ make dist        # 交叉编译 linux/amd64、linux/arm64、darwin/amd64、darwi
 
 ```bash
 docker run -d --name dbollo -p 8080:8080 -v dbollo-data:/data \
-  -e DBOLLO_ADMIN_PASSWORD='请换成强密码' ghcr.io/chenfyuan/dbollo:1.2.0
+  -e DBOLLO_ADMIN_PASSWORD='请换成强密码' ghcr.io/chenfyuan/dbollo:1.3.0
 ```
 
-标签有 `1.2.0`（精确版本）、`1.2`（该次版本的最新补丁）和 `latest`。想自己构建，用仓库里的多阶段 [Dockerfile](Dockerfile)：`docker build -t dbollo .`
+标签有 `1.3.0`（精确版本）、`1.3`（该次版本的最新补丁）和 `latest`。想自己构建，用仓库里的多阶段 [Dockerfile](Dockerfile)：`docker build -t dbollo .`
 
 ### Docker Compose 三副本
 
@@ -417,7 +417,7 @@ client.OnChange(func(e dbollo.ChangeEvent) {
 <dependency>
   <groupId>io.github.chenfyuan.dbollo</groupId>
   <artifactId>dbollo-client</artifactId>
-  <version>1.2.0</version>
+  <version>1.3.0</version>
 </dependency>
 ```
 
@@ -604,11 +604,19 @@ Claude Desktop、Cursor、VS Code 的配置，工具列表和打码规则见 [MC
 
 ### 从 1.2 升级
 
-下一个版本加入了账号管理和按环境的权限，启动时自动迁移数据库。已经在用的团队要注意三点：
+1.3 有三处改动，升级时可能要改配置：
+
+1. **Kubernetes 探针。** 就绪探针改用 `/readyz`，存活探针改用 `/livez`（`deploy/kubernetes` 里的清单已改好）。`/healthz` 保留，行为和 `/readyz` 相同，数据库断开时不再失败；原来靠它发现数据库故障的，请改为对新指标 `dbollo_db_up` 告警。
+2. **放在负载均衡或反向代理后面时，配置 `DBOLLO_TRUSTED_PROXIES`。** 默认只信任本机发来的 `X-Forwarded-For`。不配的话，所有用户在登录限流里共用代理的地址，30 次输错就会让经这个代理的登录被限流 15 分钟；服务端日志会写明哪个地址发来了转发头但没被信任。
+3. **投递到内网的 Webhook 要放行。** Webhook 默认只能投递到公网地址；已有的指向内网、本机的 Webhook 升级后会投递失败，投递记录里写明被拦截。请用 `DBOLLO_WEBHOOK_ALLOW` 放行接收方所在网段。
+
+### 从 1.1 升级
+
+1.2 加入了账号管理和按环境的权限，启动时自动迁移数据库。已经在用的团队要注意三点：
 
 1. **编辑者不能再改受保护环境。** PRO（以及任何标记为受保护的环境）里，应用编辑者只能查看。升级前后请负责人给需要的人授权 PRO 可编辑（应用设置 → 成员与权限 → 调整），或由管理员取消这个环境的保护。负责人和 Open API 读写令牌不受影响。
 2. **`admin123` 必须换掉。** 如果 `admin` 还在用旧的默认密码，下次登录时控制台会要求设置新密码，改之前不能做别的操作。密码规则也会拒绝 `admin123` 这类常见密码。
-3. **滚动升级期间新旧版本混跑。** 还在 1.2 的副本不认识环境授权，全部副本升级完再依赖这项限制。
+3. **滚动升级期间新旧版本混跑。** 还在 1.1 的副本不认识环境授权，全部副本升级完再依赖这项限制。
 
 限定了环境的令牌，在搜索、审计日志、审批申请、定时发布和冻结里现在只看得到自己的环境。
 
@@ -751,7 +759,7 @@ make bench          # 完整压测（docs/BENCHMARK.md），独立进程，Postg
 | httpapi | 控制台完整流程、SSE 与长轮询推送、Webhook 签名与投递编号、冻结返回 409 与紧急发布、定时发布执行、改密码 |
 | 集群 | 跨副本推送、共享在线实例、主节点唯一与接管、定时发布只执行一次、并发启动与并发发布、主密钥不一致拒绝启动、3 进程故障切换 |
 | sso | 配置解析与 `${变量}`、组到角色映射、声明读取、CAS 响应解析；对假身份系统跑完整的 OIDC / OAuth2 / CAS 登录（伪造回调、state 重放、nonce 错误、跳转到外部地址）；对 OpenLDAP 跑 LDAP；`deploy/sso-dev` 对真实 Keycloak、CAS、OpenLDAP 端到端检查 |
-| 密钥 | 从 1.2 数据库导入、在线轮换与后台重新加密（中断续跑、同时只有一个执行者、另一副本读到新密钥）、销毁的拒绝条件、更换主密钥、恢复密钥找回；CI 里用真实 Vault 和 LocalStack 测 Vault Transit / KV 与 AWS KMS |
+| 密钥 | 从 1.1 数据库导入、在线轮换与后台重新加密（中断续跑、同时只有一个执行者、另一副本读到新密钥）、销毁的拒绝条件、更换主密钥、恢复密钥找回；CI 里用真实 Vault 和 LocalStack 测 Vault Transit / KV 与 AWS KMS |
 | formats | properties 往返、各格式校验、差异计算、JSON / YAML / text 合并 |
 | SDK | Go、Java（27 个）、Python（28 个）、Node.js（30 个）：灰度推送、敏感配置与令牌、长轮询、鉴权、宕机从缓存启动后自动重连、推送延迟 |
 | web | 路径转义、灰度规则描述、发布窗口描述、时间格式化、错误对象 |

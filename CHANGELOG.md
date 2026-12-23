@@ -4,7 +4,11 @@
 
 ## [未发布]
 
+## [1.3.0] - 2026-12-23
+
 ### 升级说明
+
+从 1.2 升级时，下面三项可能要改配置（README 的“从 1.2 升级”一节有同样的说明）：
 
 - **Kubernetes 探针要改。** 就绪探针改用 `/readyz`，存活探针改用 `/livez`（仓库里的 `deploy/kubernetes/dbollo.yaml` 已改好）。`/healthz` 保留，行为和 `/readyz` 相同：数据库断开时不再返回 503。原来靠 `/healthz` 发现数据库故障的，请改为对新指标 `dbollo_db_up` 告警
 - **放在负载均衡或反向代理后面时要配 `DBOLLO_TRUSTED_PROXIES`。** 默认只信任本机发来的 `X-Forwarded-For`。不配的话，所有用户在登录限流里共用代理的地址，30 次输错就会让经这个代理的登录都被限流 15 分钟；服务端日志会提示哪个地址发来了转发头但没被信任
@@ -25,6 +29,7 @@
 
 ### 新增
 
+- Docker Hub 镜像页的介绍和简短描述：`docs/DOCKERHUB.md` 推到 main 时由新的 Docker Hub description 工作流自动同步
 - 导出导入（逻辑备份）：按应用、按环境把配置导出成一个带格式版本号的 JSON 文件，导入到同一套或另一套 Dbollo，用于误删一个应用后找回、搬迁到新集群和灾备。导出内容包括应用、命名空间（格式、Schema、审批、公共与关联）、各环境各集群的当前发布版本和备注、可选的未发布草稿、成员和环境授权、发布窗口；令牌、Webhook、发布历史、灰度、审批记录、会话和审计日志不导出。说明和恢复演练步骤见 [docs/BACKUP.md](docs/BACKUP.md)（英文版 `docs/BACKUP.en.md`）
   - 敏感配置默认只导出 key 和标记，不导出值；提供至少 12 个字符的口令时，每个值用 scrypt 派生的密钥做 AES-256-GCM 加密，绑定所在位置，导入时由目标实例用自己的数据密钥重新加密。导出敏感值需要在那个环境有编辑权限
   - 导入先对照目标实例做计划：可以只预演；已有不同内容时按 `skip`（默认）、`overwrite` 或 `fail` 处理，`fail` 有冲突就整体不写入；重复导入不会产生多余改动和发布版本。默认只写入草稿，`--publish` 时走正常的发布流程：需要审批的命名空间提交发布申请，发布窗口外、冻结中、灰度进行中时留在草稿里，不提供紧急发布；不会改格式、不会放宽审批要求、不会把公共命名空间改成私有、不会改已有应用的客户端鉴权模式，成员只加不删。每一步都按导入人的权限检查（受保护环境同样适用），每个应用记一条 `app.export` / `app.import` 审计
@@ -32,6 +37,11 @@
   - 新接口 `POST /api/export`、`POST /api/import`
   - 控制台：应用设置新增“备份与迁移”页导出，侧边栏新增“导入配置”页，选择文件后先预演再导入
   - 跨实例往返测试：用真实进程导出、删除应用、恢复，再迁到另一套主密钥不同的实例，核对客户端拿到的配置一致；在 SQLite、MySQL、PostgreSQL 上随 CI 运行
+
+### 文档
+
+- 更正版本号：信封加密、账号管理和按环境授权、单点登录都是 1.2.0 发布的，原来的文档和日志把升级前的版本写成了 1.2、把这些功能写成了 1.3。README 和 docs/KEYS.md 里原来的“从 1.2 升级”改为“从 1.1 升级”；服务端拒绝启动时的提示改为“Dbollo 1.1 or earlier”
+- 镜像、Kubernetes 清单和 SDK 文档里的版本号更新到 1.3.0；SDK 文档写明 Maven Central、PyPI、npm 暂未上架
 
 ## [1.2.0] - 2026-12-21
 
@@ -41,7 +51,7 @@
 
 - 敏感配置改为信封加密（见下文）。升级不需要停服、不重写数据：第一个启动的新版本副本把原来的主密钥导入为数据密钥 0，导入前会先用它解开一个现有敏感值核对。第一次轮换前写入格式不变，新旧版本副本可以混跑、可以回退
 - **所有副本都升级后再做第一次密钥轮换**：轮换后会写入旧版本读不了的 `enc:v2:` 值，所以轮换同时把集群密钥指纹改为 `keyring`，旧版本副本此后拒绝启动；轮换后不能再回退
-- 升级的同时想改用 Vault 或 KMS：设 `-kms`，并保留原来的 `DBOLLO_MASTER_KEY`（或 `-master-key-file`、`data/master.key`）至少启动一次。完整步骤见 [docs/KEYS.md](docs/KEYS.md#从-12-升级)
+- 升级的同时想改用 Vault 或 KMS：设 `-kms`，并保留原来的 `DBOLLO_MASTER_KEY`（或 `-master-key-file`、`data/master.key`）至少启动一次。完整步骤见 [docs/KEYS.md](docs/KEYS.md#从-11-升级)
 
 ### 新增
 
@@ -65,7 +75,7 @@
   - 更换主密钥只重新包装数据密钥：`-previous-kms`、`dbollo keys rewrap`、`dbollo keys prune-wraps`
   - 离线恢复密钥：`dbollo keys gen-recovery-key` 生成 RSA-4096 密钥对，`-recovery-public-key` 让每把数据密钥多一份包装，主密钥丢失时用私钥找回
   - `dbollo keys status` 查看数据密钥、包装、重新加密进度和每把密钥加密的值数；`GET /api/admin/keys`；审计 `key.rotate`
-  - `scripts/keys-e2e.py`：用真实进程、PostgreSQL、Vault 和 LocalStack 走一遍从 1.2 升级、三副本在线轮换、迁到 KMS 和用恢复密钥找回；CI 新增 `keys` 任务，对真实 Vault 与 LocalStack KMS 测试
+  - `scripts/keys-e2e.py`：用真实进程、PostgreSQL、Vault 和 LocalStack 走一遍从 1.1 升级、三副本在线轮换、迁到 KMS 和用恢复密钥找回；CI 新增 `keys` 任务，对真实 Vault 与 LocalStack KMS 测试
 - 发布到公开仓库：新的 Publish 工作流在推送 `vX.Y.Z` 标签时先跑完整 CI，再把 Java SDK 发到 Maven Central（`io.github.chenfyuan.dbollo:dbollo-client`、`dbollo-spring-boot-starter`，带 javadoc、源码包和 GPG 签名）、Python SDK 发到 PyPI（`dbollo`，Trusted Publishing）、Node.js SDK 发到 npm（`dbollo`，带 provenance），并把 linux/amd64 + linux/arm64 镜像推到 `ghcr.io/chenfyuan/dbollo`（`X.Y.Z`、`X.Y`、`latest`；配置后可同时推 Docker Hub）。SDK 版本号取自标签；手动运行默认演练、不上传；重跑时已发布的部分自动跳过。账号配置见 [docs/PUBLISHING.md](docs/PUBLISHING.md)。某个仓库还没配好时自动跳过，不影响其他部分，Release 说明末尾会列出这次发了哪些、跳过了哪些，配好后手动运行 Publish 工作流即可补发同一版本
 - `scripts/set-sdk-version.sh`：一次改好三个 SDK 的版本号
 - Dockerfile 在构建机架构上交叉编译，多架构镜像不再模拟整个构建；镜像带 OCI 来源标签
@@ -114,7 +124,7 @@
 ### 文档
 
 - 新增[客户端鉴权指南](docs/CLIENT-AUTH.md)（英文版 `docs/CLIENT-AUTH.en.md`）：三种模式、服务端参数、各 SDK 和 HTTP 的凭据配置、老应用平滑开启的步骤、Apollo 导入、升级说明、接口与指标；README（四种语言）补充默认鉴权、配置参数和上线检查项
-- 密钥管理文档 [docs/KEYS.md](docs/KEYS.md)（英文版 `docs/KEYS.en.md`）：配置、轮换、更换主密钥、从 1.2 升级、备份与找回、测试情况；README、设计文档和 SECURITY.md 相应更新
+- 密钥管理文档 [docs/KEYS.md](docs/KEYS.md)（英文版 `docs/KEYS.en.md`）：配置、轮换、更换主密钥、从 1.1 升级、备份与找回、测试情况；README、设计文档和 SECURITY.md 相应更新
 - README 改写为完整的产品文档，提供英文（`README.md`）、简体中文、日语、韩语四个版本
 - 新增 `CONTRIBUTING.md`（中英文）、`SECURITY.md`，以及 Issue 与 Pull Request 模板
 - 部署实测报告 [docs/DEPLOY-TEST.md](docs/DEPLOY-TEST.md)（英文版 `docs/DEPLOY-TEST.en.md`）：仓库 Dockerfile 构建与运行，Kubernetes 三副本清单在单节点 k3s 上的部署、删 Pod、强杀、副本卡死和滚动更新

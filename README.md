@@ -217,10 +217,10 @@ Images for linux/amd64 and linux/arm64 are published to the GitHub Container Reg
 
 ```bash
 docker run -d --name dbollo -p 8080:8080 -v dbollo-data:/data \
-  -e DBOLLO_ADMIN_PASSWORD='change-me-to-a-strong-password' ghcr.io/chenfyuan/dbollo:1.2.0
+  -e DBOLLO_ADMIN_PASSWORD='change-me-to-a-strong-password' ghcr.io/chenfyuan/dbollo:1.3.0
 ```
 
-Tags: `1.2.0` (exact version), `1.2` (latest patch of that minor) and `latest`. To build the image yourself, use the multi-stage [Dockerfile](Dockerfile): `docker build -t dbollo .`
+Tags: `1.3.0` (exact version), `1.3` (latest patch of that minor) and `latest`. To build the image yourself, use the multi-stage [Dockerfile](Dockerfile): `docker build -t dbollo .`
 
 ### Docker Compose with three replicas
 
@@ -419,7 +419,7 @@ The plain Java client has no third-party dependencies.
 <dependency>
   <groupId>io.github.chenfyuan.dbollo</groupId>
   <artifactId>dbollo-client</artifactId>
-  <version>1.2.0</version>
+  <version>1.3.0</version>
 </dependency>
 ```
 
@@ -606,11 +606,19 @@ Client setup for Claude Desktop, Cursor and VS Code, the tool list and the maski
 
 ### Upgrading from 1.2
 
-The next release adds account management and per-environment permissions. The database is migrated at startup. Three things change for people already using Dbollo:
+1.3 changes three things that may need a setting when you upgrade:
+
+1. **Kubernetes probes.** Point readiness at `/readyz` and liveness at `/livez` (the manifest in `deploy/kubernetes` already does). `/healthz` stays and behaves like `/readyz`, so it no longer fails while the database is down; if you used it to notice database outages, alert on the new metric `dbollo_db_up` instead.
+2. **Behind a load balancer or reverse proxy, set `DBOLLO_TRUSTED_PROXIES`.** Only `X-Forwarded-For` from this host is trusted by default. Without it, every user shares the proxy's address in the login limit, and 30 wrong passwords lock out sign-ins through that proxy for 15 minutes. The server log names the address that sent forwarding headers without being trusted.
+3. **Webhooks to internal addresses need to be allowed.** Webhooks may only reach public addresses by default. Existing webhooks pointing at internal or local addresses fail after the upgrade, and the delivery log says they were blocked; allow the receivers' ranges with `DBOLLO_WEBHOOK_ALLOW`.
+
+### Upgrading from 1.1
+
+1.2 added account management and per-environment permissions. The database is migrated at startup. Three things change for people already using Dbollo:
 
 1. **Editors lose write access to protected environments.** On PRO (and any environment marked protected), app editors can only read. Before or right after upgrading, owners grant editor on PRO to the people who need it (App settings → Members → Adjust), or an admin turns protection off for that environment. Owners and Open API write tokens are not affected.
 2. **`admin123` has to go.** If the `admin` user still has the old default password, the console asks for a new one at the next sign-in and allows nothing else until then. Password rules now also refuse a short list of common passwords such as `admin123`.
-3. **Mixed versions during a rolling upgrade.** Replicas still on 1.2 do not know about environment grants, so finish the rollout before relying on them.
+3. **Mixed versions during a rolling upgrade.** Replicas still on 1.1 do not know about environment grants, so finish the rollout before relying on them.
 
 Tokens limited to one environment now see only that environment in search, the audit log, change requests, schedules and freezes.
 
@@ -753,7 +761,7 @@ Every push to `main` runs 10 GitHub Actions jobs: server and console; all Go tes
 | httpapi | Full console flow, SSE and long-poll push, webhook signatures and delivery IDs, 409 on freeze and emergency release, scheduled release execution, password change |
 | cluster | Cross-replica push, shared instance list, single leader and takeover, scheduled release runs once, concurrent startup and publishes, refusing a mismatched master key, 3-process failover |
 | sso | Config parsing and `${VAR}`, group to role mapping, claims, CAS responses; full OIDC / OAuth2 / CAS flows against a fake identity system (forged callback, state reuse, wrong nonce, off-site redirect); LDAP against OpenLDAP; real Keycloak, CAS and OpenLDAP in `deploy/sso-dev` |
-| keys | Importing a 1.2 database, online rotation and background re-encryption (interrupted and resumed, one runner at a time, second replica loading the new key), destroy refusals, moving between master keys, recovery key; Vault Transit / KV and AWS KMS against real Vault and LocalStack in CI |
+| keys | Importing a 1.1 database, online rotation and background re-encryption (interrupted and resumed, one runner at a time, second replica loading the new key), destroy refusals, moving between master keys, recovery key; Vault Transit / KV and AWS KMS against real Vault and LocalStack in CI |
 | formats | properties round trips, validation of each format, diffs, JSON / YAML / text merge |
 | SDKs | Go, Java (27 tests), Python (28), Node.js (30): gray push, secrets and tokens, long polling, auth, starting from cache while the server is down and reconnecting, push latency |
 | web | Path escaping, gray rule and release window descriptions, time formatting, error objects |

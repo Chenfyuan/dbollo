@@ -214,10 +214,10 @@ make dist        # linux/amd64, linux/arm64, darwin/amd64, darwin/arm64, windows
 
 ```bash
 docker run -d --name dbollo -p 8080:8080 -v dbollo-data:/data \
-  -e DBOLLO_ADMIN_PASSWORD='강한-비밀번호로-바꾸세요' ghcr.io/chenfyuan/dbollo:1.2.0
+  -e DBOLLO_ADMIN_PASSWORD='강한-비밀번호로-바꾸세요' ghcr.io/chenfyuan/dbollo:1.3.0
 ```
 
-태그는 `1.2.0`(정확한 버전), `1.2`(해당 마이너 버전의 최신 패치), `latest`입니다. 직접 빌드하려면 멀티 스테이지 [Dockerfile](Dockerfile)을 쓰세요.
+태그는 `1.3.0`(정확한 버전), `1.3`(해당 마이너 버전의 최신 패치), `latest`입니다. 직접 빌드하려면 멀티 스테이지 [Dockerfile](Dockerfile)을 쓰세요.
 
 ```bash
 docker build -t dbollo .
@@ -419,7 +419,7 @@ client.OnChange(func(e dbollo.ChangeEvent) {
 <dependency>
   <groupId>io.github.chenfyuan.dbollo</groupId>
   <artifactId>dbollo-client</artifactId>
-  <version>1.2.0</version>
+  <version>1.3.0</version>
 </dependency>
 ```
 
@@ -604,11 +604,19 @@ Claude Desktop, Cursor, VS Code 설정, 도구 목록, 마스킹 규칙은 [MCP 
 
 ### 1.2에서 업그레이드
 
-다음 릴리스에는 계정 관리와 환경별 권한이 들어가며, 시작할 때 데이터베이스가 마이그레이션됩니다. 이미 쓰고 있는 팀은 세 가지를 확인하세요.
+1.3에서는 다음 세 가지 때문에 업그레이드할 때 설정이 필요할 수 있습니다.
+
+1. **Kubernetes 프로브.** readiness는 `/readyz`, liveness는 `/livez`를 쓰세요(`deploy/kubernetes`의 매니페스트는 이미 바뀌었습니다). `/healthz`는 남아 있고 `/readyz`와 같이 동작하므로 데이터베이스가 끊겨도 실패하지 않습니다. 데이터베이스 장애 감지에 썼다면 새 메트릭 `dbollo_db_up`으로 알림을 거세요.
+2. **로드 밸런서나 리버스 프록시 뒤에서는 `DBOLLO_TRUSTED_PROXIES`를 설정하세요.** 기본으로는 이 호스트에서 온 `X-Forwarded-For`만 믿습니다. 설정하지 않으면 모든 사용자가 로그인 제한에서 프록시 주소를 함께 쓰게 되어, 30번 틀리면 그 프록시를 거친 로그인이 15분간 제한됩니다. 신뢰하지 않은 전달 헤더를 보낸 주소는 서버 로그에 남습니다.
+3. **내부 주소로 가는 Webhook은 허용해야 합니다.** Webhook은 기본으로 공개 주소로만 보낼 수 있습니다. 내부나 로컬을 가리키는 기존 Webhook은 업그레이드 후 실패하고, 전송 기록에 차단됐다고 나옵니다. 받는 쪽 대역을 `DBOLLO_WEBHOOK_ALLOW`로 허용하세요.
+
+### 1.1에서 업그레이드
+
+1.2에는 계정 관리와 환경별 권한이 들어갔으며, 시작할 때 데이터베이스가 마이그레이션됩니다. 이미 쓰고 있는 팀은 세 가지를 확인하세요.
 
 1. **편집자는 보호 환경을 더 이상 바꿀 수 없습니다.** PRO(그리고 보호 환경으로 지정한 곳)에서 앱 편집자는 조회만 합니다. 업그레이드 전후로 소유자가 필요한 사람에게 PRO 편집 권한을 주거나(앱 설정 → 멤버와 권한 → 조정), 관리자가 그 환경의 보호를 해제하세요. 소유자와 Open API 읽기·쓰기 토큰은 영향이 없습니다.
 2. **`admin123`은 바꿔야 합니다.** `admin`이 아직 예전 기본 비밀번호라면 다음 로그인 때 새 비밀번호를 정하라고 하며, 그 전에는 다른 작업을 할 수 없습니다. 비밀번호 규칙도 `admin123` 같은 흔한 비밀번호를 거부합니다.
-3. **롤링 업그레이드 중에는 버전이 섞입니다.** 아직 1.2인 레플리카는 환경별 권한을 모르므로, 모두 업그레이드한 뒤에 이 제한을 믿으세요.
+3. **롤링 업그레이드 중에는 버전이 섞입니다.** 아직 1.1인 레플리카는 환경별 권한을 모르므로, 모두 업그레이드한 뒤에 이 제한을 믿으세요.
 
 한 환경으로 제한한 토큰은 이제 검색, 감사 로그, 승인 요청, 예약 릴리스, 동결에서도 그 환경만 봅니다.
 
@@ -751,7 +759,7 @@ make bench          # 전체 벤치마크(docs/BENCHMARK.en.md). 독립 프로�
 | httpapi | 콘솔 전체 흐름, SSE와 롱 폴링 푸시, Webhook 서명과 전송 ID, 동결 시 409와 긴급 게시, 예약 게시 실행, 비밀번호 변경 |
 | 클러스터 | 레플리카 간 푸시, 인스턴스 목록 공유, 유일한 리더와 인계, 예약 게시가 한 번만 실행됨, 동시 시작과 동시 게시, 다른 마스터 키 거부, 프로세스 3개 장애 조치 |
 | sso | 설정 파싱과 `${VAR}`, 그룹-역할 연결, 클레임, CAS 응답 파싱. 가짜 인증 시스템에 대한 OIDC / OAuth2 / CAS 전체 로그인(위조된 콜백, state 재사용, 잘못된 nonce, 외부 리다이렉트). OpenLDAP 대상 LDAP. `deploy/sso-dev`에서 실제 Keycloak, CAS, OpenLDAP에 대한 E2E |
-| 키 | 1.2 데이터베이스 가져오기, 온라인 키 교체와 백그라운드 재암호화(중단 후 재개, 실행자는 하나, 다른 레플리카의 새 키 로드), 폐기 거부 조건, 마스터 키 이전, 복구 키. CI에서 실제 Vault와 LocalStack으로 Vault Transit / KV와 AWS KMS 테스트 |
+| 키 | 1.1 데이터베이스 가져오기, 온라인 키 교체와 백그라운드 재암호화(중단 후 재개, 실행자는 하나, 다른 레플리카의 새 키 로드), 폐기 거부 조건, 마스터 키 이전, 복구 키. CI에서 실제 Vault와 LocalStack으로 Vault Transit / KV와 AWS KMS 테스트 |
 | formats | properties 왕복 변환, 형식별 검증, diff, JSON / YAML / text 병합 |
 | SDK | Go, Java(27건), Python(28건), Node.js(30건): 그레이 푸시, 민감한 설정과 토큰, 롱 폴링, 인증, 서버 중단 중 캐시로 시작과 재연결, 푸시 지연 |
 | web | 경로 이스케이프, 그레이 규칙과 릴리스 윈도 문구, 시간 형식, 오류 객체 |

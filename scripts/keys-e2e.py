@@ -2,7 +2,7 @@
 """End-to-end check of key rotation, Vault, AWS KMS and recovery with real
 processes, Docker containers and PostgreSQL. It covers, in order:
 
- 1. a database written by Dbollo 1.2 (OLD_BIN, local master key) with secrets
+ 1. a database written by Dbollo 1.1 (OLD_BIN, local master key) with secrets
     in draft items, releases, a change request and a schedule
  2. rolling upgrade: new replicas with Vault Transit as the primary key and the
     old key still configured import it as data key 0; an old replica keeps
@@ -15,10 +15,10 @@ processes, Docker containers and PostgreSQL. It covers, in order:
  6. the AWS key is "lost": recover with the offline RSA private key onto a new
     local master key
 
-Needs Docker, Go and a 1.2 binary:
+Needs Docker, Go and a 1.1 binary:
 
-    git worktree add /tmp/dbollo-1.2 <a 1.2 commit>
-    (cd /tmp/dbollo-1.2/server && go build -o /tmp/dbollo-old ./cmd/dbollo)
+    git worktree add /tmp/dbollo-1.1 <a 1.1 commit>
+    (cd /tmp/dbollo-1.1/server && go build -o /tmp/dbollo-old ./cmd/dbollo)
     OLD_BIN=/tmp/dbollo-old python3 -I scripts/keys-e2e.py
 """
 import http.cookiejar
@@ -100,7 +100,7 @@ class API:
         return self
 
 
-# 1.2 created admin with admin123; newer versions make that account choose a
+# 1.1 created admin with admin123; newer versions make that account choose a
 # new password before anything else
 PW = {"admin": "admin123"}
 
@@ -215,8 +215,8 @@ def main():
     aws = {"AWS_ACCESS_KEY_ID": "test", "AWS_SECRET_ACCESS_KEY": "test", "AWS_REGION": "us-east-1"}
     aws_uri = f"awskms://{kms_key}?endpoint={LS}"
 
-    # ---------- 1. a 1.2 database ----------
-    log("1. Dbollo 1.2 with a local master key writes secrets everywhere")
+    # ---------- 1. a 1.1 database ----------
+    log("1. Dbollo 1.1 with a local master key writes secrets everywhere")
     u = start("old-1", OLD_BIN, 18081, {"DBOLLO_MASTER_KEY": old_key})
     api = API(u).login()
     api.call("POST", "/api/apps", {"id": "pay", "name": "Pay"})
@@ -238,7 +238,7 @@ def main():
     check_data(api, token)
 
     # ---------- 2. rolling upgrade ----------
-    log("2. rolling upgrade: two new replicas with Vault Transit + the old key, one 1.2 replica still running")
+    log("2. rolling upgrade: two new replicas with Vault Transit + the old key, one 1.1 replica still running")
     rec_priv, rec_pub = os.path.join(WORK, "recovery.pem"), os.path.join(WORK, "recovery.pub.pem")
     keys_cli(new_bin, {}, "gen-recovery-key", "-out", rec_priv, "-pub", rec_pub)
     new_env = {**vault_env, "DBOLLO_MASTER_KEY": old_key, "DBOLLO_RECOVERY_PUBLIC_KEY": rec_pub}
@@ -315,7 +315,7 @@ def main():
     r = subprocess.run([OLD_BIN], env={**os.environ, "DBOLLO_DB": PG, "DBOLLO_MASTER_KEY": old_key, "DBOLLO_ADDR": "127.0.0.1:18089"},
                        capture_output=True, text=True, timeout=30)
     assert r.returncode != 0 and "master key" in (r.stdout + r.stderr), r
-    log("   a 1.2 replica now refuses to start: " + (r.stdout + r.stderr).strip().splitlines()[-1][-120:])
+    log("   a 1.1 replica now refuses to start: " + (r.stdout + r.stderr).strip().splitlines()[-1][-120:])
 
     # ---------- 4. destroy the old key ----------
     log("4. destroy data key 0, drop the local wrap, restart without the old key")

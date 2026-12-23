@@ -30,7 +30,7 @@ import (
 //	dbollo_key_jobs   progress of the background re-encryption after a
 //	                  rotation, so it resumes where it stopped
 //
-// Data key 0 is the master key of versions before 1.3, which sealed values
+// Data key 0 is the master key of versions before 1.2, which sealed values
 // directly ("enc:v1:"). On upgrade it is imported as data key 0, so nothing
 // has to be re-encrypted and an older binary can still read the database
 // until the first rotation.
@@ -51,7 +51,7 @@ type KeyringOptions struct {
 	Previous []kms.KEK
 	// Recovery KEKs (RSA public keys) receive a wrap of every data key.
 	Recovery []kms.KEK
-	// Legacy is the master key of versions before 1.3, imported as data key
+	// Legacy is the master key of versions before 1.2, imported as data key
 	// 0 when an existing database is opened for the first time.
 	Legacy []byte
 	// Refresh is how often a replica rereads the keyring (default 10s).
@@ -89,7 +89,7 @@ type keyRow struct {
 }
 
 // keyTables are created by the keyring itself (not by the schema
-// migrations), so a database is upgraded the first time a 1.3 binary opens
+// migrations), so a database is upgraded the first time a 1.2 binary opens
 // it, whatever else changed in between.
 var keyTables = map[Dialect]string{
 	SQLite: `
@@ -192,9 +192,9 @@ func (k *Keyring) create(ctx context.Context) error {
 	var ver uint32 = 1
 	var dek []byte
 	if users > 0 {
-		// written by a version before 1.3: its master key becomes data key 0
+		// written by a version before 1.2: its master key becomes data key 0
 		if k.opt.Legacy == nil {
-			return errors.New("this database was written by Dbollo 1.2 or earlier, so its secrets are sealed with the old master key: start once with that key (DBOLLO_MASTER_KEY, -master-key-file or data/master.key, or as -previous-kms env://VAR or file:///path) so it can be imported as data key 0")
+			return errors.New("this database was written by Dbollo 1.1 or earlier, so its secrets are sealed with the old master key: start once with that key (DBOLLO_MASTER_KEY, -master-key-file or data/master.key, or as -previous-kms env://VAR or file:///path) so it can be imported as data key 0")
 		}
 		if err := k.checkLegacy(k.opt.Legacy); err != nil {
 			return err
@@ -588,7 +588,7 @@ func (k *Keyring) Rotate(ctx context.Context) (uint32, error) {
 		return 0, err
 	}
 	if k.db.Clustered() {
-		// replicas of versions before 1.3 cannot read the new key: make
+		// replicas of versions before 1.2 cannot read the new key: make
 		// them refuse to start instead of failing on every secret
 		if _, err := tx.Exec(`INSERT INTO dbollo_meta(k, v) VALUES('key_check', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v`, secure.KeyringCheck); err != nil {
 			return 0, err

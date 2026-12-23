@@ -160,7 +160,7 @@ func TestMigrateSSOColumns(t *testing.T) {
 		must(t, s.DB.QueryRow(`SELECT source FROM sso_mig_probe`).Scan(&src))
 		return
 	}
-	// a v1.2 database: users and app_members without source
+	// a v1.1 database: users and app_members without source
 	path := filepath.Join(t.TempDir(), "old.db")
 	raw, err := sql.Open("sqlite", "file:"+path)
 	must(t, err)
