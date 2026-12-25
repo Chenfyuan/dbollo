@@ -59,13 +59,14 @@ providers:
 		t.Fatalf("carol is not in staff: %v", err)
 	}
 
-	// groups are found by searching groupOfNames, by name and by DN
+	// groups are found by searching groupOfNames, by name (groupNameAttribute)
+	// and by DN; no short names are derived from the DNs (shortGroupNames off)
 	id, err := ldapAuthenticate(ctx, m.Provider("ldap"), "bob", "bob123")
 	if err != nil {
 		t.Fatal(err)
 	}
 	sort.Strings(id.Groups)
-	want := []string{"cn=pay-team,ou=groups,dc=example,dc=org", "cn=staff,ou=groups,dc=example,dc=org", "pay-team", "pay-team", "staff", "staff"}
+	want := []string{"cn=pay-team,ou=groups,dc=example,dc=org", "cn=staff,ou=groups,dc=example,dc=org", "pay-team", "staff"}
 	if !reflect.DeepEqual(id.Groups, want) {
 		t.Fatalf("groups: %v", id.Groups)
 	}
