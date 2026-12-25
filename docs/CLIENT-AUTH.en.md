@@ -26,7 +26,8 @@ In every mode:
 
 - a request with a valid client token of the app always gets everything, **secret values in plain text included**;
 - a request without one never gets secret values (they are left out and listed in `redacted`);
-- tokens can be limited to one environment: a token for PRO does not work for DEV and vice versa; other apps' tokens never work.
+- tokens can be limited to one environment: a token for PRO does not work for DEV and vice versa; other apps' tokens never work;
+- client endpoints only accept tokens with the "read configuration as a client" permission (scope `client`). Open API tokens (`openapi:read`, `openapi:write`) and alerts tokens (`alerts`) count as invalid on `/v1/*`: 401 in enforce mode, no secret values in the other modes.
 
 ## Server settings
 

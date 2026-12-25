@@ -270,7 +270,7 @@ export DBOLLO_MASTER_KEY=$(openssl rand -hex 32)                         # 모�
 
 - [ ] `DBOLLO_ADMIN_PASSWORD`를 설정하거나, 첫 시작 로그의 일회용 비밀번호로 로그인해 자신의 비밀번호를 정한다
 - [ ] 운영 환경을 보호 환경으로 지정하고, 운영을 실제로 바꾸는 사람에게만 편집 권한을 준다
-- [ ] 싱글 사인온을 쓸 때는 [인증 설정](docs/SSO.en.md)에서 `publicUrl`과 `passwordLogin: admins`를 설정하고, `admin`을 비상 통로로 남긴다
+- [ ] 싱글 사인온을 쓸 때는 [인증 설정](docs/SSO.en.md)에서 `publicUrl`(OIDC, OAuth2, CAS에서는 필수)과 `passwordLogin: admins`를 설정하고, `admin`을 비상 통로로 남긴다
 - [ ] 마스터 키(`master.key` 파일 또는 `DBOLLO_MASTER_KEY`)를 백업하거나 `-kms`로 Vault / AWS KMS에 둔다. `-recovery-public-key`로 오프라인 복구 키도 추가한다. 둘 다 없으면 암호화된 민감한 설정을 복호화할 수 없다([키 관리](docs/KEYS.en.md))
 - [ ] 리버스 프록시에서 `/v1/watch`의 버퍼링을 끄고(Nginx: `proxy_buffering off;`), 읽기 타임아웃을 서버의 20초 하트비트보다 길게 한다
 - [ ] PRO 같은 보호 환경에서 게시 승인을 켜고, 필요하면 릴리스 윈도를 설정한다
@@ -604,6 +604,14 @@ Claude Desktop, Cursor, VS Code 설정, 도구 목록, 마스킹 규칙은 [MCP 
 - **정상 종료**: `SIGINT` / `SIGTERM`을 받으면 모든 푸시 연결을 닫고, 클라이언트는 자동으로 다시 연결합니다.
 - **리버스 프록시**: SSE에는 버퍼링을 꺼야 합니다. Nginx라면 `/v1/watch`에 `proxy_buffering off;`와 충분히 긴 `proxy_read_timeout`을 설정하세요.
 - **계정 복구**: `dbollo reset-password -user 이름 [-data 디렉터리 | -db URL] [-password-stdin]`으로 데이터베이스에 직접 비밀번호를 설정합니다.
+
+### 1.3에서 업그레이드
+
+다음 릴리스에서 고위험 보안 문제 3건을 고쳤습니다. 설정을 바꿔야 할 수 있습니다:
+
+1. **OIDC, OAuth2, CAS 로그인을 쓰면 `publicUrl`이 필수입니다.** 설정하지 않으면 서버가 시작되지 않습니다. 브라우저에서 여는 콘솔 주소를 모든 레플리카에 같은 값으로 넣으세요([싱글 사인온](docs/SSO.en.md)). LDAP만 쓰면 영향이 없습니다.
+2. **클라이언트는 client 토큰만 쓸 수 있습니다.** Open API 토큰이나 알림 토큰으로 설정을 읽던 프로그램은 강제 모드에서 401을 받고, 다른 모드에서는 시크릿 값을 받지 못합니다. client 토큰으로 바꾸세요.
+3. **API로 시크릿을 동기화하려면 원본 환경의 편집 권한이 필요합니다.** 콘솔의 동기화는 원래 시크릿을 고를 수 없어서 영향이 없습니다.
 
 ### 1.2에서 업그레이드
 

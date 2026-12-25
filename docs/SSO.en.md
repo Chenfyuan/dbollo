@@ -79,7 +79,7 @@ Named by `-auth-config` or `DBOLLO_AUTH_CONFIG`. Without it there is no single s
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `publicUrl` | from the request | The address people open the console at, e.g. `https://dbollo.example.com`. Callback and post-logout addresses are built from it. When empty they come from the request's `Host` and `X-Forwarded-Proto` / `X-Forwarded-Host`, which is only safe behind a trusted proxy. **Set it in production** |
+| `publicUrl` | required with OIDC, OAuth2 or CAS | The address people open the console at, e.g. `https://dbollo.example.com`. Callback, CAS service and post-logout addresses are built from it, never from the request's `Host` or `X-Forwarded-Host` (a client can forge both, which allowed taking over CAS accounts). Dbollo refuses to start with one of these providers and no `publicUrl`; with LDAP only it may stay empty |
 | `passwordLogin` | `all` | Who may still sign in with a Dbollo password: `all`; `admins` (recommended, as the emergency way in); `off` (needs at least one provider) |
 | `providers` | none | The sign-in methods |
 
@@ -319,7 +319,7 @@ Logout initiated by the identity system (OIDC back-channel logout, CAS single lo
 
 - The short-lived sign-in state (state, nonce, PKCE verifier) is kept encrypted in a browser cookie, sealed with the master key all replicas share, so a sign-in started on one replica can finish on another. No sticky sessions needed;
 - give every replica the same `auth.yaml`;
-- behind a reverse proxy, set `publicUrl`, or make sure the proxy passes `Host` / `X-Forwarded-Host` and `X-Forwarded-Proto`. The sign-in state cookie is `Secure` over HTTPS (including `X-Forwarded-Proto: https` from the proxy);
+- with OIDC, OAuth2 or CAS, `publicUrl` is required: set it to the address people open in the browser (the reverse proxy's public address), the same on every replica. The sign-in state cookie is `Secure` over HTTPS (including `X-Forwarded-Proto: https` from the proxy);
 - Dbollo honours `HTTPS_PROXY` / `NO_PROXY` when calling the identity system; add an internal identity system to `NO_PROXY`.
 
 ## Security

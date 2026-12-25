@@ -1,6 +1,7 @@
 package sso
 
 import (
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
@@ -80,6 +81,7 @@ func TestParseConfigErrors(t *testing.T) {
 
 func TestAccountMapping(t *testing.T) {
 	c, err := Parse([]byte(`
+publicUrl: https://dbollo.example.com
 providers:
   - id: c
     type: cas
@@ -196,5 +198,50 @@ func TestSafeNext(t *testing.T) {
 		if got := SafeNext(in); got != want {
 			t.Errorf("SafeNext(%q) = %q", in, got)
 		}
+	}
+}
+
+// Callback addresses must never come from request headers: with an OIDC,
+// OAuth2 or CAS provider and no publicUrl, anyone could start a sign-in
+// with X-Forwarded-Host pointing at their own site, receive the victim's
+// CAS ticket or code there and replay it at Dbollo.
+func TestPublicURLRequiredForRedirectProviders(t *testing.T) {
+	for _, raw := range []string{
+		"providers:\n  - {id: a, type: cas, serverUrl: https://cas.example.com/cas}",
+		"providers:\n  - {id: a, type: oidc, issuer: https://x, clientId: c}",
+		"providers:\n  - {id: a, type: oauth2, clientId: c, authUrl: https://x/a, tokenUrl: https://x/t, userInfoUrl: https://x/u}",
+		"providers:\n  - {id: l, type: ldap, url: 'ldap://x', baseDN: dc=x}\n  - {id: a, type: cas, serverUrl: https://cas.example.com/cas, serviceUrl: https://dbollo.example.com/api/auth/a/callback}",
+	} {
+		if _, err := Parse([]byte(raw), env(nil)); err == nil || !strings.Contains(err.Error(), "publicUrl is required") {
+			t.Errorf("%q: got %v", raw, err)
+		}
+	}
+	// LDAP signs in with a form here and redirects nowhere
+	if _, err := Parse([]byte("providers:\n  - {id: l, type: ldap, url: 'ldap://x', baseDN: dc=x}"), env(nil)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Parse([]byte("publicUrl: https://dbollo.example.com\nproviders:\n  - {id: a, type: cas, serverUrl: https://cas.example.com/cas}"), env(nil)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCallbackIgnoresForwardedHost(t *testing.T) {
+	c, err := Parse([]byte("publicUrl: https://dbollo.example.com\nproviders:\n  - {id: c, type: cas, serverUrl: https://cas.example.com/cas}"), env(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := NewManager(c, nil)
+	r := httptest.NewRequest("GET", "http://evil.example/api/auth/c/login", nil)
+	r.Header.Set("X-Forwarded-Host", "evil.example")
+	r.Header.Set("X-Forwarded-Proto", "https")
+	if got := m.casService(r, &c.Providers[0], "s"); got != "https://dbollo.example.com/api/auth/c/callback?state=s" {
+		t.Fatalf("cas service: %s", got)
+	}
+	// without publicUrl (LDAP only) the header is not read either
+	m = NewManager(&Config{PasswordLogin: PasswordAll}, nil)
+	r = httptest.NewRequest("GET", "http://dbollo.internal/login", nil)
+	r.Header.Set("X-Forwarded-Host", "evil.example")
+	if got := m.base(r); got != "http://dbollo.internal" {
+		t.Fatalf("base: %s", got)
 	}
 }

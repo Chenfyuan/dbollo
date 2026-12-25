@@ -260,7 +260,11 @@ func (m *Manager) Logout(w http.ResponseWriter, r *http.Request) string {
 	return ""
 }
 
-// base is the console's own address.
+// base is the console's own address. Config.check requires publicUrl for
+// every provider that redirects (OIDC, OAuth2, CAS), so the fallback is
+// only reached without one, where the address goes nowhere that matters.
+// It never reads X-Forwarded-Host: a callback built from a header the
+// client sets could be pointed at any site.
 func (m *Manager) base(r *http.Request) string {
 	if m.cfg.PublicURL != "" {
 		return m.cfg.PublicURL
@@ -269,11 +273,7 @@ func (m *Manager) base(r *http.Request) string {
 	if isHTTPS(r) {
 		scheme = "https"
 	}
-	host := r.Host
-	if h := r.Header.Get("X-Forwarded-Host"); h != "" {
-		host = strings.TrimSpace(strings.Split(h, ",")[0])
-	}
-	return scheme + "://" + host
+	return scheme + "://" + r.Host
 }
 
 func (m *Manager) callbackURL(r *http.Request, p *Provider) string {

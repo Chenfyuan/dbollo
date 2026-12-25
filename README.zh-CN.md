@@ -267,7 +267,7 @@ export DBOLLO_MASTER_KEY=$(openssl rand -hex 32)                      # 所有�
 
 - [ ] 设置 `DBOLLO_ADMIN_PASSWORD`，或用首次启动日志里的一次性密码登录后设置自己的密码
 - [ ] 把生产环境标记为受保护环境，只给真正改生产的人授权编辑
-- [ ] 接入单点登录时，在[登录配置](docs/SSO.md)里设置 `publicUrl` 和 `passwordLogin: admins`，保留 `admin` 作应急入口
+- [ ] 接入单点登录时，在[登录配置](docs/SSO.md)里设置 `publicUrl`（用 OIDC、OAuth2、CAS 时必填）和 `passwordLogin: admins`，保留 `admin` 作应急入口
 - [ ] 备份主密钥（`master.key` 文件或 `DBOLLO_MASTER_KEY`），或用 `-kms` 放到 Vault / AWS KMS；再用 `-recovery-public-key` 加一把离线恢复密钥。主密钥和恢复密钥都没有时，已加密的敏感配置无法解密（[密钥管理](docs/KEYS.md)）
 - [ ] 反向代理对 `/v1/watch` 关闭缓冲（Nginx：`proxy_buffering off;`），读超时大于服务端 20 秒心跳
 - [ ] 受保护环境（如 PRO）开启发布审批，按需设置发布窗口
@@ -604,6 +604,14 @@ Claude Desktop、Cursor、VS Code 的配置，工具列表和打码规则见 [MC
 - **优雅退出**：收到 `SIGINT` / `SIGTERM` 后关闭所有推送连接，客户端会自动重连
 - **反向代理**：SSE 需要关闭代理缓冲，例如 Nginx 中为 `/v1/watch` 设置 `proxy_buffering off;` 和足够长的 `proxy_read_timeout`
 - **找回账号**：`dbollo reset-password -user 用户名 [-data 目录 | -db 地址] [-password-stdin]` 直接在数据库里设置密码
+
+### 从 1.3 升级
+
+下一个版本修了三条高危安全问题，有两处可能要改配置：
+
+1. **配了 OIDC、OAuth2 或 CAS 登录，必须设置 `publicUrl`。** 不设的话服务端拒绝启动。填用户在浏览器里打开的控制台地址，所有副本相同，见[单点登录](docs/SSO.md)。只用 LDAP 的不受影响。
+2. **客户端只能用 client 令牌。** 拿 Open API 令牌或告警令牌拉配置的程序，强制模式下会收到 401，其他模式下拿不到敏感值，请换成 client 令牌。
+3. **用接口同步敏感配置，要有源环境的编辑权限。** 控制台的同步本来就不选敏感配置，不受影响。
 
 ### 从 1.2 升级
 

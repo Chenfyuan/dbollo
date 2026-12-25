@@ -134,7 +134,7 @@ A gray release without a rollout is still watched: it is evaluated and aborted o
 
 If you already have Prometheus alert rules, use them as the gate:
 
-1. In the app settings, create a token with the "receive alerts (metric gate)" permission (scope `alerts`; limiting it to one environment is a good idea). Such a token can only call `POST /api/alerts`; the management API refuses it.
+1. In the app settings, create a token with the "receive alerts (metric gate)" permission (scope `alerts`; limiting it to one environment is a good idea). Such a token can only call `POST /api/alerts`; the management API and the client endpoints (`/v1/*`) refuse it, so it reads no configuration.
 2. Give your alert rules the labels `dbollo_env` and `dbollo_namespace` (optionally `dbollo_app`, which must match the token's app):
 
    ```yaml

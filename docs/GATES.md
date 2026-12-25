@@ -134,7 +134,7 @@ histogram_quantile(0.99, sum by (le) (rate(http_request_duration_seconds_bucket{
 
 已经在 Prometheus 里写好告警规则的，可以直接用告警当门禁：
 
-1. 在应用设置里创建一个权限为“接收告警（指标门禁）”的令牌（scope `alerts`，建议限定环境）。这种令牌只能调 `POST /api/alerts`，管理接口不认它。
+1. 在应用设置里创建一个权限为“接收告警（指标门禁）”的令牌（scope `alerts`，建议限定环境）。这种令牌只能调 `POST /api/alerts`，管理接口和客户端接口（`/v1/*`）都不认它，拿它读不到配置。
 2. 告警规则加上 `dbollo_env` 和 `dbollo_namespace` 标签（可选 `dbollo_app`，要和令牌的应用一致）：
 
    ```yaml

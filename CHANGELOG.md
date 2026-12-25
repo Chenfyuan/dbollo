@@ -10,8 +10,19 @@
 - **渐进式自动灰度**：按步长（默认 1% → 10% → 50% → 100%）自动放量，每步观察期内判定通过才进入下一步，最后一步自动全量。持续拿不到指标会暂停交给人；发布窗口外和冻结期间不放量；人工改规则会暂停，人工全量 / 撤销会结束。需要审批的命名空间只有负责人可以开启
 - 新参数 `-prometheus-url` / `DBOLLO_PROMETHEUS_URL`、`-metric-sources` / `DBOLLO_METRIC_SOURCES`；新令牌权限 `alerts`（只能调 `POST /api/alerts`）；新 Webhook 事件 `release.gate-fail`、`release.rollout-start`、`-step`、`-done`、`-paused`、`-resumed`、`-stopped`，载荷新增 `percent`、`message`；新指标 `dbollo_gate_evaluations_total{result}`、`dbollo_gate_aborts_total`
 
+### 安全修复
+
+以下三条来自 2026-12-25 的安全检查，都在本机复现过，每条都加了回归测试。
+
+- **告警令牌和 Open API 令牌能读出敏感配置明文。** 客户端接口 `/v1/*` 认令牌时不看权限，`alerts`、`openapi:read`、`openapi:write` 令牌拿去拉配置，敏感值全部解密返回。现在客户端接口只认 `client` 令牌，其他权限的令牌按无效令牌处理
+- **环境同步能绕过受保护环境。** 编辑者在 PRO 只能看、不能查看敏感值，但把 PRO 同步到 DEV 后能在 DEV 查看明文。现在同步的键里有敏感配置时，要在源环境有查看敏感值的权限（编辑者及以上），否则整次拒绝，错误里列出这些键。控制台的同步本来就不选敏感配置，不受影响
+- **单点登录回调地址可伪造，CAS 账号可被接管。** 没配 `publicUrl` 时，回调地址和 CAS 的 service 由请求的 `Host` / `X-Forwarded-Host` 拼出，攻击者把伪造的登录链接发给已登录 CAS 的用户，就能拿到 ticket 回放登录，管理员也一样。现在配了 OIDC、OAuth2 或 CAS 就必须填 `publicUrl`，回调地址不再读这两个头
+
 ### 升级说明
 
+- **配了 OIDC、OAuth2 或 CAS 登录时必须设置 `publicUrl`。** 没设的话服务端拒绝启动，日志写明缺哪一项。填用户在浏览器里打开的控制台地址（反向代理对外的地址），所有副本相同，见 [docs/SSO.md](docs/SSO.md)。只用 LDAP 的不受影响
+- **SDK 和其他客户端只能用 `client` 令牌。** 原来拿 Open API 令牌或告警令牌拉配置的程序，强制模式下会收到 401，其他模式下拿不到敏感值。请在「应用设置 → 访问令牌」为它们创建 client 令牌
+- **用接口同步敏感配置要有源环境的编辑权限。** 脚本里用 `POST /api/sync` 从受保护环境同步敏感键的账号或令牌，需要负责人授予源环境编辑权限，或者只同步其余的键
 - 新增 `metric_gates`、`rollouts`、`gate_evals`、`gate_alerts` 四张表，启动时自动创建，旧数据不用迁移。不配置指标来源、不启用门禁时，行为和 1.3 完全一样
 - 多副本滚动升级时，旧版本副本不认识门禁：它当主节点期间不做判定，经它手动改灰度规则也不会暂停自动放量。建议所有副本都升级后再开启门禁
 

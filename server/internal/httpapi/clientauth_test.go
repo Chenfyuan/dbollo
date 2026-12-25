@@ -234,3 +234,32 @@ func newJarClient() *http.Client {
 	jar, _ := cookiejar.New(nil)
 	return &http.Client{Jar: jar, Timeout: 10 * time.Second}
 }
+
+// Tokens of other scopes are not client tokens: an alerts token (kept in
+// Alertmanager's config) or a read-only Open API token used to read every
+// secret of its app in plain text through /v1, in enforce mode and in
+// warn or off mode alike.
+func TestOnlyClientTokensGetSecrets(t *testing.T) {
+	e := setupWith(t, core.Options{})
+	e.do("POST", "/api/login", map[string]string{"username": "admin", "password": "admin123"}, 200)
+	e.do("POST", "/api/apps", map[string]string{"id": "billing"}, 200)
+	publishOne(e, "billing")
+	fetch := "/v1/configs/billing/DEV/default/application?instance=pod-1"
+	for _, scope := range []string{"alerts", "openapi:read", "openapi:write"} {
+		tok := e.do("POST", "/api/apps/billing/tokens", map[string]string{"name": scope, "scope": scope}, 200)["token"].(string)
+		if code, _, body := clientGet(t, e, fetch, tok); code != 401 || strings.Contains(body, "s3cret") {
+			t.Fatalf("%s token, enforce: %d %s", scope, code, body)
+		}
+		for _, mode := range []string{"warn", "off"} {
+			e.do("PUT", "/api/apps/billing", map[string]any{"name": "billing", "clientAuthMode": mode}, 200)
+			if code, _, body := clientGet(t, e, fetch, tok); code != 200 || strings.Contains(body, "s3cret") {
+				t.Fatalf("%s token, %s: %d %s", scope, mode, code, body)
+			}
+		}
+		e.do("PUT", "/api/apps/billing", map[string]any{"name": "billing", "clientAuthMode": "enforce"}, 200)
+	}
+	tok := e.do("POST", "/api/apps/billing/tokens", map[string]string{"name": "svc", "scope": "client"}, 200)["token"].(string)
+	if code, _, body := clientGet(t, e, fetch, tok); code != 200 || !strings.Contains(body, "s3cret") {
+		t.Fatalf("client token: %d %s", code, body)
+	}
+}

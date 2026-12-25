@@ -54,8 +54,10 @@ func (s *Service) appAuthMode(app string) (string, error) {
 	return mode, nil
 }
 
-// lookupToken returns the app and env a token belongs to; ok is false for
-// an unknown token (unknown tokens are not cached).
+// lookupToken returns the app and env a client token belongs to; ok is
+// false for an unknown token, and for a token of any other scope: an
+// alerts or Open API token must not read configs (and their secrets)
+// through /v1. Unknown tokens are not cached.
 func (s *Service) lookupToken(token string) (app, env string, ok bool) {
 	h := secure.HashToken(token)
 	v, hit := s.auth.tokens.Load(h)
@@ -64,7 +66,7 @@ func (s *Service) lookupToken(token string) (app, env string, ok bool) {
 		s.touchToken(h)
 		return e.app, e.env, true
 	}
-	if err := s.DB.QueryRow(`SELECT app_id, env FROM tokens WHERE hash = ?`, h).Scan(&app, &env); err != nil {
+	if err := s.DB.QueryRow(`SELECT app_id, env FROM tokens WHERE hash = ? AND scope = ?`, h, ScopeClient).Scan(&app, &env); err != nil {
 		if hit && err != sql.ErrNoRows { // database unreachable: keep the last answer
 			e := v.(tokenAuth)
 			return e.app, e.env, true

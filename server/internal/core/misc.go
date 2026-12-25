@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"net/url"
 	"os"
 	"sort"
@@ -332,6 +333,12 @@ func (s *Service) Compare(p *Principal, left, right Scope, source string) ([]Com
 // approval) flow.
 // With source "release" the values come from the source's live release,
 // otherwise from its draft.
+//
+// Copying a secret item hands its value to whoever can reveal it in the
+// target, so a sync that includes one needs the same right in the source
+// as revealing it there (editor in that environment). Without it, a
+// viewer of a protected environment could sync PRO into DEV and read the
+// PRO secrets in DEV.
 func (s *Service) Sync(p *Principal, from, to Scope, keys []string, deleteMissing bool, source ...string) (int, error) {
 	if _, err := s.checkScope(p, from, RoleViewer); err != nil {
 		return 0, err
@@ -363,6 +370,16 @@ func (s *Service) Sync(p *Principal, from, to Scope, keys []string, deleteMissin
 	}
 	if ns.Format != formats.Properties {
 		keys = []string{formats.ContentKey}
+	}
+	var secrets []string
+	for _, k := range keys {
+		if it, ok := byKey[k]; ok && it.Secret {
+			secrets = append(secrets, k)
+		}
+	}
+	if len(secrets) > 0 && s.needIn(p, from.App, from.Env, RoleEditor) != nil {
+		sort.Strings(secrets)
+		return 0, &Forbidden{Msg: fmt.Sprintf("要同步的键里有敏感配置（%s），需要在 %s 环境有查看敏感值的权限（编辑者及以上）；可以只同步其余的键", strings.Join(secrets, "、"), from.Env)}
 	}
 	tx, err := s.DB.Begin()
 	if err != nil {

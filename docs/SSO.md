@@ -79,7 +79,7 @@ Dbollo 可以接入公司已有的身份系统，让大家用公司账号登录�
 
 | 字段 | 默认值 | 说明 |
 | --- | --- | --- |
-| `publicUrl` | 按请求推断 | 用户访问控制台的地址，如 `https://dbollo.example.com`。回调地址和退出后的返回地址由它拼出。不填时用请求的 `Host` 和 `X-Forwarded-Proto` / `X-Forwarded-Host` 推断，只适合在可信的反向代理后面使用，**生产环境建议填写** |
+| `publicUrl` | 配了 OIDC、OAuth2 或 CAS 时必填 | 用户访问控制台的地址，如 `https://dbollo.example.com`。回调地址、CAS 的 service 和退出后的返回地址都由它拼出，从不取请求里的 `Host` 或 `X-Forwarded-Host`（这两个头客户端可以伪造，曾被用来接管 CAS 账号）。配了这几种登录方式却没填时，Dbollo 拒绝启动；只配 LDAP 时可以不填 |
 | `passwordLogin` | `all` | 谁还能用 Dbollo 自己的账号密码登录：`all` 所有人；`admins` 只有管理员（推荐，作为应急入口）；`off` 完全关闭（必须至少配置一个登录方式） |
 | `providers` | 无 | 登录方式列表 |
 
@@ -319,7 +319,7 @@ LDAP 登录不受 `passwordLogin` 限制，它验证的是域账号密码。
 
 - 登录过程中的临时状态（state、nonce、PKCE）加密后放在浏览器 Cookie 里，用所有副本共享的主密钥加解密，所以从一个副本发起、回调落到另一个副本也没问题，不需要会话粘滞；
 - 所有副本用同一份 `auth.yaml`；
-- 在反向代理后面时请设置 `publicUrl`，或确保代理正确传递 `Host` / `X-Forwarded-Host` 和 `X-Forwarded-Proto`。登录状态 Cookie 在 HTTPS（包括代理传来 `X-Forwarded-Proto: https`）下带 `Secure`；
+- 用 OIDC、OAuth2 或 CAS 时必须设置 `publicUrl`，填用户在浏览器里打开的地址（反向代理对外的地址），所有副本填同一个值。登录状态 Cookie 在 HTTPS（包括代理传来 `X-Forwarded-Proto: https`）下带 `Secure`；
 - Dbollo 访问身份系统时遵循 `HTTPS_PROXY` / `NO_PROXY` 环境变量。内网身份系统请加到 `NO_PROXY`。
 
 ## 安全设计

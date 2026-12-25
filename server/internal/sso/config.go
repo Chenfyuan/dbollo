@@ -39,9 +39,11 @@ const (
 // Config is the whole auth configuration.
 type Config struct {
 	// PublicURL is the address users open the console at, such as
-	// https://dbollo.example.com. Callback addresses are built from it.
-	// When empty they are built from the request (Host and
-	// X-Forwarded-Proto), which is fine behind a trusted proxy.
+	// https://dbollo.example.com. Callback, CAS service and post-logout
+	// addresses are built from it. It is required as soon as an OIDC,
+	// OAuth2 or CAS provider is configured: built from the request's Host
+	// or X-Forwarded-* headers, anyone could point the callback at their
+	// own site and replay the ticket or code it receives.
 	PublicURL string `yaml:"publicUrl"`
 	// PasswordLogin says who may still sign in with a Dbollo password.
 	PasswordLogin string     `yaml:"passwordLogin"`
@@ -249,6 +251,13 @@ func (c *Config) check() error {
 		}
 		if err := p.check(); err != nil {
 			return fmt.Errorf("provider %s: %w", p.ID, err)
+		}
+	}
+	if c.PublicURL == "" {
+		for _, p := range c.Providers {
+			if p.Type != TypeLDAP {
+				return fmt.Errorf("publicUrl is required with %s provider %s: set it to the address people open the console at, e.g. https://dbollo.example.com (callback addresses are never built from request headers)", p.Type, p.ID)
+			}
 		}
 	}
 	if c.PasswordLogin == PasswordOff && len(c.Providers) == 0 {

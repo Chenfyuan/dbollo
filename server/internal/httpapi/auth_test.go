@@ -22,9 +22,14 @@ import (
 )
 
 // setupSSO is setup with single sign-on providers; {idp} in the config is
-// replaced with the fake identity system's address.
+// replaced with the fake identity system's address. Without a publicUrl in
+// conf, the test server's own address is used.
 func setupSSO(t *testing.T, conf string) (*env, *ssotest.IdP) {
 	t.Helper()
+	srv := httptest.NewUnstartedServer(nil)
+	if !strings.Contains(conf, "publicUrl:") {
+		conf = "publicUrl: http://" + srv.Listener.Addr().String() + "\n" + conf
+	}
 	idp := ssotest.New(t)
 	idp.Users["alice"] = map[string]any{"preferred_username": "Alice", "name": "Alice Wang", "groups": []any{"dbollo-admins", "staff"}}
 	idp.Users["bob"] = map[string]any{"preferred_username": "bob", "name": "Bob Li", "groups": []any{"pay-team", "staff"}}
@@ -45,7 +50,8 @@ func setupSSO(t *testing.T, conf string) (*env, *ssotest.IdP) {
 		t.Fatal(err)
 	}
 	h := NewWithSSO(svc, fstest.MapFS{"index.html": {Data: []byte("<html>console</html>")}}, sso.NewManager(cfg, ci))
-	srv := httptest.NewServer(h)
+	srv.Config.Handler = h
+	srv.Start()
 	t.Cleanup(func() { srv.Close(); svc.Close(context.Background()); db.Close() })
 	e := &env{t: t, srv: srv, svc: svc, h: h, c: newClient()}
 	admin := &core.Principal{User: "admin", Admin: true}
@@ -305,4 +311,58 @@ func TestSignInRefusals(t *testing.T) {
 func TestPasswordLoginOff(t *testing.T) {
 	e, _ := setupSSO(t, strings.Replace(oidcConf, "passwordLogin: admins", "passwordLogin: off", 1))
 	e.do("POST", "/api/login", map[string]string{"username": "admin", "password": "admin123"}, 403)
+}
+
+// The CAS takeover from the security review: an attacker starts a sign-in
+// with forged Host / X-Forwarded-Host, sends the login link to a victim
+// who is signed in at CAS, receives the ticket at their own site and
+// replays it here. With publicUrl the ticket can only go to Dbollo itself.
+func TestSSOCallbackNotForgeable(t *testing.T) {
+	e, idp := setupSSO(t, oidcConf)
+	attacker := newClient()
+	attacker.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	forged := func(u string) *http.Response {
+		t.Helper()
+		req, _ := http.NewRequest("GET", u, nil)
+		req.Host = "evil.example"
+		req.Header.Set("X-Forwarded-Host", "evil.example")
+		req.Header.Set("X-Forwarded-Proto", "https")
+		res, err := attacker.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		return res
+	}
+	for _, provider := range []string{"cas", "corp", "plain"} {
+		res := forged(e.srv.URL + "/api/auth/" + provider + "/login")
+		loc, err := url.Parse(res.Header.Get("Location"))
+		if err != nil || res.StatusCode != http.StatusFound {
+			t.Fatalf("%s login: %d %v", provider, res.StatusCode, err)
+		}
+		back := loc.Query().Get("service")
+		if back == "" {
+			back = loc.Query().Get("redirect_uri")
+		}
+		if !strings.HasPrefix(back, e.srv.URL+"/api/auth/"+provider+"/callback") {
+			t.Fatalf("%s: callback built from forged headers: %s", provider, back)
+		}
+	}
+
+	// the victim (an admin at the identity system) opens the CAS link
+	res := forged(e.srv.URL + "/api/auth/cas/login")
+	idp.SetUser("alice")
+	victim := &http.Client{CheckRedirect: attacker.CheckRedirect}
+	vr, err := victim.Get(res.Header.Get("Location"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	vr.Body.Close()
+	ticketURL, _ := url.Parse(vr.Header.Get("Location"))
+	if ticketURL.Host == "evil.example" {
+		t.Fatalf("the CAS ticket went to the attacker: %s", ticketURL)
+	}
+	if ticketURL.Host != strings.TrimPrefix(e.srv.URL, "http://") {
+		t.Fatalf("the CAS ticket went elsewhere: %s", ticketURL)
+	}
 }

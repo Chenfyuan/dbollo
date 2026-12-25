@@ -269,7 +269,7 @@ Admins can check replica health and the current leader at `GET /api/cluster`.
 
 - [ ] Set `DBOLLO_ADMIN_PASSWORD`, or sign in with the one-time password from the first start's log and choose your own
 - [ ] Mark production environments as protected, and grant editor there only to the people who change production
-- [ ] With single sign-on, set `publicUrl` and `passwordLogin: admins` in the [auth config](docs/SSO.en.md), and keep `admin` as the emergency way in
+- [ ] With single sign-on, set `publicUrl` (required with OIDC, OAuth2 and CAS) and `passwordLogin: admins` in the [auth config](docs/SSO.en.md), and keep `admin` as the emergency way in
 - [ ] Back up the master key (the `master.key` file or `DBOLLO_MASTER_KEY`), or keep it in Vault / AWS KMS with `-kms`; add an offline recovery key with `-recovery-public-key`. Without a master or recovery key, encrypted secrets cannot be decrypted ([key management](docs/KEYS.en.md))
 - [ ] Turn off proxy buffering for `/v1/watch` (Nginx: `proxy_buffering off;`) and set a read timeout longer than the server's 20-second heartbeat
 - [ ] Require approval on protected environments such as PRO, and set release windows where needed
@@ -606,6 +606,14 @@ Client setup for Claude Desktop, Cursor and VS Code, the tool list and the maski
 - **Graceful shutdown:** on `SIGINT` / `SIGTERM` all push connections are closed and clients reconnect.
 - **Reverse proxies:** SSE needs buffering off, e.g. `proxy_buffering off;` and a long enough `proxy_read_timeout` for `/v1/watch` in Nginx.
 - **Account recovery:** `dbollo reset-password -user NAME [-data DIR | -db URL] [-password-stdin]` sets a password straight in the database.
+
+### Upgrading from 1.3
+
+The next release fixes three high-severity security issues. Two of the fixes may need a change:
+
+1. **With OIDC, OAuth2 or CAS sign-in, `publicUrl` is required.** Without it the server refuses to start. Set it to the address people open the console at, the same on every replica; see [single sign-on](docs/SSO.en.md). LDAP-only setups are not affected.
+2. **Clients need a client token.** Programs that read configuration with an Open API or alerts token get 401 in enforce mode and no secret values otherwise; give them a client token.
+3. **Syncing secret keys through the API needs editor rights in the source environment.** The console never selected secret keys for sync, so it is not affected.
 
 ### Upgrading from 1.2
 
