@@ -80,7 +80,7 @@ func main() {
 	cb.casLogin("cas", "bob", "bob123")
 	me = cb.me()
 	check("bob 通过 CAS 登录", me["user"] == "bob" && me["display"] == "Bob Li")
-	check("memberOf 的 DN 取 cn 匹配 pay-team", admin.role("payment-gateway", "bob") == "editor")
+	check("memberOf 的完整 DN 匹配 pay-team", admin.role("payment-gateway", "bob") == "editor")
 	ca := newBrowser()
 	ca.casLogin("cas", "alice", "alice123")
 	check("alice 通过 CAS 成为管理员", ca.me()["admin"] == true)

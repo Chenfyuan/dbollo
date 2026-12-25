@@ -45,6 +45,6 @@ KEYCLOAK_SECRET=dbollo-dev-secret LDAP_BIND_PASSWORD=dbollo-bind \
 `e2e/main.go` 用带 Cookie 的 HTTP 客户端走真实的登录页面，共 30 项：
 
 - **OIDC**：自动建号和来源、`adminGroups` 成为管理员、显示名、组映射到应用角色、`defaultRoles: *`、单点登录账号不能改密码；在 Keycloak 里把 bob 移出 pay-team 后再登录，角色降级，而控制台里手动设置的角色保留；退出时跳到 Keycloak 的 end_session（带 `id_token_hint`），回到登录页后 Keycloak 也要求重新输密码
-- **CAS**：`memberOf` 里的 DN 取 `cn` 匹配组、成为管理员、退出后 CAS 会话也结束
+- **CAS**：`memberOf` 里的完整 DN 匹配组、成为管理员、退出后 CAS 会话也结束
 - **LDAP**：用户名统一小写、密码错误和空密码返回 401、过滤器注入无效、不在 `allowedGroups` 里返回 403
 - **密码登录和防伪**：`passwordLogin: admins` 下普通本地用户被拒、管理员可登录；没有从 Dbollo 发起的回调被拒绝；登录请求带 PKCE（S256）和 nonce

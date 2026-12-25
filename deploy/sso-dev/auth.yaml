@@ -6,6 +6,10 @@
 publicUrl: http://localhost:8080
 passwordLogin: admins   # admin / admin123 still works as the emergency way in
 
+# Keycloak, CAS and LDAP here all read the same OpenLDAP directory, so a
+# user name means the same person in each: linkProviders lets each one sign
+# in to accounts the others created (by default an account only takes
+# sign-ins from the provider that created it).
 providers:
   - id: keycloak
     type: oidc
@@ -13,7 +17,8 @@ providers:
     issuer: http://localhost:8081/realms/dbollo
     clientId: dbollo
     clientSecret: ${KEYCLOAK_SECRET}
-    groupsAttribute: groups
+    linkProviders: [cas, ldap]
+    groupsAttribute: groups   # short names: the realm's mapper has full.path off
     adminGroups: [dbollo-admins]
     roles:
       - { group: pay-team, app: payment-gateway, role: editor }
@@ -24,11 +29,12 @@ providers:
     type: cas
     name: CAS
     serverUrl: http://localhost:8444/cas
+    linkProviders: [keycloak, ldap]
     displayAttribute: cn
-    groupsAttribute: memberOf
-    adminGroups: [dbollo-admins]
+    groupsAttribute: memberOf   # full DNs, so the rules name full DNs
+    adminGroups: ["cn=dbollo-admins,ou=groups,dc=example,dc=org"]
     roles:
-      - { group: pay-team, app: payment-gateway, role: editor }
+      - { group: "cn=pay-team,ou=groups,dc=example,dc=org", app: payment-gateway, role: editor }
 
   - id: ldap
     type: ldap
@@ -36,6 +42,7 @@ providers:
     url: ldap://localhost:3389
     bindDN: cn=dbollo,dc=example,dc=org
     bindPassword: ${LDAP_BIND_PASSWORD}
+    linkProviders: [keycloak, cas]
     baseDN: ou=people,dc=example,dc=org
     userFilter: (uid={username})
     groupBaseDN: ou=groups,dc=example,dc=org
