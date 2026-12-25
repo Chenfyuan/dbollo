@@ -74,6 +74,7 @@ Dbollo（大菠萝）是一个面向微服务的配置中心。它保留了 [Apo
 - [参与贡献](#参与贡献)
 - [安全](#安全)
 - [许可证与致谢](#许可证与致谢)
+- [Star History](#star-history)
 
 ## 为什么做 Dbollo
 
@@ -913,3 +914,13 @@ Dbollo 是一个新项目，1.0.0 于 2026-12-18 发布，之后的功能记在 
 Dbollo 采用 [Apache License 2.0](LICENSE) 开源。
 
 Dbollo 的模型和很多设计都受 [Apollo](https://github.com/apolloconfig/apollo) 启发，感谢 Apollo 团队和社区多年的工作。
+
+## Star History
+
+<a href="https://www.star-history.com/#Chenfyuan/dbollo&Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=Chenfyuan/dbollo&type=Date&theme=dark" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=Chenfyuan/dbollo&type=Date" />
+    <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=Chenfyuan/dbollo&type=Date" />
+  </picture>
+</a>

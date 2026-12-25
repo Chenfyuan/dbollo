@@ -76,6 +76,7 @@ Dbollo(大菠萝, "큰 파인애플"이라는 뜻)는 마이크로서비스를 �
 - [기여하기](#기여하기)
 - [보안](#보안)
 - [라이선스와 감사의 말](#라이선스와-감사의-말)
+- [Star History](#star-history)
 
 ## 왜 Dbollo인가
 
@@ -913,3 +914,13 @@ Issue와 Pull Request를 환영합니다. 개발 환경, 코드 규칙, 절차�
 Dbollo는 [Apache License 2.0](LICENSE)으로 공개합니다.
 
 Dbollo의 모델과 많은 설계는 [Apollo](https://github.com/apolloconfig/apollo)에서 영감을 받았습니다. Apollo 팀과 커뮤니티의 오랜 노력에 감사드립니다.
+
+## Star History
+
+<a href="https://www.star-history.com/#Chenfyuan/dbollo&Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=Chenfyuan/dbollo&type=Date&theme=dark" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=Chenfyuan/dbollo&type=Date" />
+    <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=Chenfyuan/dbollo&type=Date" />
+  </picture>
+</a>

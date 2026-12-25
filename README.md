@@ -76,6 +76,7 @@ Dbollo (大菠萝, "big pineapple") is a configuration center for microservices.
 - [Contributing](#contributing)
 - [Security](#security)
 - [License and acknowledgements](#license-and-acknowledgements)
+- [Star History](#star-history)
 
 ## Why Dbollo
 
@@ -915,3 +916,13 @@ Please don't report security problems in public issues. See [SECURITY.md](SECURI
 Dbollo is licensed under the [Apache License 2.0](LICENSE).
 
 Dbollo's model and much of its design were inspired by [Apollo](https://github.com/apolloconfig/apollo). Thanks to the Apollo team and community for their years of work.
+
+## Star History
+
+<a href="https://www.star-history.com/#Chenfyuan/dbollo&Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=Chenfyuan/dbollo&type=Date&theme=dark" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=Chenfyuan/dbollo&type=Date" />
+    <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=Chenfyuan/dbollo&type=Date" />
+  </picture>
+</a>

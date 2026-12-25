@@ -76,6 +76,7 @@ Dbollo（大菠萝、「大きなパイナップル」の意）はマイクロ�
 - [コントリビュート](#コントリビュート)
 - [セキュリティ](#セキュリティ)
 - [ライセンスと謝辞](#ライセンスと謝辞)
+- [Star History](#star-history)
 
 ## なぜ Dbollo か
 
@@ -913,3 +914,13 @@ Issue と Pull Request を歓迎します。開発環境、コード規約、手
 Dbollo は [Apache License 2.0](LICENSE) で公開しています。
 
 Dbollo のモデルと多くの設計は [Apollo](https://github.com/apolloconfig/apollo) に着想を得ています。Apollo のチームとコミュニティの長年の取り組みに感謝します。
+
+## Star History
+
+<a href="https://www.star-history.com/#Chenfyuan/dbollo&Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=Chenfyuan/dbollo&type=Date&theme=dark" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=Chenfyuan/dbollo&type=Date" />
+    <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=Chenfyuan/dbollo&type=Date" />
+  </picture>
+</a>
