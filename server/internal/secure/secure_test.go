@@ -25,8 +25,12 @@ func TestCipherSessionTokens(t *testing.T) {
 	if p, _ := c.Decrypt(e1); p != "hunter2" {
 		t.Fatal("decrypt")
 	}
-	if again, _ := c.Encrypt(e1); again != e1 {
-		t.Fatal("double encryption")
+	// text that looks sealed is sealed again, never passed through: it
+	// opens to the text that was given, not to what it once sealed
+	if again, _ := c.Encrypt(e1); again == e1 {
+		t.Fatal("sealed-looking input passed through unsealed")
+	} else if p, _ := c.Decrypt(again); p != e1 {
+		t.Fatalf("re-sealed value opens to %q", p)
 	}
 	if _, err := c.Decrypt(e1[:len(e1)-4] + "AAAA"); err == nil {
 		t.Fatal("tampered ciphertext accepted")

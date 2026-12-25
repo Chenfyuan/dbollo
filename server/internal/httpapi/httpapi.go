@@ -34,6 +34,7 @@ type Server struct {
 	Heartbeat   time.Duration
 	requests    atomic.Int64
 	mux         *http.ServeMux
+	front       http.Handler // mux behind the cross-site request checks
 
 	draining     atomic.Bool
 	streamsDone  chan struct{}
@@ -72,7 +73,26 @@ func NewWithSSO(s *core.Service, ui fs.FS, m *sso.Manager) *Server {
 	srv := &Server{S: s, UI: ui, SSO: m, LongPollMax: 60 * time.Second, Heartbeat: 20 * time.Second, mux: http.NewServeMux(),
 		streamsDone: make(chan struct{}), Proxies: mustTrustedProxies(DefaultTrustedProxies)}
 	srv.routes()
+	if err := srv.SetTrustedOrigins(nil); err != nil {
+		panic(err) // publicUrl was validated when the SSO config loaded
+	}
 	return srv
+}
+
+// SetTrustedOrigins sets the origins, besides the request's own Host and the
+// SSO publicUrl, whose browser requests may change state (cross-site request
+// protection, see csrf.go). Call it before serving.
+func (h *Server) SetTrustedOrigins(origins []string) error {
+	all := append([]string(nil), origins...)
+	if o := originOf(h.SSO.PublicURL()); o != "" {
+		all = append(all, o)
+	}
+	front, err := csrfProtect(h.mux, all)
+	if err != nil {
+		return err
+	}
+	h.front = front
+	return nil
 }
 
 func (h *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -83,7 +103,8 @@ func (h *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, fmt.Errorf("internal error"))
 		}
 	}()
-	h.mux.ServeHTTP(w, r)
+	securityHeaders(w)
+	h.front.ServeHTTP(w, r)
 }
 
 type ctxKey struct{}

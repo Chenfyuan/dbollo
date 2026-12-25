@@ -194,7 +194,7 @@ func (s *Service) validateDraftQ(q queryer, ns *Namespace, sc Scope, plain map[s
 	}
 	base := map[string]string{}
 	if head, _, err := s.layerHeadQ(q, Scope{ns.LinkApp, sc.Env, sc.Cluster, sc.NS}); err == nil && head != nil {
-		if pm, err := s.plainMap(head.Content); err == nil {
+		if pm, err := s.plainMap(head.Content, head.Secrets); err == nil {
 			base = pm
 		}
 	}
@@ -234,7 +234,7 @@ func (s *Service) linkLayer(ns *Namespace, sc Scope, draft []Item) (*LinkLayer, 
 		return l, nil
 	}
 	sec := toSet(head.Secrets)
-	plain, err := s.plainMap(head.Content)
+	plain, err := s.plainMap(head.Content, head.Secrets)
 	if err != nil {
 		return nil, err
 	}

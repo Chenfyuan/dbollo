@@ -18,23 +18,23 @@ Dbollo 的官方 Java 客户端，以及 Spring Boot 集成。
 <dependency>
   <groupId>io.github.chenfyuan.dbollo</groupId>
   <artifactId>dbollo-client</artifactId>
-  <version>1.3.0</version>
+  <version>1.4.0</version>
 </dependency>
 
 <!-- Spring Boot -->
 <dependency>
   <groupId>io.github.chenfyuan.dbollo</groupId>
   <artifactId>dbollo-spring-boot-starter</artifactId>
-  <version>1.3.0</version>
+  <version>1.4.0</version>
 </dependency>
 ```
 
 Gradle：
 
 ```kotlin
-implementation("io.github.chenfyuan.dbollo:dbollo-client:1.3.0")
+implementation("io.github.chenfyuan.dbollo:dbollo-client:1.4.0")
 // 或
-implementation("io.github.chenfyuan.dbollo:dbollo-spring-boot-starter:1.3.0")
+implementation("io.github.chenfyuan.dbollo:dbollo-spring-boot-starter:1.4.0")
 ```
 
 内网访问不了 Maven Central 时，可以从源码安装到本地仓库，或发布到公司内部的 Maven 私服：

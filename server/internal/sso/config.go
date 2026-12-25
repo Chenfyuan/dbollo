@@ -107,6 +107,25 @@ type Provider struct {
 	// with the same name. Off by default: otherwise anyone named "admin"
 	// in the identity system would become Dbollo's admin.
 	LinkLocalUsers bool `yaml:"linkLocalUsers"`
+	// LinkProviders lists other providers (by id) whose accounts a sign-in
+	// here may use when the user name is the same. Off by default: a user
+	// name only means one person within one identity system, and anyone
+	// who can pick their name in a second one (a self-service OAuth2 site,
+	// an editable nickname) would otherwise take over the account, admin
+	// flag included.
+	LinkProviders []string `yaml:"linkProviders"`
+	// ShortGroupNames also matches groups by their short name: the first
+	// value of a DN (cn=ops,ou=x,dc=y matches "ops") and the last part of a
+	// path (/dept/ops matches "ops"). Off by default: then any group of that
+	// name, wherever it sits, would count, and on systems where people may
+	// create groups (Keycloak subgroups, delegated AD OUs) anyone could make
+	// themselves a Dbollo admin. Write group names in full instead.
+	ShortGroupNames bool `yaml:"shortGroupNames"`
+	// AllowUnverifiedEmail lets an OIDC sign-in use the email claim as the
+	// user name when the identity system does not say it is verified
+	// (email_verified). Off by default: many systems let people type any
+	// address, including a colleague's.
+	AllowUnverifiedEmail bool `yaml:"allowUnverifiedEmail"`
 	// AllowedGroups, when set, admits only members of these groups.
 	AllowedGroups []string `yaml:"allowedGroups"`
 	// AdminGroups makes members Dbollo administrators. When set, the flag
@@ -251,6 +270,16 @@ func (c *Config) check() error {
 		}
 		if err := p.check(); err != nil {
 			return fmt.Errorf("provider %s: %w", p.ID, err)
+		}
+	}
+	for _, p := range c.Providers {
+		for _, l := range p.LinkProviders {
+			if l == p.ID {
+				return fmt.Errorf("provider %s: linkProviders names the provider itself", p.ID)
+			}
+			if !seen[l] {
+				return fmt.Errorf("provider %s: linkProviders names %q, which is not a configured provider id", p.ID, l)
+			}
 		}
 	}
 	if c.PublicURL == "" {

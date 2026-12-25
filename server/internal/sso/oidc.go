@@ -125,9 +125,10 @@ func (op *oidcProvider) exchange(ctx context.Context, m *Manager, code, redirect
 			}
 		} else {
 			if p.Type == TypeOIDC {
-				// the spec requires userinfo's sub to match the ID token's
-				if s, _ := info["sub"].(string); s != "" && s != claims["sub"] {
-					return nil, "", errors.New("userinfo 的 sub 和 id_token 不一致")
+				// the spec requires userinfo to carry sub, and it must be
+				// the ID token's: otherwise the claims may be someone else's
+				if s, _ := info["sub"].(string); s == "" || s != claims["sub"] {
+					return nil, "", errors.New("userinfo 没有返回 sub，或和 id_token 的不一致")
 				}
 			}
 			for k, v := range info {
@@ -137,15 +138,38 @@ func (op *oidcProvider) exchange(ctx context.Context, m *Manager, code, redirect
 			}
 		}
 	}
+	if err := p.checkClaims(claims); err != nil {
+		return nil, "", err
+	}
 	user, err := p.normUser(claimString(claim(claims, p.UsernameAttribute)))
 	if err != nil {
 		return nil, "", err
 	}
 	id := &Identity{Provider: p.ID, Username: user, Display: claimString(claim(claims, p.DisplayAttribute))}
 	if p.GroupsAttribute != "" {
-		id.Groups = claimList(claim(claims, p.GroupsAttribute))
+		id.Groups = p.groups(claimList(claim(claims, p.GroupsAttribute)))
 	}
 	return id, rawID, nil
+}
+
+// checkClaims refuses identities whose user name the person could have
+// chosen: an OIDC sign-in without a subject, and an email used as the user
+// name that the identity system has not verified (OIDC: email_verified must
+// be true; OAuth2: refused only when the server says it is false, since
+// most OAuth2 servers send no such field).
+func (p *Provider) checkClaims(claims map[string]any) error {
+	if p.Type == TypeOIDC && claimString(claims["sub"]) == "" {
+		return errors.New("id_token 没有 sub，无法确认是谁")
+	}
+	if !strings.EqualFold(p.UsernameAttribute, "email") || p.AllowUnverifiedEmail {
+		return nil
+	}
+	v, present := claims["email_verified"]
+	verified := v == true || (func() bool { s, ok := v.(string); return ok && strings.EqualFold(s, "true") })()
+	if verified || (p.Type == TypeOAuth2 && !present) {
+		return nil
+	}
+	return errors.New("身份系统没有确认这个邮箱属于你（email_verified 不是 true），不能用它作为用户名登录；请联系管理员")
 }
 
 func fetchUserInfo(ctx context.Context, c *http.Client, u, token string) (map[string]any, error) {

@@ -171,7 +171,7 @@ func (s *Service) GetRequest(p *Principal, id int64) (*ChangeRequest, error) {
 	if err != nil {
 		return nil, err
 	}
-	newPlain, err := s.plainMap(snap)
+	newPlain, err := s.plainMap(snap, secrets)
 	if err != nil {
 		return nil, err
 	}
@@ -179,7 +179,7 @@ func (s *Service) GetRequest(p *Principal, id int64) (*ChangeRequest, error) {
 	oldSecrets := map[string]bool{}
 	if r.BaseReleaseID != nil {
 		if base, err := s.releaseByID(s.DB, *r.BaseReleaseID); err == nil {
-			if oldPlain, err = s.plainMap(base.Content); err != nil {
+			if oldPlain, err = s.plainMap(base.Content, base.Secrets); err != nil {
 				return nil, err
 			}
 			oldSecrets = toSet(base.Secrets)
@@ -352,7 +352,7 @@ func (s *Service) requestStillOpen(q queryer, id int64, sc Scope, draftHash stri
 		return err
 	}
 	cur, curSec := itemsToStored(items)
-	curPlain, err := s.plainMap(cur)
+	curPlain, err := s.plainMap(cur, curSec)
 	if err != nil {
 		return err
 	}

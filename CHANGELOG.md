@@ -2,29 +2,51 @@
 
 本项目遵循[语义化版本](https://semver.org/lang/zh-CN/)。
 
-## [未发布]
+## [1.4.0] - 2026-12-25
 
 ### 新增
 
 - **指标门禁**：灰度期间按 Prometheus 查询或 Alertmanager 告警定时判定，连续失败自动撤销灰度（或暂停）。没有数据、来源不可达、查询写错都算“不确定”，不放量也不撤销。门禁按命名空间 + 环境配置，只有应用负责人能改；查询里可以用 `{{grayIDs}}`、`{{stableIDs}}` 等变量区分灰度组和其余实例。见 [docs/GATES.md](docs/GATES.md)
 - **渐进式自动灰度**：按步长（默认 1% → 10% → 50% → 100%）自动放量，每步观察期内判定通过才进入下一步，最后一步自动全量。持续拿不到指标会暂停交给人；发布窗口外和冻结期间不放量；人工改规则会暂停，人工全量 / 撤销会结束。需要审批的命名空间只有负责人可以开启
+- 新参数 `-trusted-origins` / `DBOLLO_TRUSTED_ORIGINS`；单点登录新选项 `linkProviders`、`shortGroupNames`、`allowUnverifiedEmail`，见 [docs/SSO.md](docs/SSO.md)
 - 新参数 `-prometheus-url` / `DBOLLO_PROMETHEUS_URL`、`-metric-sources` / `DBOLLO_METRIC_SOURCES`；新令牌权限 `alerts`（只能调 `POST /api/alerts`）；新 Webhook 事件 `release.gate-fail`、`release.rollout-start`、`-step`、`-done`、`-paused`、`-resumed`、`-stopped`，载荷新增 `percent`、`message`；新指标 `dbollo_gate_evaluations_total{result}`、`dbollo_gate_aborts_total`
 
 ### 安全修复
 
-以下三条来自 2026-12-25 的安全检查，都在本机复现过，每条都加了回归测试。
+以下九条来自 2026-12-25 的安全检查（3 条高危、6 条中危），每条都加了在旧代码上会失败的回归测试。除了单点登录声明校验一条取决于具体的身份系统，其余都在本机复现过。
+
+高危：
 
 - **告警令牌和 Open API 令牌能读出敏感配置明文。** 客户端接口 `/v1/*` 认令牌时不看权限，`alerts`、`openapi:read`、`openapi:write` 令牌拿去拉配置，敏感值全部解密返回。现在客户端接口只认 `client` 令牌，其他权限的令牌按无效令牌处理
 - **环境同步能绕过受保护环境。** 编辑者在 PRO 只能看、不能查看敏感值，但把 PRO 同步到 DEV 后能在 DEV 查看明文。现在同步的键里有敏感配置时，要在源环境有查看敏感值的权限（编辑者及以上），否则整次拒绝，错误里列出这些键。控制台的同步本来就不选敏感配置，不受影响
 - **单点登录回调地址可伪造，CAS 账号可被接管。** 没配 `publicUrl` 时，回调地址和 CAS 的 service 由请求的 `Host` / `X-Forwarded-Host` 拼出，攻击者把伪造的登录链接发给已登录 CAS 的用户，就能拿到 ticket 回放登录，管理员也一样。现在配了 OIDC、OAuth2 或 CAS 就必须填 `publicUrl`，回调地址不再读这两个头
+
+中危：
+
+- **跨站请求伪造能建出管理员。** 管理接口不检查请求来源，`text/plain` 的请求体也按 JSON 解析，唯一的防线是会话 Cookie 的 `SameSite=Strict`，而同一主域下的兄弟子域（比如被挂了脚本的 `wiki.corp.example`）算同站，照样带 Cookie。实测管理员浏览这样的页面就会被建一个攻击者知道密码的管理员。现在所有写请求按浏览器的 `Sec-Fetch-Site`（没有时比对 `Origin` 和 `Host`）拒绝别的来源，返回 403；带会话 Cookie 的写请求有请求体时必须是 `Content-Type: application/json`，否则返回 415。不带浏览器标头的脚本、用令牌的请求不受来源检查影响。所有响应另加 `X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Content-Security-Policy: frame-ancestors 'none'` 和 `Referrer-Policy: same-origin`
+- **导入接口的密钥派生参数由请求自己定，而且在权限检查前就开算。** 任何登录用户甚至只读令牌都能提交一个参数调到上限的导出文件，一次请求耗时 23 秒、占内存 2 GB 多，几个并发就能耗尽副本内存。现在只接受 Dbollo 导出时用的那组参数（N=32768、r=8、p=1，约 0.1 秒、32 MB）；导入人至少能写入文件里的一个应用（已有应用要编辑者及以上，或能新建的应用）才开始派生密钥，否则直接 403；每个副本同时最多派生两个
+- **数据库里的密文粘贴进自己的应用就能读回明文。** 服务端写入时遇到 `enc:` 开头的输入原样存下，读取时对所有值都尝试解密，所以拿到数据库备份的人，用任意一个控制台账号（单点登录默认自动建号）把别人的密文粘贴成配置项，就能通过查看、客户端拉取或导出拿回明文。现在只解密标为敏感的项，用户输入一律重新加密，粘贴的密文原样当文字处理。把应用、环境、key 写进密文附加数据的根治方案要重新加密全部旧值，计划随后做，见 [docs/KEYS.md](docs/KEYS.md#测试情况与限制)
+- **多个单点登录方式时，另一个身份源的同名用户能接管账号。** 账号只按用户名匹配，B 身份源里叫 `alice` 的人能直接登进 A 身份源建的 `alice`，管理员身份也一起拿到；在能自助注册或自己改昵称的 OAuth2 站点上，任何人都能把名字改成管理员的。现在单点登录账号只接受建它的那个登录方式，其他登录方式要在配置里写 `linkProviders` 明确关联；关联登录不再把账号的来源改成最后一次用的登录方式
+- **组名按短名匹配，任何同名组都能拿到管理员。** `cn=dbollo-admins,ou=任意,...`、`/任意路径/dbollo-admins` 都被当成 `dbollo-admins`，用于管理员组、允许登录组和角色映射。在普通用户能建组的身份系统上（Keycloak 子组、AD 委派的 OU），自己建一个同名组就成了 Dbollo 管理员。现在按完整的 DN 或路径匹配；新选项 `shortGroupNames: true` 恢复短名匹配，只建议在只有管理员能建组的身份系统上用
+- **单点登录不校验身份声明。** 用邮箱作用户名时不看 `email_verified`；OIDC 用户信息没有 `sub` 也接受。现在 OIDC 用 `email` 作用户名时要求 `email_verified` 为 `true`（OAuth2 只在明确为 `false` 时拒绝，因为多数 OAuth2 服务不发这个字段），新选项 `allowUnverifiedEmail: true` 可以放开；ID Token 和用户信息都必须带 `sub`，且两者一致。默认用户名声明仍是 `preferred_username`，改默认值会让已有账号全部改名，所以没有改；[docs/SSO.md](docs/SSO.md#oidc) 写明了它可能被用户修改、该怎么选
 
 ### 升级说明
 
 - **配了 OIDC、OAuth2 或 CAS 登录时必须设置 `publicUrl`。** 没设的话服务端拒绝启动，日志写明缺哪一项。填用户在浏览器里打开的控制台地址（反向代理对外的地址），所有副本相同，见 [docs/SSO.md](docs/SSO.md)。只用 LDAP 的不受影响
 - **SDK 和其他客户端只能用 `client` 令牌。** 原来拿 Open API 令牌或告警令牌拉配置的程序，强制模式下会收到 401，其他模式下拿不到敏感值。请在「应用设置 → 访问令牌」为它们创建 client 令牌
 - **用接口同步敏感配置要有源环境的编辑权限。** 脚本里用 `POST /api/sync` 从受保护环境同步敏感键的账号或令牌，需要负责人授予源环境编辑权限，或者只同步其余的键
+- **配了多个单点登录方式时，账号只接受建它的那个登录方式。** 原来同一个人轮流用两个登录方式的，升级后用另一个登录方式会被拒绝，提示写明账号属于哪个身份源。确认两边是同一批人时，在那个登录方式上配置 `linkProviders: [原身份源 id]`；要双向都能登录，两边都配。注意 1.3 及以前每次登录会把账号的来源改成最后一次用的登录方式，所以账号现在属于谁，以“用户与环境”里显示的为准
+- **组规则按完整名字匹配。** 身份系统发来的组是 DN 或路径时（AD / LDAP 的 `memberOf`、Keycloak 打开了 Full group path），`adminGroups`、`allowedGroups`、`roles` 里只写了短名的规则不再命中：配了 `adminGroups` 的，管理员会在下次登录时被取消；配了 `allowedGroups` 的，用户会被拒绝登录。升级前请把规则改成完整的 DN 或路径（不区分大小写）；只有管理员能建组的身份系统，也可以设 `shortGroupNames: true` 保持原来的行为。LDAP 按 `groupBaseDN` 搜到的组，`groupNameAttribute`（默认 `cn`）的值仍然算组名，不受影响
+- **OIDC 用 `email` 作用户名时，身份系统必须确认过邮箱。** ID Token 或用户信息里 `email_verified` 不是 `true` 的会被拒绝登录。身份系统不发这个声明、又确认邮箱由管理员维护时，设 `allowUnverifiedEmail: true`。用户信息接口不返回 `sub` 的身份系统（不符合 OIDC 规范）会登录失败
+- **用登录会话调接口的脚本要带 `Content-Type: application/json`。** 带会话 Cookie 的写请求不是 JSON 会收到 415（比如 `curl -b cookies -d '{...}'` 默认是表单类型，要加 `-H 'Content-Type: application/json'`）。用 Open API 令牌的脚本、`dbollo export` / `import` 命令、SDK 都不受影响。浏览器从别的来源发来的写请求一律 403；反向代理改写了 `Host`、而用户的浏览器又不发 `Sec-Fetch-Site` 时（2023 年以前的浏览器），把控制台地址加到 `-trusted-origins` / `DBOLLO_TRUSTED_ORIGINS`，配了 `publicUrl` 的会自动信任它
+- **导入只接受 Dbollo 自己导出的密钥参数。** 改过 `secrets.kdf` 参数的导出文件会被拒绝；1.3 导出的文件不受影响。用应用令牌、只读账号或非成员账号带口令导入，现在直接返回 403，不再返回一份全是失败的报告
+- **非敏感配置项里 `enc:` 开头的值不再被解密。** 正常使用不会出现这种数据（取消敏感标记时会存成明文）；只有直接改过数据库、把密文写进非敏感项的，升级后客户端会读到 `enc:` 原文
 - 新增 `metric_gates`、`rollouts`、`gate_evals`、`gate_alerts` 四张表，启动时自动创建，旧数据不用迁移。不配置指标来源、不启用门禁时，行为和 1.3 完全一样
 - 多副本滚动升级时，旧版本副本不认识门禁：它当主节点期间不做判定，经它手动改灰度规则也不会暂停自动放量。建议所有副本都升级后再开启门禁
+
+### 文档
+
+- 镜像、Kubernetes 清单和 SDK 文档里的版本号更新到 1.4.0；README 的“从 1.3 升级”一节列出这次所有要改配置的地方
 
 ## [1.3.0] - 2026-12-23
 

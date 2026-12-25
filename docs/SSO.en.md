@@ -96,6 +96,9 @@ Named by `-auth-config` or `DBOLLO_AUTH_CONFIG`. Without it there is no single s
 | `keepUsernameCase` | `false` | User names are lower-cased by default, so `Alice` and `alice` are one account; `true` keeps them as sent |
 | `autoCreate` | `true` | Create the account on first sign-in. With `false`, an administrator creates it first (see below) |
 | `linkLocalUsers` | `false` | Let single sign-on take over a Dbollo password account of the same name; see [same-name local accounts](#same-name-local-accounts) |
+| `linkProviders` | none | Let this provider sign in to accounts of the same name created by other providers (their `id`s); see [same names in several providers](#same-names-in-several-providers) |
+| `shortGroupNames` | `false` | Also match DN and path groups by their short name (the `cn` value or the last part of the path); see [app roles](#app-roles). Only for identity systems where only admins create groups |
+| `allowUnverifiedEmail` | `false` | Let an OIDC sign-in that uses `email` as the user name through when the identity system has not verified the address (`email_verified` is not `true`) |
 | `allowedGroups` | none | When set, only members of these groups may sign in |
 | `adminGroups` | none | Members of these groups are Dbollo administrators |
 | `roles` | none | Group to app role mapping |
@@ -115,7 +118,7 @@ User names may contain letters, digits and `_ . @ -`, up to 64 characters, so an
   clientId: dbollo
   clientSecret: ${DBOLLO_OIDC_SECRET}
   scopes: [openid, profile, email, groups]   # default openid profile email
-  usernameAttribute: preferred_username     # default; email, sub or an employee id claim also work
+  usernameAttribute: preferred_username     # default; email, sub or an employee id claim also work, see below
   displayAttribute: name                    # default
   groupsAttribute: groups
 ```
@@ -130,6 +133,14 @@ User names may contain letters, digits and `_ . @ -`, up to 64 characters, so an
 | `authStyle` | Where the client secret goes: `auto` (default, tries both), `header` (HTTP Basic) or `params` (form fields) |
 
 **Flow**: authorization code with PKCE (S256), `state` and `nonce`. Dbollo checks the ID token's signature against the published keys, its issuer, audience, expiry and nonce. Many identity systems leave groups out of the ID token; Dbollo then asks the user-info endpoint for them (and checks both have the same `sub`).
+
+**Which claim to use as the user name**: the user name decides which Dbollo account someone signs in to, so pick a claim people cannot change themselves.
+
+- `preferred_username` (default): section 5.7 of the OIDC spec says it is neither unique nor stable, and some identity systems let users edit it. Keycloak does not by default (realm setting "Edit username" off); in Azure AD it is the UPN, which admins manage. Use it once you know your identity system does not let users change it;
+- `email`: Dbollo requires the identity system to have verified the address, that is `email_verified` is `true` in the ID token or user info; otherwise sign-in is refused, since many systems let people type any address, a colleague's included. If your system sends no such claim and admins manage the addresses, set `allowUnverifiedEmail: true`;
+- `sub` or an employee id claim: the safest, but user names are then ids.
+
+Dbollo refuses an ID token without `sub`, and user info without `sub` or with a different one.
 
 **In the identity system**:
 
@@ -202,8 +213,9 @@ LDAP does not redirect: people pick it on Dbollo's login page and enter their di
   usernameAttribute: sAMAccountName
   displayAttribute: displayName
   groupsAttribute: memberOf              # AD lists groups on the user entry
-  allowedGroups: [Dbollo-Users]
-  adminGroups: [Dbollo-Admins]
+  # memberOf holds full DNs, so the rules name full DNs too
+  allowedGroups: ["CN=Dbollo-Users,OU=Groups,DC=example,DC=com"]
+  adminGroups: ["CN=Dbollo-Admins,OU=Groups,DC=example,DC=com"]
 ```
 
 A typical OpenLDAP setup searches group entries for the member:
@@ -263,6 +275,20 @@ When you know both are the same person (say, while moving from passwords to sing
 - `adminGroups` **never** changes a password account's admin flag, so the emergency admin cannot be demoted;
 - app roles are synced from groups as usual.
 
+### Same names in several providers
+
+With several providers, a single sign-on account only takes sign-ins from the provider that created it (shown as "单点登录 · id" in the user list). A user of another provider with the same name is **refused** by default ("账号属于身份源 xxx，不能用 yyy 登录"). The same name in two identity systems is not necessarily the same person: on an OAuth2 site with self-service sign-up or editable nicknames, anyone can take an admin's name.
+
+When you know the users of both systems are the same people (say, moving from CAS to OIDC with employee ids as user names), list on the new provider which providers' accounts it may use:
+
+```yaml
+- id: corp           # the new OIDC provider
+  type: oidc
+  linkProviders: [cas]
+```
+
+`corp` may then sign in to accounts `cas` created; the accounts still belong to `cas`. For the other way round as well, add `linkProviders: [corp]` to `cas`. A linked provider with `adminGroups` also syncs those accounts' admin flag.
+
 ### Administrators
 
 With `adminGroups`, a single sign-on account's admin flag follows the groups on every sign-in: granted while in a group, removed at the next sign-in after leaving it. Without it the flag is left alone (new accounts start as normal users).
@@ -280,7 +306,8 @@ defaultRoles:
 
 - Roles are `viewer`, `editor` and `owner`;
 - when several rules match, each app gets the highest role;
-- group names match without regard to case; when a group is a DN or a path like `/a/b`, rules may also name its last part (the `cn` value, or `b`);
+- group names match without regard to case, by the full name: when the identity system sends DNs (`cn=pay-team,ou=groups,dc=x`) or paths (`/dept/pay-team`), rules name the full DN or path too. For LDAP groups found under `groupBaseDN`, the value of `groupNameAttribute` (default `cn`) counts as a name as well, so point `groupBaseDN` at a place where only admins create groups;
+- with `shortGroupNames: true`, DNs and paths also match by their short name (the `cn` value or the last part), as in 1.3 and earlier. Only turn it on where only admins create groups: otherwise anyone who creates a group of that name anywhere (a Keycloak subgroup, a delegated AD OU) gets its roles, admin included;
 - an `app` that does not exist is ignored and takes effect at the first sign-in after it is created; `*` covers the apps that exist at sign-in.
 
 **Sync**: on every sign-in Dbollo works out the roles the person should have from their groups.
@@ -330,7 +357,8 @@ Logout initiated by the identity system (OIDC back-channel logout, CAS single lo
 - after the callback Dbollo only returns to paths inside the console (`//evil.com`, `https://...` and `/api/...` are refused);
 - the session cookie is still HttpOnly and `SameSite=Strict`. Since the callback arrives from the identity system's site, the callback page moves on with a same-site navigation so the Strict cookie is sent on the next request;
 - LDAP escapes the user name in filters, refuses empty passwords and gives the same answer for a wrong user name or password;
-- same-name local accounts are not taken over by default, and group rules never demote a local admin;
+- same-name local accounts are not taken over by default, and group rules never demote a local admin; neither are same-name accounts of another provider (`linkProviders`);
+- groups match by their full DN or path, not their short name; OIDC needs `email_verified` when the email is the user name, and `sub` in both the ID token and user info;
 - secrets can come from environment variables only and need not be written in the file; the sign-in methods endpoint returns only each provider's `id`, type and name.
 
 ## Troubleshooting

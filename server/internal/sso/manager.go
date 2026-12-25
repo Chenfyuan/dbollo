@@ -50,6 +50,9 @@ func NewManager(cfg *Config, seal Sealer) *Manager {
 // PasswordLogin returns all, admins or off.
 func (m *Manager) PasswordLogin() string { return m.cfg.PasswordLogin }
 
+// PublicURL is the configured console address (publicUrl), or "".
+func (m *Manager) PublicURL() string { return m.cfg.PublicURL }
+
 // Provider returns a configured provider or nil.
 func (m *Manager) Provider(id string) *Provider {
 	for i := range m.cfg.Providers {

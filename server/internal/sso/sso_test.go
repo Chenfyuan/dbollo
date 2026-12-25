@@ -128,8 +128,11 @@ func TestClaims(t *testing.T) {
 		t.Fatalf("nested: %v", got)
 	}
 	got := claimList(claim(m, "https://example.com/groups"))
-	if !reflect.DeepEqual(got, []string{"/dept/ops", "cn=pay,ou=groups,dc=x", "ops", "pay"}) {
-		t.Fatalf("dotted name and short names: %v", got)
+	if !reflect.DeepEqual(got, []string{"/dept/ops", "cn=pay,ou=groups,dc=x"}) {
+		t.Fatalf("dotted name: %v", got)
+	}
+	if got := (&Provider{ShortGroupNames: true}).groups(got); !reflect.DeepEqual(got, []string{"/dept/ops", "cn=pay,ou=groups,dc=x", "ops", "pay"}) {
+		t.Fatalf("short names: %v", got)
 	}
 	if claimString(claim(m, "emp")) != "10086" {
 		t.Fatal("numbers")
@@ -137,7 +140,7 @@ func TestClaims(t *testing.T) {
 	if got := claimList(claim(m, "dept")); !reflect.DeepEqual(got, []string{"dev", "qa"}) {
 		t.Fatalf("comma list: %v", got)
 	}
-	if got := claimList(claim(m, "dn")); !reflect.DeepEqual(got, []string{"cn=one,ou=g,dc=x", "one"}) {
+	if got := claimList(claim(m, "dn")); !reflect.DeepEqual(got, []string{"cn=one,ou=g,dc=x"}) {
 		t.Fatalf("a DN is not split at its commas: %v", got)
 	}
 	if claim(m, "missing.path") != nil {
@@ -243,5 +246,80 @@ func TestCallbackIgnoresForwardedHost(t *testing.T) {
 	r.Header.Set("X-Forwarded-Host", "evil.example")
 	if got := m.base(r); got != "http://dbollo.internal" {
 		t.Fatalf("base: %s", got)
+	}
+}
+
+// The 2026-12-25 security check: a rule for "dbollo-admins" matched any
+// group of that short name, wherever it sat (cn=dbollo-admins,ou=anyone,
+// /anyone/dbollo-admins), in any case. Where people may create groups
+// (Keycloak subgroups, delegated AD OUs) anyone could become admin.
+func TestGroupsMatchByFullName(t *testing.T) {
+	parse := func(extra string) *Provider {
+		t.Helper()
+		c, err := Parse([]byte(`
+publicUrl: https://dbollo.example.com
+providers:
+  - id: corp
+    type: oidc
+    issuer: https://sso.example.com
+    clientId: dbollo
+    groupsAttribute: groups
+    adminGroups: [dbollo-admins, "/corp/platform", "cn=ops,ou=groups,dc=corp"]
+`+extra), env(nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &c.Providers[0]
+	}
+	admin := func(p *Provider, groups ...any) bool {
+		t.Helper()
+		a, err := p.Account(Identity{Provider: p.ID, Username: "x", Groups: p.groups(claimList(groups))})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return *a.Admin
+	}
+	p := parse("")
+	for _, g := range []string{"cn=dbollo-admins,ou=eve-made,dc=corp", "/eve/dbollo-admins", "CN=DBOLLO-ADMINS,OU=x,DC=y", "/eve/platform", "cn=ops,ou=eve,dc=corp"} {
+		if admin(p, g) {
+			t.Errorf("%s made an admin", g)
+		}
+	}
+	for _, g := range []string{"dbollo-admins", "/corp/platform", "cn=ops,ou=groups,dc=corp", "CN=ops,OU=groups,DC=corp"} {
+		if !admin(p, g) {
+			t.Errorf("%s did not make an admin", g)
+		}
+	}
+	// the old matching, for directories where only admins create groups
+	if p := parse("    shortGroupNames: true\n"); !admin(p, "cn=dbollo-admins,ou=groups,dc=corp") || !admin(p, "/dept/dbollo-admins") {
+		t.Error("shortGroupNames: short names not matched")
+	}
+}
+
+// The 2026-12-25 security check: email_verified was never checked and a
+// userinfo response without sub was accepted.
+func TestClaimsPeopleCouldChoose(t *testing.T) {
+	oidcP := &Provider{Type: TypeOIDC, UsernameAttribute: "email"}
+	oauthP := &Provider{Type: TypeOAuth2, UsernameAttribute: "email"}
+	cases := []struct {
+		p      *Provider
+		claims map[string]any
+		ok     bool
+	}{
+		{oidcP, map[string]any{"sub": "1", "email": "ceo@corp.example"}, false},
+		{oidcP, map[string]any{"sub": "1", "email": "ceo@corp.example", "email_verified": false}, false},
+		{oidcP, map[string]any{"sub": "1", "email": "ceo@corp.example", "email_verified": "false"}, false},
+		{oidcP, map[string]any{"sub": "1", "email": "ceo@corp.example", "email_verified": true}, true},
+		{oidcP, map[string]any{"sub": "1", "email": "ceo@corp.example", "email_verified": "true"}, true},
+		{oidcP, map[string]any{"email": "ceo@corp.example", "email_verified": true}, false}, // no sub
+		{&Provider{Type: TypeOIDC, UsernameAttribute: "email", AllowUnverifiedEmail: true}, map[string]any{"sub": "1", "email": "x@y"}, true},
+		{&Provider{Type: TypeOIDC, UsernameAttribute: "preferred_username"}, map[string]any{"sub": "1", "preferred_username": "x"}, true},
+		{oauthP, map[string]any{"email": "x@y"}, true}, // most OAuth2 servers say nothing
+		{oauthP, map[string]any{"email": "x@y", "email_verified": false}, false},
+	}
+	for i, c := range cases {
+		if err := c.p.checkClaims(c.claims); (err == nil) != c.ok {
+			t.Errorf("case %d (%v): %v", i, c.claims, err)
+		}
 	}
 }

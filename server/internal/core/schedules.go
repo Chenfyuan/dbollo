@@ -196,14 +196,14 @@ func (s *Service) GetSchedule(p *Principal, id int64) (*Schedule, error) {
 	if err != nil {
 		return nil, err
 	}
-	newPlain, err := s.plainMap(snap)
+	newPlain, err := s.plainMap(snap, secrets)
 	if err != nil {
 		return nil, err
 	}
 	oldPlain, oldSec := map[string]string{}, map[string]bool{}
 	if x.BaseReleaseID != nil {
 		if base, err := s.releaseByID(s.DB, *x.BaseReleaseID); err == nil {
-			if oldPlain, err = s.plainMap(base.Content); err != nil {
+			if oldPlain, err = s.plainMap(base.Content, base.Secrets); err != nil {
 				return nil, err
 			}
 			oldSec = toSet(base.Secrets)
@@ -345,7 +345,7 @@ func (s *Service) runSchedule(id int64, now time.Time) {
 		finish("failed", err.Error(), nil)
 		return
 	}
-	plain, err := s.plainMap(snap)
+	plain, err := s.plainMap(snap, secrets)
 	if err != nil {
 		finish("failed", err.Error(), nil)
 		return

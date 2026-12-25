@@ -192,12 +192,12 @@ func aad(version uint32) []byte {
 	return []byte("dbollo:v2:" + strconv.FormatUint(uint64(version), 10))
 }
 
-// Encrypt seals plain text with the active data key. Already encrypted
-// values are returned unchanged.
+// Encrypt seals plain text with the active data key. Text that already
+// looks like a sealed value is sealed again like any other: it is what the
+// user typed, and passing it through would let someone paste ciphertext
+// copied from a database dump into a secret item and have the server
+// decrypt it for them.
 func (c *Cipher) Encrypt(plain string) (string, error) {
-	if IsEncrypted(plain) {
-		return plain, nil
-	}
 	return c.seal(plain)
 }
 

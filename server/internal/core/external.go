@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 
 	"github.com/Chenfyuan/dbollo/server/internal/secure"
@@ -18,11 +19,15 @@ const MemberSourceSSO = "sso"
 type ExternalAccount struct {
 	Username   string
 	Display    string
-	Source     string // provider id; the user keeps the one used last
+	Source     string // provider id; the account belongs to the one that created it
 	AutoCreate bool   // create the user when missing
 	LinkLocal  bool   // may sign in to an existing password account of the same name
-	Admin      *bool  // nil leaves the admin flag alone
-	Roles      []ExternalRole
+	// LinkSources are other providers whose accounts of the same name this
+	// sign-in may use; by default an account only takes sign-ins from the
+	// provider it belongs to.
+	LinkSources []string
+	Admin       *bool // nil leaves the admin flag alone
+	Roles       []ExternalRole
 }
 
 // ExternalRole is a role on an app; App "*" means every app.
@@ -70,19 +75,15 @@ func (s *Service) ExternalLogin(a ExternalAccount) (*Principal, error) {
 		return nil, &ForbiddenError{Msg: fmt.Sprintf("账号 %s 已停用，请联系管理员", a.Username)}
 	case source == "" && !a.LinkLocal:
 		return nil, &ForbiddenError{Msg: fmt.Sprintf("用户名 %s 已被 Dbollo 本地账号占用，请联系管理员处理（可开启 linkLocalUsers 让两者合并）", a.Username)}
+	case source != "" && source != a.Source && !slices.Contains(a.LinkSources, source):
+		// the same name in another identity system is not the same person
+		return nil, &ForbiddenError{Msg: fmt.Sprintf("账号 %s 属于身份源 %s，不能用 %s 登录，请联系管理员（确认是同一个人时，可在 %s 上配置 linkProviders: [%s]）", a.Username, source, a.Source, a.Source, source)}
 	default:
 		// a password account keeps its admin flag: group rules must not
 		// demote the emergency admin
 		if source != "" && a.Admin != nil && *a.Admin != admin {
 			admin = *a.Admin
 			if _, err := tx.Exec(`UPDATE users SET is_admin = ? WHERE username = ?`, admin, a.Username); err != nil {
-				return nil, err
-			}
-		}
-		if source != "" && a.Source != source {
-			// the provider used last, shown in the console
-			source = a.Source
-			if _, err := tx.Exec(`UPDATE users SET source = ? WHERE username = ?`, source, a.Username); err != nil {
 				return nil, err
 			}
 		}

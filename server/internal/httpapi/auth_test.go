@@ -231,13 +231,22 @@ func TestOAuth2AndCASSignIn(t *testing.T) {
 		t.Fatal("plain OAuth2 has no logout endpoint configured")
 	}
 
+	// bob's account belongs to the OAuth2 provider: the same name in CAS
+	// is not taken for the same person
 	idp.SetUser("bob")
+	c = newClient()
+	if got := mustUnescape(e.signIn(c, "cas", "/requests")); !strings.Contains(got, "sso_error") || !strings.Contains(got, "linkProviders: [plain]") {
+		t.Fatalf("cas signed in to the oauth2 account: %q", got)
+	}
+	e.as(c).do("GET", "/api/me", nil, 401)
+
+	idp.SetUser("eve")
 	c = newClient()
 	if got := e.signIn(c, "cas", "/requests"); got != "/requests" {
 		t.Fatalf("cas: %q", got)
 	}
 	me = e.as(c).do("GET", "/api/me", nil, 200)
-	if me["user"] != "bob" || me["display"] != "Bob Li" {
+	if me["user"] != "eve" || me["display"] != "Eve" || me["source"] != "cas" {
 		t.Fatalf("cas me: %v", me)
 	}
 	out := e.as(c).do("POST", "/api/logout", nil, 200)
@@ -364,5 +373,74 @@ func TestSSOCallbackNotForgeable(t *testing.T) {
 	}
 	if ticketURL.Host != strings.TrimPrefix(e.srv.URL, "http://") {
 		t.Fatalf("the CAS ticket went elsewhere: %s", ticketURL)
+	}
+}
+
+// The 2026-12-25 security check: with two providers, a user of the second
+// one who picks the name of an admin of the first (an editable nickname in
+// a self-service OAuth2 site) signed in as that admin. Accounts now take
+// sign-ins only from their own provider, unless linkProviders says so.
+func TestSSOAccountsStayWithTheirProvider(t *testing.T) {
+	e, idp := setupSSO(t, oidcConf)
+	idp.SetUser("alice") // an admin through corp's adminGroups
+	c := newClient()
+	if got := e.signIn(c, "corp", ""); got != "/" {
+		t.Fatalf("corp: %q", got)
+	}
+	if me := e.as(c).do("GET", "/api/me", nil, 200); me["admin"] != true || me["source"] != "corp" {
+		t.Fatalf("alice: %v", me)
+	}
+	// eve sets her nickname to alice in the OAuth2 site
+	idp.Users["eve"]["preferred_username"] = "alice"
+	idp.SetUser("eve")
+	c = newClient()
+	if got := mustUnescape(e.signIn(c, "plain", "")); !strings.Contains(got, "属于身份源 corp") {
+		t.Fatalf("plain took over alice: %q", got)
+	}
+	e.as(c).do("GET", "/api/me", nil, 401)
+
+	// an operator who knows the two are one directory links them
+	conf := strings.Replace(oidcConf, "    authStyle: params\n", "    authStyle: params\n    linkProviders: [corp]\n", 1)
+	e2, idp2 := setupSSO(t, conf)
+	idp2.SetUser("alice")
+	c = newClient()
+	e2.signIn(c, "corp", "")
+	idp2.Users["eve"]["preferred_username"] = "alice"
+	idp2.SetUser("eve")
+	c = newClient()
+	if got := e2.signIn(c, "plain", ""); got != "/" {
+		t.Fatalf("linked provider refused: %q", got)
+	}
+	// the account still belongs to corp
+	if me := e2.as(c).do("GET", "/api/me", nil, 200); me["user"] != "alice" || me["source"] != "corp" {
+		t.Fatalf("linked sign-in: %v", me)
+	}
+}
+
+// An email used as the user name must be verified by the identity system,
+// and OIDC userinfo must say whose claims it holds (sub).
+func TestOIDCClaimChecks(t *testing.T) {
+	conf := strings.Replace(oidcConf, "    groupsAttribute: groups\n    adminGroups:", "    usernameAttribute: email\n    groupsAttribute: groups\n    adminGroups:", 1)
+	e, idp := setupSSO(t, conf)
+	// mallory typed the CEO's address into her profile
+	idp.Users["mallory"] = map[string]any{"email": "ceo@corp.example", "email_verified": false, "groups": []any{"staff"}}
+	idp.Users["ceo"] = map[string]any{"email": "ceo@corp.example", "email_verified": true, "groups": []any{"staff"}}
+	idp.SetUser("mallory")
+	c := newClient()
+	if got := mustUnescape(e.signIn(c, "corp", "")); !strings.Contains(got, "email_verified") {
+		t.Fatalf("unverified email signed in: %q", got)
+	}
+	idp.SetUser("ceo")
+	c = newClient()
+	if got := e.signIn(c, "corp", ""); got != "/" {
+		t.Fatalf("verified email: %q", got)
+	}
+
+	e2, idp2 := setupSSO(t, oidcConf)
+	idp2.UserinfoNoSub = true // groups come from userinfo
+	idp2.SetUser("bob")
+	c = newClient()
+	if got := mustUnescape(e2.signIn(c, "corp", "")); !strings.Contains(got, "sub") {
+		t.Fatalf("userinfo without sub accepted: %q", got)
 	}
 }

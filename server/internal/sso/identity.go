@@ -20,11 +20,14 @@ type Identity struct {
 type Account struct {
 	Username   string
 	Display    string
-	Source     string    // provider id, stored on the user
-	AutoCreate bool      // create the user if missing
-	LinkLocal  bool      // may sign in to an existing password account
-	Admin      *bool     // nil: leave as is
-	Roles      []AppRole // desired roles from groups; App may be *
+	Source     string // provider id, stored on the user
+	AutoCreate bool   // create the user if missing
+	LinkLocal  bool   // may sign in to an existing password account
+	// LinkSources are other providers whose accounts of the same name this
+	// sign-in may use (linkProviders).
+	LinkSources []string
+	Admin       *bool     // nil: leave as is
+	Roles       []AppRole // desired roles from groups; App may be *
 }
 
 // ErrDenied means the identity system accepted the person but the
@@ -66,7 +69,8 @@ func (p *Provider) Account(id Identity) (*Account, error) {
 	if len(p.AllowedGroups) > 0 && !member(p.AllowedGroups...) {
 		return nil, ErrDenied
 	}
-	a := &Account{Username: id.Username, Display: id.Display, Source: p.ID, AutoCreate: *p.AutoCreate, LinkLocal: p.LinkLocalUsers}
+	a := &Account{Username: id.Username, Display: id.Display, Source: p.ID, AutoCreate: *p.AutoCreate, LinkLocal: p.LinkLocalUsers,
+		LinkSources: append([]string(nil), p.LinkProviders...)}
 	if a.Display == "" {
 		a.Display = a.Username
 	}
@@ -164,7 +168,16 @@ func claimList(v any) []string {
 	default:
 		out = append(out, claimString(x))
 	}
-	return withShortNames(out)
+	return out
+}
+
+// groups finishes the group list of an identity: with shortGroupNames it
+// also lists each DN's and path's short name (see withShortNames).
+func (p *Provider) groups(gs []string) []string {
+	if p.ShortGroupNames {
+		return withShortNames(gs)
+	}
+	return gs
 }
 
 // withShortNames adds the first value of each DN-looking group

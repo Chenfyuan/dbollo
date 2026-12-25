@@ -274,7 +274,7 @@ func (s *Service) sourceMap(sc Scope, source string) (map[string]string, map[str
 		if r == nil {
 			return map[string]string{}, map[string]bool{}, nil
 		}
-		pm, err := s.plainMap(r.Content)
+		pm, err := s.plainMap(r.Content, r.Secrets)
 		return pm, toSet(r.Secrets), err
 	}
 	items, err := s.draftItems(s.DB, sc)
@@ -282,7 +282,7 @@ func (s *Service) sourceMap(sc Scope, source string) (map[string]string, map[str
 		return nil, nil, err
 	}
 	st, sec := itemsToStored(items)
-	pm, err := s.plainMap(st)
+	pm, err := s.plainMap(st, sec)
 	return pm, toSet(sec), err
 }
 

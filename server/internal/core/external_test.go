@@ -77,12 +77,20 @@ func TestExternalLogin(t *testing.T) {
 	if !p.Admin {
 		t.Fatal("Admin nil must not change the flag")
 	}
-	// another provider of the same company: the account follows it
+	// another provider: the same name there is not taken for the same
+	// person, unless that provider links to this one (linkProviders)
 	acc.Source = "ldap"
-	p, _ = s.ExternalLogin(acc)
-	if p.Source != "ldap" {
-		t.Fatalf("source %q", p.Source)
+	var fe *ForbiddenError
+	if _, err := s.ExternalLogin(acc); !errors.As(err, &fe) || !strings.Contains(fe.Msg, "属于身份源 corp") {
+		t.Fatalf("other provider: %v", err)
 	}
+	acc.LinkSources = []string{"corp"}
+	p, err = s.ExternalLogin(acc)
+	must(t, err)
+	if p.Source != "corp" {
+		t.Fatalf("linked sign-in moved the account to %q", p.Source)
+	}
+	acc.Source, acc.LinkSources = "corp", nil
 
 	// never leave an app without an owner
 	carol := ExternalAccount{Username: "carol", Source: "corp", AutoCreate: true, Roles: []ExternalRole{{"pay", RoleOwner}}}

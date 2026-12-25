@@ -219,10 +219,10 @@ Images for linux/amd64 and linux/arm64 are published to the GitHub Container Reg
 
 ```bash
 docker run -d --name dbollo -p 8080:8080 -v dbollo-data:/data \
-  -e DBOLLO_ADMIN_PASSWORD='change-me-to-a-strong-password' ghcr.io/chenfyuan/dbollo:1.3.0
+  -e DBOLLO_ADMIN_PASSWORD='change-me-to-a-strong-password' ghcr.io/chenfyuan/dbollo:1.4.0
 ```
 
-Tags: `1.3.0` (exact version), `1.3` (latest patch of that minor) and `latest`. To build the image yourself, use the multi-stage [Dockerfile](Dockerfile): `docker build -t dbollo .`
+Tags: `1.4.0` (exact version), `1.4` (latest patch of that minor) and `latest`. To build the image yourself, use the multi-stage [Dockerfile](Dockerfile): `docker build -t dbollo .`
 
 ### Docker Compose with three replicas
 
@@ -421,7 +421,7 @@ The plain Java client has no third-party dependencies.
 <dependency>
   <groupId>io.github.chenfyuan.dbollo</groupId>
   <artifactId>dbollo-client</artifactId>
-  <version>1.3.0</version>
+  <version>1.4.0</version>
 </dependency>
 ```
 
@@ -579,6 +579,7 @@ Client setup for Claude Desktop, Cursor and VS Code, the tool list and the maski
 | `-client-auth-min` | `DBOLLO_CLIENT_AUTH_MIN` | `off` | Every app runs at least in this mode. `warn` finds the tokenless clients of all apps at once; `enforce` requires tokens everywhere |
 | `-shutdown-delay` | `DBOLLO_SHUTDOWN_DELAY` | `0` | On SIGTERM, fail `/readyz` and refuse new streams but keep serving this long before closing streams and exiting, so the load balancer drops this replica first; `5s` in the Kubernetes manifest |
 | `-auth-config` | `DBOLLO_AUTH_CONFIG` | | YAML file with single sign-on providers (OIDC / OAuth2, CAS, LDAP); values may use `${VAR}` for secrets. See [docs/SSO.en.md](docs/SSO.en.md) |
+| `-trusted-origins` | `DBOLLO_TRUSTED_ORIGINS` | none | Origins (such as `https://dbollo.example.com`, comma separated) besides the request's own `Host` and the single sign-on `publicUrl` whose browser requests may change data. Needed only when a reverse proxy rewrites `Host` and the browser sends no `Sec-Fetch-Site` |
 | `-trusted-proxies` | `DBOLLO_TRUSTED_PROXIES` | `127.0.0.0/8,::1/128` | Addresses or CIDR ranges (comma separated) of your load balancers / reverse proxies. Only requests from them may set `X-Forwarded-For` / `X-Real-IP`, read right to left up to the first address not in the list; `none` trusts no proxy. The login limit counts per client address, so set this behind a proxy, or every user shares the proxy's address |
 | `-webhook-allow` | `DBOLLO_WEBHOOK_ALLOW` | empty | Webhooks may only reach public addresses by default; this host, internal networks and link-local addresses (including cloud metadata at `169.254.169.254`) are refused. List the addresses or ranges of internal receivers here, e.g. `10.20.0.0/16`; `private` allows every internal range |
 | `-prometheus-url` | `DBOLLO_PROMETHEUS_URL` | empty | Prometheus base URL of the metric gates' `default` source; see [docs/GATES.en.md](docs/GATES.en.md) |
@@ -610,11 +611,15 @@ Client setup for Claude Desktop, Cursor and VS Code, the tool list and the maski
 
 ### Upgrading from 1.3
 
-The next release fixes three high-severity security issues. Two of the fixes may need a change:
+1.4.0 fixes the 3 high and 6 medium findings of the security check. These may need a change:
 
 1. **With OIDC, OAuth2 or CAS sign-in, `publicUrl` is required.** Without it the server refuses to start. Set it to the address people open the console at, the same on every replica; see [single sign-on](docs/SSO.en.md). LDAP-only setups are not affected.
 2. **Clients need a client token.** Programs that read configuration with an Open API or alerts token get 401 in enforce mode and no secret values otherwise; give them a client token.
 3. **Syncing secret keys through the API needs editor rights in the source environment.** The console never selected secret keys for sync, so it is not affected.
+4. **With several single sign-on providers, an account only takes sign-ins from the provider that created it.** A user of the same name in another provider is refused. When they are the same people, set `linkProviders` on that provider; see [single sign-on](docs/SSO.en.md#same-names-in-several-providers).
+5. **Group rules match by the full name.** When the identity system sends DNs or paths (AD's `memberOf`, Keycloak with Full group path on), rules in `adminGroups`, `allowedGroups` and `roles` that name only the short name no longer match, and admins lose the flag at their next sign-in. Write the full DN or path; where only admins create groups, `shortGroupNames: true` keeps the old matching.
+6. **OIDC with `email` as the user name needs a verified address** (`email_verified` is `true`). If your identity system sends no such claim, set `allowUnverifiedEmail: true`.
+7. **Scripts that call the API with a session cookie must send `Content-Type: application/json`.** A cookie-carrying write that is not JSON gets 415; scripts using an Open API token are not affected. Browser writes from another site (sibling subdomains included) get 403. If a reverse proxy rewrites `Host`, add the console address to `DBOLLO_TRUSTED_ORIGINS` (`publicUrl`, when set, is trusted already).
 
 ### Upgrading from 1.2
 

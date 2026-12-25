@@ -301,4 +301,5 @@ Not tested:
 Out of scope:
 
 - Webhook signing secrets are stored in plain text (the server needs them to sign) and are not covered by data keys.
+- A ciphertext's associated data is only its key version; it is not bound to the app, environment or key. Since 1.4.0 the server only decrypts items marked secret and encrypts typed text starting with `enc:` like any other, so pasting a ciphertext from a database backup into the console and reading it back no longer works; someone who can **write** to the database can still move a ciphertext to another secret item. Binding the location means re-encrypting every stored value and is planned next.
 - Configuration already delivered to clients, and their local caches, are not affected: rotation changes server-side storage only.

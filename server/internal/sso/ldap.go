@@ -143,6 +143,6 @@ func ldapAuthenticate(ctx context.Context, p *Provider, username, password strin
 			}
 		}
 	}
-	id.Groups = withShortNames(groups)
+	id.Groups = p.groups(groups)
 	return id, nil
 }

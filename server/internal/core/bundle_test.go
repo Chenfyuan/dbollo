@@ -565,10 +565,15 @@ func TestImportRejectsBadFiles(t *testing.T) {
 	must(t, err)
 	tp, err := dst.TokenPrincipal(tok.Secret)
 	must(t, err)
-	rep, err = dst.Import(tp, roundTrip(t, b), ImportOptions{Passphrase: testPass, Apps: []string{"infra"}})
+	rep, err = dst.Import(tp, roundTrip(t, b), ImportOptions{Apps: []string{"infra"}})
 	must(t, err)
 	if rep.OK {
 		t.Fatalf("token created an app: %+v", rep)
+	}
+	// with a passphrase it is refused before the key is derived: the
+	// token can write nothing in this file
+	if _, err := dst.Import(tp, roundTrip(t, b), ImportOptions{Passphrase: testPass, Apps: []string{"infra"}}); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("token import with passphrase: %v", err)
 	}
 }
 

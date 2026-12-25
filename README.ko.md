@@ -216,10 +216,10 @@ make dist        # linux/amd64, linux/arm64, darwin/amd64, darwin/arm64, windows
 
 ```bash
 docker run -d --name dbollo -p 8080:8080 -v dbollo-data:/data \
-  -e DBOLLO_ADMIN_PASSWORD='강한-비밀번호로-바꾸세요' ghcr.io/chenfyuan/dbollo:1.3.0
+  -e DBOLLO_ADMIN_PASSWORD='강한-비밀번호로-바꾸세요' ghcr.io/chenfyuan/dbollo:1.4.0
 ```
 
-태그는 `1.3.0`(정확한 버전), `1.3`(해당 마이너 버전의 최신 패치), `latest`입니다. 직접 빌드하려면 멀티 스테이지 [Dockerfile](Dockerfile)을 쓰세요.
+태그는 `1.4.0`(정확한 버전), `1.4`(해당 마이너 버전의 최신 패치), `latest`입니다. 직접 빌드하려면 멀티 스테이지 [Dockerfile](Dockerfile)을 쓰세요.
 
 ```bash
 docker build -t dbollo .
@@ -421,7 +421,7 @@ client.OnChange(func(e dbollo.ChangeEvent) {
 <dependency>
   <groupId>io.github.chenfyuan.dbollo</groupId>
   <artifactId>dbollo-client</artifactId>
-  <version>1.3.0</version>
+  <version>1.4.0</version>
 </dependency>
 ```
 
@@ -577,6 +577,7 @@ Claude Desktop, Cursor, VS Code 설정, 도구 목록, 마스킹 규칙은 [MCP 
 | `-client-auth-min` | `DBOLLO_CLIENT_AUTH_MIN` | `off` | 모든 앱에 적용되는 최소 모드. `warn`으로 모든 앱의 토큰 없는 클라이언트를 찾고, `enforce`로 전체 강제 |
 | `-shutdown-delay` | `DBOLLO_SHUTDOWN_DELAY` | `0` | SIGTERM을 받으면 `/readyz`를 503으로 바꾸고 새 구독을 거절한 채 이 시간만큼 계속 처리한 뒤 구독을 닫고 종료. 로드 밸런서가 먼저 이 레플리카를 빼도록 하기 위함. Kubernetes 매니페스트에서는 `5s` |
 | `-auth-config` | `DBOLLO_AUTH_CONFIG` | | 싱글 사인온(OIDC / OAuth2, CAS, LDAP) YAML 설정 파일. 비밀 값은 `${환경변수}`로 쓸 수 있음. [docs/SSO.en.md](docs/SSO.en.md)(영어) 참고 |
+| `-trusted-origins` | `DBOLLO_TRUSTED_ORIGINS` | 없음 | 요청 자신의 `Host`와 싱글 사인온 `publicUrl` 말고도 브라우저 쓰기 요청을 허용할 출처(`https://dbollo.example.com` 등, 쉼표로 구분). 리버스 프록시가 `Host`를 바꾸고 브라우저가 `Sec-Fetch-Site`를 보내지 않을 때만 필요합니다 |
 | `-trusted-proxies` | `DBOLLO_TRUSTED_PROXIES` | `127.0.0.0/8,::1/128` | 로드 밸런서 / 리버스 프록시의 주소 또는 CIDR(쉼표로 구분). 이 주소에서 온 요청만 `X-Forwarded-For` / `X-Real-IP`를 설정할 수 있고, 오른쪽부터 읽어 목록에 없는 첫 주소를 씁니다. `none`은 어떤 프록시도 믿지 않습니다. 로그인 제한은 이 주소로 세므로 프록시 뒤에서는 꼭 설정하세요 |
 | `-webhook-allow` | `DBOLLO_WEBHOOK_ALLOW` | 비어 있음 | Webhook은 기본적으로 공인 주소로만 보낼 수 있습니다. 자기 호스트, 내부 네트워크, 링크 로컬(클라우드 메타데이터 `169.254.169.254` 포함)은 거부됩니다. 내부 수신자는 여기에 주소나 대역을 적습니다(예: `10.20.0.0/16`). `private`은 모든 내부 대역을 허용 |
 | `-prometheus-url` | `DBOLLO_PROMETHEUS_URL` | 비어 있음 | 지표 게이트 기본 소스(`default`)인 Prometheus 주소. [docs/GATES.en.md](docs/GATES.en.md)(영어) 참고 |
@@ -608,11 +609,15 @@ Claude Desktop, Cursor, VS Code 설정, 도구 목록, 마스킹 규칙은 [MCP 
 
 ### 1.3에서 업그레이드
 
-다음 릴리스에서 고위험 보안 문제 3건을 고쳤습니다. 설정을 바꿔야 할 수 있습니다:
+1.4.0에서 보안 점검에서 나온 고위험 3건과 중위험 6건을 고쳤습니다. 다음 경우 설정을 바꿔야 할 수 있습니다:
 
 1. **OIDC, OAuth2, CAS 로그인을 쓰면 `publicUrl`이 필수입니다.** 설정하지 않으면 서버가 시작되지 않습니다. 브라우저에서 여는 콘솔 주소를 모든 레플리카에 같은 값으로 넣으세요([싱글 사인온](docs/SSO.en.md)). LDAP만 쓰면 영향이 없습니다.
 2. **클라이언트는 client 토큰만 쓸 수 있습니다.** Open API 토큰이나 알림 토큰으로 설정을 읽던 프로그램은 강제 모드에서 401을 받고, 다른 모드에서는 시크릿 값을 받지 못합니다. client 토큰으로 바꾸세요.
 3. **API로 시크릿을 동기화하려면 원본 환경의 편집 권한이 필요합니다.** 콘솔의 동기화는 원래 시크릿을 고를 수 없어서 영향이 없습니다.
+4. **싱글 사인온 방식을 여러 개 설정했다면, 계정은 그 계정을 만든 방식으로만 로그인할 수 있습니다.** 다른 방식의 같은 이름 사용자는 거부됩니다. 같은 사람들이 맞다면 그 방식에 `linkProviders`를 설정하세요([싱글 사인온](docs/SSO.en.md#same-names-in-several-providers)).
+5. **그룹 규칙은 전체 이름으로 비교합니다.** ID 시스템이 그룹을 DN이나 경로로 보내는 경우(AD의 `memberOf`, Full group path를 켠 Keycloak), `adminGroups`·`allowedGroups`·`roles`에 짧은 이름만 쓴 규칙은 더 이상 맞지 않고, 관리자는 다음 로그인 때 관리자 권한을 잃습니다. 전체 DN이나 경로로 바꾸세요. 관리자만 그룹을 만들 수 있는 ID 시스템이라면 `shortGroupNames: true`로 예전 동작을 유지할 수 있습니다.
+6. **OIDC에서 `email`을 사용자 이름으로 쓰면 ID 시스템이 이메일을 확인했어야 합니다**(`email_verified`가 `true`). 이 클레임을 보내지 않는 경우 `allowUnverifiedEmail: true`를 설정하세요.
+7. **로그인 세션으로 API를 호출하는 스크립트는 `Content-Type: application/json`을 보내야 합니다.** 쿠키가 있는 쓰기 요청이 JSON이 아니면 415를 받습니다. Open API 토큰을 쓰는 스크립트는 영향이 없습니다. 다른 사이트(같은 도메인의 다른 서브도메인 포함)에서 오는 브라우저 쓰기 요청은 403입니다. 리버스 프록시가 `Host`를 바꾼다면 콘솔 주소를 `DBOLLO_TRUSTED_ORIGINS`에 추가하세요(`publicUrl`을 설정했다면 자동으로 신뢰합니다).
 
 ### 1.2에서 업그레이드
 

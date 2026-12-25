@@ -217,10 +217,10 @@ make dist        # 交叉编译 linux/amd64、linux/arm64、darwin/amd64、darwi
 
 ```bash
 docker run -d --name dbollo -p 8080:8080 -v dbollo-data:/data \
-  -e DBOLLO_ADMIN_PASSWORD='请换成强密码' ghcr.io/chenfyuan/dbollo:1.3.0
+  -e DBOLLO_ADMIN_PASSWORD='请换成强密码' ghcr.io/chenfyuan/dbollo:1.4.0
 ```
 
-标签有 `1.3.0`（精确版本）、`1.3`（该次版本的最新补丁）和 `latest`。想自己构建，用仓库里的多阶段 [Dockerfile](Dockerfile)：`docker build -t dbollo .`
+标签有 `1.4.0`（精确版本）、`1.4`（该次版本的最新补丁）和 `latest`。想自己构建，用仓库里的多阶段 [Dockerfile](Dockerfile)：`docker build -t dbollo .`
 
 ### Docker Compose 三副本
 
@@ -419,7 +419,7 @@ client.OnChange(func(e dbollo.ChangeEvent) {
 <dependency>
   <groupId>io.github.chenfyuan.dbollo</groupId>
   <artifactId>dbollo-client</artifactId>
-  <version>1.3.0</version>
+  <version>1.4.0</version>
 </dependency>
 ```
 
@@ -577,6 +577,7 @@ Claude Desktop、Cursor、VS Code 的配置，工具列表和打码规则见 [MC
 | `-client-auth-min` | `DBOLLO_CLIENT_AUTH_MIN` | `off` | 所有应用至少按这个模式执行；设为 `warn` 可以一次性找出所有应用里没带令牌的客户端，设为 `enforce` 即全局强制 |
 | `-shutdown-delay` | `DBOLLO_SHUTDOWN_DELAY` | `0` | 收到 SIGTERM 后先让 `/readyz` 返回 503、拒绝新订阅，继续服务这么久再关闭订阅并退出，让负载均衡先把本副本摘掉；Kubernetes 清单里设为 `5s` |
 | `-auth-config` | `DBOLLO_AUTH_CONFIG` | | 单点登录配置文件（YAML，OIDC / OAuth2、CAS、LDAP），密钥可写成 `${环境变量}`，见 [docs/SSO.md](docs/SSO.md) |
+| `-trusted-origins` | `DBOLLO_TRUSTED_ORIGINS` | 无 | 除了请求自己的 `Host` 和单点登录的 `publicUrl`，还允许哪些来源（如 `https://dbollo.example.com`，逗号分隔）从浏览器发写请求。只在反向代理改写了 `Host`、浏览器又不发 `Sec-Fetch-Site` 时需要 |
 | `-trusted-proxies` | `DBOLLO_TRUSTED_PROXIES` | `127.0.0.0/8,::1/128` | 负载均衡 / 反向代理的地址或网段（逗号分隔），只有来自这些地址的请求才读 `X-Forwarded-For` / `X-Real-IP`，并从右往左取第一个不在列表里的地址；`none` 表示不信任任何代理。登录限流按这个地址计数，放在代理后面时一定要配，否则所有用户共用代理的地址 |
 | `-webhook-allow` | `DBOLLO_WEBHOOK_ALLOW` | 空 | Webhook 默认只能投递到公网地址，本机、内网、链路本地（含云元数据 `169.254.169.254`）都会被拒绝。要投递到内网接收方时，在这里列出允许的地址或网段，例如 `10.20.0.0/16`；`private` 放行所有内网段 |
 | `-prometheus-url` | `DBOLLO_PROMETHEUS_URL` | 空 | 指标门禁默认指标来源（名为 `default`）的 Prometheus 地址，见 [docs/GATES.md](docs/GATES.md) |
@@ -608,11 +609,15 @@ Claude Desktop、Cursor、VS Code 的配置，工具列表和打码规则见 [MC
 
 ### 从 1.3 升级
 
-下一个版本修了三条高危安全问题，有两处可能要改配置：
+1.4.0 修了安全检查发现的 3 条高危和 6 条中危问题，下面几处可能要改配置：
 
 1. **配了 OIDC、OAuth2 或 CAS 登录，必须设置 `publicUrl`。** 不设的话服务端拒绝启动。填用户在浏览器里打开的控制台地址，所有副本相同，见[单点登录](docs/SSO.md)。只用 LDAP 的不受影响。
 2. **客户端只能用 client 令牌。** 拿 Open API 令牌或告警令牌拉配置的程序，强制模式下会收到 401，其他模式下拿不到敏感值，请换成 client 令牌。
 3. **用接口同步敏感配置，要有源环境的编辑权限。** 控制台的同步本来就不选敏感配置，不受影响。
+4. **配了多个单点登录方式时，账号只接受建它的那个登录方式。** 另一个登录方式里的同名用户会被拒绝登录。确认是同一批人时，在那个登录方式上配 `linkProviders`，见[单点登录](docs/SSO.md#多个登录方式的同名账号)。
+5. **组规则按完整名字匹配。** 身份系统发来的组是 DN 或路径时（AD 的 `memberOf`、Keycloak 打开了 Full group path），`adminGroups`、`allowedGroups`、`roles` 里只写了短名的规则不再命中，管理员会在下次登录时被取消。请改成完整的 DN 或路径；只有管理员能建组的身份系统，也可以设 `shortGroupNames: true` 保持原来的行为。
+6. **OIDC 用 `email` 作用户名时，身份系统必须确认过邮箱**（`email_verified` 为 `true`）。不发这个声明的，可以设 `allowUnverifiedEmail: true`。
+7. **脚本用登录会话调接口时，请求体要带 `Content-Type: application/json`。** 带 Cookie 的写请求不是 JSON 会收到 415；用 Open API 令牌的脚本不受影响。浏览器从别的站点（包括同一主域下的其他子域）发来的写请求一律 403。反向代理改写了 `Host` 时，把控制台地址加到 `DBOLLO_TRUSTED_ORIGINS`（配了 `publicUrl` 的会自动信任它）。
 
 ### 从 1.2 升级
 

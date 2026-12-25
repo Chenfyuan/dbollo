@@ -58,7 +58,7 @@ func (m *Manager) casValidate(ctx context.Context, p *Provider, ticket, service 
 		for _, g := range attrs[strings.ToLower(p.GroupsAttribute)] {
 			groups = append(groups, g)
 		}
-		id.Groups = claimList(groups)
+		id.Groups = p.groups(claimList(groups))
 	}
 	return id, nil
 }

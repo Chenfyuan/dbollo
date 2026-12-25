@@ -159,20 +159,34 @@ const (
 	checkText = "dbollo-export-check"
 )
 
+// kdfSlots bounds how many scrypt derivations (about 32 MiB and 0.1 s
+// each) run at once across exports and imports.
+var kdfSlots = make(chan struct{}, 2)
+
+// kdfWait is how long a derivation waits for a free slot.
+var kdfWait = 30 * time.Second
+
 func newSealer(pass string, kdf *BundleKDF) (*sealer, error) {
 	if kdf == nil || kdf.Name != "scrypt" {
 		return nil, bad("导出文件的口令参数不认识")
 	}
-	// refuse parameters that would make deriving the key take too long or
-	// too much memory: the file is input from outside
-	if kdf.N < 1<<14 || kdf.N > 1<<20 || kdf.N&(kdf.N-1) != 0 || kdf.R < 1 || kdf.R > 16 || kdf.P < 1 || kdf.P > 4 {
-		return nil, bad("导出文件的口令参数超出允许范围")
+	// The file is input from outside, and its parameters set how much
+	// memory and time deriving the key takes: only the ones Dbollo writes
+	// itself are accepted, never what a request asks for.
+	if kdf.N != sealNVer || kdf.R != sealR || kdf.P != sealP {
+		return nil, bad("导出文件的口令参数不是 Dbollo 导出时用的（N=%d、r=%d、p=%d），文件可能被改过", sealNVer, sealR, sealP)
 	}
 	salt, err := base64.StdEncoding.DecodeString(kdf.Salt)
-	if err != nil || len(salt) < 16 {
+	if err != nil || len(salt) < 16 || len(salt) > 64 {
 		return nil, bad("导出文件的口令参数不完整")
 	}
+	select {
+	case kdfSlots <- struct{}{}:
+	case <-time.After(kdfWait):
+		return nil, bad("同时进行的导出导入太多，请稍后再试")
+	}
 	key, err := scrypt.Key([]byte(pass), salt, kdf.N, kdf.R, kdf.P, 32)
+	<-kdfSlots
 	if err != nil {
 		return nil, err
 	}
@@ -416,7 +430,7 @@ func (s *Service) exportConfig(sc Scope, drafts bool, sl *sealer, canReveal bool
 	}
 	cfg := &BundleConfig{Namespace: sc.NS}
 	conv := func(stored map[string]string, secrets []string) ([]BundleItem, error) {
-		plain, err := s.plainMap(stored)
+		plain, err := s.plainMap(stored, secrets)
 		if err != nil {
 			return nil, err
 		}
@@ -459,14 +473,14 @@ func (s *Service) exportConfig(sc Scope, drafts bool, sl *sealer, canReveal bool
 			return nil, err
 		}
 		cfg.Release = &BundleRelease{Version: head.Version, Title: head.Title, CreatedAt: head.CreatedAt, Items: ri}
-		hp, err := s.plainMap(head.Content)
+		hp, err := s.plainMap(head.Content, head.Secrets)
 		if err != nil {
 			return nil, err
 		}
 		headHash = hashPlain(hp, head.Secrets)
 	}
 	if drafts {
-		dp, err := s.plainMap(draftStored)
+		dp, err := s.plainMap(draftStored, draftSecrets)
 		if err != nil {
 			return nil, err
 		}
@@ -614,22 +628,6 @@ func (im *importer) dst(env string) string {
 
 func (im *importer) prepare() error {
 	b := im.b
-	if b.Secrets.Mode == SecretsEncrypted {
-		if im.opt.Passphrase != "" {
-			sl, err := newSealer(im.opt.Passphrase, b.Secrets.KDF)
-			if err != nil {
-				return err
-			}
-			if v, err := sl.open(sealAAD("check"), b.Secrets.Check); err != nil || v != checkText {
-				return bad("口令不正确，解不开导出文件里的敏感值")
-			}
-			im.sl = sl
-		} else if b.Secrets.Count > 0 {
-			im.warn = append(im.warn, fmt.Sprintf("导出文件里的 %d 个敏感值是加密的，但没有提供口令：已有的敏感值保持不变，新的敏感值要导入后手工填写", b.Secrets.Count))
-		}
-	} else if b.Secrets.Count > 0 {
-		im.warn = append(im.warn, fmt.Sprintf("导出文件没有包含敏感值（共 %d 个）：已有的敏感值保持不变，新的敏感值要导入后手工填写", b.Secrets.Count))
-	}
 	if im.p.TokenApp != "" && (!im.opt.SkipMembers || !im.opt.SkipPolicies) {
 		// app tokens may edit configuration, not members or release windows
 		im.opt.SkipMembers, im.opt.SkipPolicies = true, true
@@ -683,7 +681,48 @@ func (im *importer) prepare() error {
 			return bad("导出文件里没有应用 %s", a)
 		}
 	}
+	if b.Secrets.Mode == SecretsEncrypted {
+		if im.opt.Passphrase != "" {
+			// Deriving the key is the costly step: only for someone who
+			// could write at least one app of the file.
+			if err := im.mayWriteAny(); err != nil {
+				return err
+			}
+			sl, err := newSealer(im.opt.Passphrase, b.Secrets.KDF)
+			if err != nil {
+				return err
+			}
+			if v, err := sl.open(sealAAD("check"), b.Secrets.Check); err != nil || v != checkText {
+				return bad("口令不正确，解不开导出文件里的敏感值")
+			}
+			im.sl = sl
+		} else if b.Secrets.Count > 0 {
+			im.warn = append(im.warn, fmt.Sprintf("导出文件里的 %d 个敏感值是加密的，但没有提供口令：已有的敏感值保持不变，新的敏感值要导入后手工填写", b.Secrets.Count))
+		}
+	} else if b.Secrets.Count > 0 {
+		im.warn = append(im.warn, fmt.Sprintf("导出文件没有包含敏感值（共 %d 个）：已有的敏感值保持不变，新的敏感值要导入后手工填写", b.Secrets.Count))
+	}
 	return nil
+}
+
+// mayWriteAny refuses an import in which the caller could write nothing:
+// every app of the file exists here and the caller is below editor on it
+// (a read-only token, a viewer, a non-member), or the caller is an app
+// token and the file holds no app of its own it may edit.
+func (im *importer) mayWriteAny() error {
+	for _, a := range im.apps {
+		exists, err := im.appExists(a.ID)
+		if err != nil {
+			return err
+		}
+		if !exists && im.p.TokenApp == "" {
+			return nil // users may create apps
+		}
+		if exists && roleRank[im.s.RoleOf(im.p, a.ID)] >= roleRank[RoleEditor] {
+			return nil
+		}
+	}
+	return &Forbidden{Msg: "导出文件里的应用你都没有编辑权限，不能导入"}
 }
 
 func (im *importer) add(a ImportAction) *ImportAction {
@@ -1351,7 +1390,7 @@ func (im *importer) importConfig(app, srcEnv, cluster string, cfg BundleConfig) 
 			return
 		}
 		for _, it := range items {
-			pv, err := im.s.Cipher.Decrypt(it.Value)
+			pv, err := im.s.openStored(it.Value, it.Secret)
 			if err != nil {
 				im.fail(a, err)
 				return
@@ -1364,7 +1403,7 @@ func (im *importer) importConfig(app, srcEnv, cluster string, cfg BundleConfig) 
 			return
 		}
 		if head != nil {
-			hp, err := im.s.plainMap(head.Content)
+			hp, err := im.s.plainMap(head.Content, head.Secrets)
 			if err != nil {
 				im.fail(a, err)
 				return

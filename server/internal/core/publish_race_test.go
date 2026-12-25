@@ -78,7 +78,7 @@ func live(t *testing.T, s *Service, sc Scope) map[string]string {
 	if head == nil {
 		return map[string]string{}
 	}
-	m, err := s.plainMap(head.Content)
+	m, err := s.plainMap(head.Content, head.Secrets)
 	must(t, err)
 	return m
 }

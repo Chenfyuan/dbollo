@@ -216,10 +216,10 @@ make dist        # linux/amd64、linux/arm64、darwin/amd64、darwin/arm64、win
 
 ```bash
 docker run -d --name dbollo -p 8080:8080 -v dbollo-data:/data \
-  -e DBOLLO_ADMIN_PASSWORD='強いパスワードに変更' ghcr.io/chenfyuan/dbollo:1.3.0
+  -e DBOLLO_ADMIN_PASSWORD='強いパスワードに変更' ghcr.io/chenfyuan/dbollo:1.4.0
 ```
 
-タグは `1.3.0`（正確なバージョン）、`1.3`（そのマイナーバージョンの最新パッチ）、`latest` です。自分でビルドする場合はマルチステージの [Dockerfile](Dockerfile) を使います。
+タグは `1.4.0`（正確なバージョン）、`1.4`（そのマイナーバージョンの最新パッチ）、`latest` です。自分でビルドする場合はマルチステージの [Dockerfile](Dockerfile) を使います。
 
 ```bash
 docker build -t dbollo .
@@ -421,7 +421,7 @@ client.OnChange(func(e dbollo.ChangeEvent) {
 <dependency>
   <groupId>io.github.chenfyuan.dbollo</groupId>
   <artifactId>dbollo-client</artifactId>
-  <version>1.3.0</version>
+  <version>1.4.0</version>
 </dependency>
 ```
 
@@ -577,6 +577,7 @@ Claude Desktop、Cursor、VS Code の設定、ツール一覧、マスクのル�
 | `-client-auth-min` | `DBOLLO_CLIENT_AUTH_MIN` | `off` | すべてのアプリに適用する最低モード。`warn` で全アプリのトークンなしクライアントを洗い出し、`enforce` で全体を強制 |
 | `-shutdown-delay` | `DBOLLO_SHUTDOWN_DELAY` | `0` | SIGTERM を受けたら `/readyz` を 503 にして新しい購読を断り、この時間だけ処理を続けてから購読を閉じて終了する。ロードバランサーが先にこのレプリカを外せるようにするため。Kubernetes マニフェストでは `5s` |
 | `-auth-config` | `DBOLLO_AUTH_CONFIG` | | シングルサインオン（OIDC / OAuth2、CAS、LDAP）の YAML 設定ファイル。秘密情報は `${環境変数}` と書ける。[docs/SSO.en.md](docs/SSO.en.md)（英語）を参照 |
+| `-trusted-origins` | `DBOLLO_TRUSTED_ORIGINS` | なし | リクエスト自身の `Host` とシングルサインオンの `publicUrl` のほかに、ブラウザからの書き込みを許すオリジン（`https://dbollo.example.com` など、カンマ区切り）。リバースプロキシが `Host` を書き換え、ブラウザが `Sec-Fetch-Site` を送らない場合だけ必要です |
 | `-trusted-proxies` | `DBOLLO_TRUSTED_PROXIES` | `127.0.0.0/8,::1/128` | ロードバランサー / リバースプロキシのアドレスまたは CIDR（カンマ区切り）。ここからのリクエストだけが `X-Forwarded-For` / `X-Real-IP` を設定でき、右から読んで最初のリストにないアドレスを使います。`none` はどのプロキシも信頼しません。ログイン制限はこのアドレスで数えるので、プロキシの後ろでは必ず設定してください |
 | `-webhook-allow` | `DBOLLO_WEBHOOK_ALLOW` | 空 | Webhook はデフォルトでパブリックアドレスにだけ送れます。自ホスト、内部ネットワーク、リンクローカル（クラウドのメタデータ `169.254.169.254` を含む）は拒否されます。内部の受信先はここにアドレスか範囲を列挙します（例 `10.20.0.0/16`）。`private` はすべての内部範囲を許可 |
 | `-prometheus-url` | `DBOLLO_PROMETHEUS_URL` | 空 | メトリクスゲートの既定ソース（`default`）となる Prometheus の URL。[docs/GATES.en.md](docs/GATES.en.md)（英語）参照 |
@@ -608,11 +609,15 @@ Claude Desktop、Cursor、VS Code の設定、ツール一覧、マスクのル�
 
 ### 1.3 からのアップグレード
 
-次のリリースでは高リスクのセキュリティ問題を 3 件修正しました。設定変更が必要になる場合があります：
+1.4.0 ではセキュリティチェックで見つかった高リスク 3 件と中リスク 6 件を修正しました。次の点で設定変更が必要になる場合があります：
 
 1. **OIDC・OAuth2・CAS でログインする場合、`publicUrl` が必須です。** 未設定だとサーバーは起動しません。ブラウザで開くコンソールのアドレスを、全レプリカで同じ値にして設定してください（[シングルサインオン](docs/SSO.en.md)）。LDAP のみの場合は影響ありません。
 2. **クライアントは client トークンだけを使えます。** Open API トークンやアラート用トークンで設定を取得しているプログラムは、強制モードでは 401、それ以外ではシークレット値を受け取れません。client トークンに切り替えてください。
 3. **API でシークレットを同期するには、同期元環境の編集権限が必要です。** コンソールの同期はもともとシークレットを選べないため影響ありません。
+4. **シングルサインオンを複数設定している場合、アカウントは作成元のログイン方式からしかログインできません。** 別のログイン方式の同名ユーザーは拒否されます。同じ人だと確認できる場合は、そのログイン方式に `linkProviders` を設定してください（[シングルサインオン](docs/SSO.en.md#same-names-in-several-providers)）。
+5. **グループのルールは完全な名前で照合します。** ID システムが DN やパスでグループを送る場合（AD の `memberOf`、Full group path を有効にした Keycloak）、`adminGroups`・`allowedGroups`・`roles` に短い名前だけを書いたルールは一致しなくなり、管理者は次回ログイン時に管理者でなくなります。完全な DN やパスに書き換えてください。管理者しかグループを作れない ID システムでは、`shortGroupNames: true` で従来の動作を保てます。
+6. **OIDC で `email` をユーザー名にする場合、ID システムがメールアドレスを確認済みである必要があります**（`email_verified` が `true`）。この claim を送らない場合は `allowUnverifiedEmail: true` を設定してください。
+7. **ログインセッションで API を呼ぶスクリプトは `Content-Type: application/json` を付けてください。** Cookie 付きの書き込みが JSON でないと 415 になります。Open API トークンを使うスクリプトは影響ありません。別サイト（同じドメインの別サブドメインを含む）からのブラウザの書き込みは 403 になります。リバースプロキシが `Host` を書き換える場合は、コンソールのアドレスを `DBOLLO_TRUSTED_ORIGINS` に追加してください（`publicUrl` を設定していれば自動的に信頼されます）。
 
 ### 1.2 からのアップグレード
 

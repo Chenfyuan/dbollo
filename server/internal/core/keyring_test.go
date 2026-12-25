@@ -96,9 +96,9 @@ func seedSecrets(t *testing.T, s *Service, admin *Principal) func(s *Service) {
 		if v != "sched-secret" {
 			t.Fatalf("reveal %q", v)
 		}
-		m, _, err := s.requestSnapshot(reqID)
+		m, msec, err := s.requestSnapshot(reqID)
 		must(t, err)
-		pm, err := s.plainMap(m)
+		pm, err := s.plainMap(m, msec)
 		must(t, err)
 		if pm["api.key"] != "cr-secret" {
 			t.Fatalf("request snapshot %v", pm)
@@ -107,7 +107,7 @@ func seedSecrets(t *testing.T, s *Service, admin *Principal) func(s *Service) {
 		must(t, s.DB.QueryRow(`SELECT snapshot FROM schedules WHERE id = ?`, schedID).Scan(&snap))
 		var sm map[string]string
 		must(t, json.Unmarshal([]byte(snap), &sm))
-		if pm, err = s.plainMap(sm); err != nil || pm["token"] != "sched-secret" {
+		if pm, err = s.plainMap(sm, []string{"token"}); err != nil || pm["token"] != "sched-secret" {
 			t.Fatalf("schedule snapshot %v %v", pm, err)
 		}
 		// the first release is history: still readable
@@ -115,7 +115,7 @@ func seedSecrets(t *testing.T, s *Service, admin *Principal) func(s *Service) {
 		must(t, s.DB.QueryRow(`SELECT content FROM releases WHERE app_id = 'pay' AND env = 'DEV' AND version = 1`).Scan(&raw))
 		var rm map[string]string
 		must(t, json.Unmarshal([]byte(raw), &rm))
-		if pm, err = s.plainMap(rm); err != nil || pm["db.passworda"] != "pw-0" {
+		if pm, err = s.plainMap(rm, []string{"db.passworda"}); err != nil || pm["db.passworda"] != "pw-0" {
 			t.Fatalf("old release %v %v", pm, err)
 		}
 	}

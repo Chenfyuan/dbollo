@@ -1,6 +1,6 @@
 {
   "name": "dbollo",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "Node.js client for the Dbollo configuration center (大菠萝配置中心)",
   "license": "Apache-2.0",
   "author": "Chenfyuan",

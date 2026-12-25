@@ -96,6 +96,9 @@ Dbollo 可以接入公司已有的身份系统，让大家用公司账号登录�
 | `keepUsernameCase` | `false` | 默认把用户名转成小写，`Alice` 和 `alice` 是同一个账号；设为 `true` 保留原样 |
 | `autoCreate` | `true` | 第一次登录时自动创建账号。设为 `false` 时，需要管理员先在“用户与环境”里建好同名账号（见下文） |
 | `linkLocalUsers` | `false` | 允许单点登录接管同名的 Dbollo 本地账号，见[同名账号](#同名的本地账号) |
+| `linkProviders` | 无 | 允许这个登录方式使用另外几个登录方式（写它们的 `id`）建的同名账号，见[多个登录方式的同名账号](#多个登录方式的同名账号) |
+| `shortGroupNames` | `false` | 组是 DN 或路径时，也按短名匹配（`cn` 的值或路径最后一段），见[组名](#应用角色)。只在只有管理员能建组的身份系统上打开 |
+| `allowUnverifiedEmail` | `false` | OIDC 用 `email` 作用户名时，身份系统没确认邮箱（`email_verified` 不是 `true`）也允许登录 |
 | `allowedGroups` | 无 | 设置后，只有这些组的成员可以登录 |
 | `adminGroups` | 无 | 这些组的成员是 Dbollo 管理员 |
 | `roles` | 无 | 组到应用角色的映射 |
@@ -115,7 +118,7 @@ Dbollo 可以接入公司已有的身份系统，让大家用公司账号登录�
   clientId: dbollo
   clientSecret: ${DBOLLO_OIDC_SECRET}
   scopes: [openid, profile, email, groups]   # 默认 openid profile email
-  usernameAttribute: preferred_username     # 默认值；也可以用 email、sub 或工号声明
+  usernameAttribute: preferred_username     # 默认值；也可以用 email、sub 或工号声明，见下文
   displayAttribute: name                    # 默认值
   groupsAttribute: groups
 ```
@@ -130,6 +133,14 @@ Dbollo 可以接入公司已有的身份系统，让大家用公司账号登录�
 | `authStyle` | Client Secret 放在哪里：`auto`（默认，自动尝试）、`header`（HTTP Basic）、`params`（表单字段） |
 
 **流程**：授权码模式 + PKCE（S256）+ `state` + `nonce`。Dbollo 用身份系统公布的密钥校验 ID Token 的签名、颁发者、受众、有效期和 nonce。很多身份系统默认不把组放进 ID Token，这时 Dbollo 会再请求一次用户信息接口来补齐（并确认两边的 `sub` 一致）。
+
+**用户名用哪个声明**：用户名决定登进哪个 Dbollo 账号，要选用户自己改不了的声明。
+
+- `preferred_username`（默认）：OIDC 规范第 5.7 节写明它不保证唯一、也不保证不变，有的身份系统允许用户自己改。Keycloak 默认不允许改（领域设置里 “Edit username” 关闭时），Azure AD 里它是 UPN，由管理员维护。确认你的身份系统不让用户改它再用；
+- `email`：Dbollo 要求身份系统确认过这个邮箱，即 ID Token 或用户信息里 `email_verified` 为 `true`，否则拒绝登录，因为很多身份系统允许用户随便填邮箱，包括同事的。身份系统不发这个声明、又确认邮箱由管理员维护时，可以设 `allowUnverifiedEmail: true`；
+- `sub` 或工号类声明：最稳妥，但用户名会是一串 ID。
+
+Dbollo 拒绝没有 `sub` 的 ID Token，也拒绝没有 `sub` 或 `sub` 和 ID Token 不一致的用户信息响应。
 
 **在身份系统里要配置的**：
 
@@ -202,8 +213,9 @@ LDAP 不跳转，用户在 Dbollo 登录页选择这个方式，输入域账号�
   usernameAttribute: sAMAccountName
   displayAttribute: displayName
   groupsAttribute: memberOf              # AD 用户条目上直接有所属组
-  allowedGroups: [Dbollo-Users]
-  adminGroups: [Dbollo-Admins]
+  # memberOf 是组的完整 DN，规则里也写完整 DN
+  allowedGroups: ["CN=Dbollo-Users,OU=Groups,DC=example,DC=com"]
+  adminGroups: ["CN=Dbollo-Admins,OU=Groups,DC=example,DC=com"]
 ```
 
 OpenLDAP 一般这样写（按组条目搜索成员）：
@@ -263,6 +275,20 @@ OpenLDAP 一般这样写（按组条目搜索成员）：
 - 本地账号的管理员身份**不会**被 `adminGroups` 改动（避免把应急管理员降级）；
 - 应用角色照常按组同步。
 
+### 多个登录方式的同名账号
+
+配置了多个登录方式时，一个单点登录账号只接受建它的那个登录方式（用户列表里显示的“单点登录 · id”）。另一个登录方式里出现同名用户时，默认**拒绝登录**，提示“账号属于身份源 xxx，不能用 yyy 登录”。同一个用户名在两个身份系统里不一定是同一个人：在可以自助注册、可以自己改昵称的 OAuth2 站点里，任何人都能把名字改成管理员的名字。
+
+确认两个身份系统的用户是同一批人时（比如从 CAS 迁到 OIDC，用户名沿用工号），在新的登录方式上写 `linkProviders`，列出它可以使用哪些登录方式建的账号：
+
+```yaml
+- id: corp           # 新的 OIDC
+  type: oidc
+  linkProviders: [cas]
+```
+
+这样 `corp` 可以登进 `cas` 建的同名账号，账号仍然属于 `cas`。反过来也要互通时，在 `cas` 上再写 `linkProviders: [corp]`。被关联的登录方式配置了 `adminGroups` 时，它也会同步这个账号的管理员身份。
+
 ### 管理员
 
 配置了 `adminGroups` 时，单点登录账号的管理员身份在每次登录时按组同步：在组里就是管理员，离开组下次登录就取消。没有配置时，管理员身份不变（第一次登录建号时为普通用户）。
@@ -280,7 +306,8 @@ defaultRoles:
 
 - 角色是 `viewer`（只读）、`editor`（编辑者）、`owner`（负责人）；
 - 一个人命中多条规则时，同一个应用取最高的角色；
-- 组名不区分大小写；组是 DN 或 `/a/b` 这样的路径时，也可以只写最后一段（`cn` 的值或 `b`）；
+- 组名不区分大小写，按完整名字匹配：身份系统发来的是 DN（`cn=pay-team,ou=groups,dc=x`）或路径（`/dept/pay-team`）时，规则里也写完整的 DN 或路径。LDAP 按 `groupBaseDN` 搜到的组，`groupNameAttribute`（默认 `cn`）的值也算组名，所以 `groupBaseDN` 要指向只有管理员能建组的位置；
+- 设 `shortGroupNames: true` 时，DN 和路径也按短名（`cn` 的值或最后一段）匹配，这是 1.3 及以前的行为。只在只有管理员能建组的身份系统上打开：否则任何人在任意位置建一个同名组（Keycloak 子组、AD 里委派出去的 OU）就能拿到对应的角色，包括管理员；
 - `app` 写的应用不存在时忽略，应用建好后下次登录生效；`*` 只覆盖登录时已有的应用。
 
 **同步规则**：每次登录时，按组重新计算这个人应有的角色。
@@ -330,7 +357,8 @@ LDAP 登录不受 `passwordLogin` 限制，它验证的是域账号密码。
 - 回调完成后跳回的地址只能是控制台内部路径（拒绝 `//evil.com`、`https://...`、`/api/...`）；
 - 会话 Cookie 仍是 HttpOnly + `SameSite=Strict`。因为回调来自身份系统的站点，回调页用一个同站跳转进入控制台，保证 Strict Cookie 在下一个请求里生效；
 - LDAP 过滤器转义用户名、拒绝空密码、用户名或密码错误时返回相同提示；
-- 同名本地账号默认不能被接管，本地管理员不会被组规则降级；
+- 同名本地账号默认不能被接管，本地管理员不会被组规则降级；另一个登录方式的同名账号也默认不能被接管（`linkProviders`）；
+- 组按完整的 DN 或路径匹配，不按短名；OIDC 用邮箱作用户名时要求 `email_verified`，ID Token 和用户信息都必须带 `sub`；
 - 密钥可以只通过环境变量传入，不必写进配置文件；登录方式列表接口只返回 `id`、类型和名字。
 
 ## 排错

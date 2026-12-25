@@ -39,6 +39,8 @@ type IdP struct {
 	GroupsInIDToken bool
 	// BadNonce makes the ID token carry the wrong nonce.
 	BadNonce bool
+	// UserinfoNoSub leaves sub out of the userinfo response.
+	UserinfoNoSub bool
 
 	key    *rsa.PrivateKey
 	codes  map[string]grant
@@ -173,6 +175,9 @@ func (i *IdP) userinfo(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{"sub": "sub-" + user}
 	for k, v := range i.Users[user] {
 		out[k] = v
+	}
+	if i.UserinfoNoSub {
+		delete(out, "sub")
 	}
 	i.mu.Unlock()
 	if !ok {

@@ -95,10 +95,20 @@ type queryer interface {
 	QueryRow(string, ...any) *sql.Row
 }
 
-// plainMap decrypts stored values into key -> plain text.
-func (s *Service) plainMap(content map[string]string) (map[string]string, error) {
+// plainMap turns stored values into key -> plain text. Only the keys in
+// secrets are decrypted: any other value is the user's own text, even when
+// it looks like ciphertext ("enc:v2:..." pasted from a database dump), and
+// is returned as typed.
+func (s *Service) plainMap(content map[string]string, secrets []string) (map[string]string, error) {
 	out := make(map[string]string, len(content))
 	for k, v := range content {
+		out[k] = v
+	}
+	for _, k := range secrets {
+		v, ok := content[k]
+		if !ok {
+			continue
+		}
 		pv, err := s.Cipher.Decrypt(v)
 		if err != nil {
 			return nil, err
@@ -106,6 +116,15 @@ func (s *Service) plainMap(content map[string]string) (map[string]string, error)
 		out[k] = pv
 	}
 	return out, nil
+}
+
+// openStored returns the plain text of one stored value: decrypted when the
+// item is secret, as is otherwise (see plainMap).
+func (s *Service) openStored(v string, secret bool) (string, error) {
+	if !secret {
+		return v, nil
+	}
+	return s.Cipher.Decrypt(v)
 }
 
 func itemsToStored(items []Item) (map[string]string, []string) {
@@ -173,7 +192,7 @@ func (s *Service) SetItem(p *Principal, sc Scope, in ItemInput) error {
 	case in.Value != nil:
 		plain = *in.Value
 	case exists:
-		if plain, err = s.Cipher.Decrypt(old.Value); err != nil {
+		if plain, err = s.openStored(old.Value, old.Secret); err != nil {
 			return err
 		}
 	default:
@@ -254,7 +273,7 @@ func (s *Service) ReplaceText(p *Principal, sc Scope, text string) error {
 	for k, v := range parsed {
 		old, ok := existing[k]
 		if ok {
-			pv, err := s.Cipher.Decrypt(old.Value)
+			pv, err := s.openStored(old.Value, old.Secret)
 			if err != nil {
 				return err
 			}
@@ -377,7 +396,7 @@ func (s *Service) ReplaceItems(p *Principal, sc Scope, in ReplaceItemsInput) (*R
 			res.Removed = append(res.Removed, old.Key)
 			continue
 		}
-		pv, err := s.Cipher.Decrypt(old.Value)
+		pv, err := s.openStored(old.Value, old.Secret)
 		if err != nil {
 			return nil, err
 		}
@@ -444,7 +463,8 @@ func (s *Service) RevealItem(p *Principal, sc Scope, key string) (string, error)
 		return "", err
 	}
 	var v string
-	err := s.DB.QueryRow(`SELECT value FROM items WHERE app_id = ? AND env = ? AND cluster = ? AND ns = ? AND key = ?`, sc.App, sc.Env, sc.Cluster, sc.NS, key).Scan(&v)
+	var secret bool
+	err := s.DB.QueryRow(`SELECT value, secret FROM items WHERE app_id = ? AND env = ? AND cluster = ? AND ns = ? AND key = ?`, sc.App, sc.Env, sc.Cluster, sc.NS, key).Scan(&v, &secret)
 	if err == sql.ErrNoRows {
 		return "", ErrNotFound
 	}
@@ -452,7 +472,7 @@ func (s *Service) RevealItem(p *Principal, sc Scope, key string) (string, error)
 		return "", err
 	}
 	s.audit(p, "item.reveal", sc, map[string]string{"key": key})
-	return s.Cipher.Decrypt(v)
+	return s.openStored(v, secret)
 }
 
 // DiscardDraft resets the draft to the current release.
@@ -544,14 +564,14 @@ func (s *Service) NamespaceState(p *Principal, sc Scope) (*State, error) {
 	}
 	st := &State{Namespace: *ns, Scope: sc, Role: s.RoleIn(p, sc.App, sc.Env), Head: head}
 	draftStored, draftSecrets := itemsToStored(items)
-	draftPlain, err := s.plainMap(draftStored)
+	draftPlain, err := s.plainMap(draftStored, draftSecrets)
 	if err != nil {
 		return nil, err
 	}
 	var headPlain map[string]string
 	headSecrets := map[string]bool{}
 	if head != nil {
-		if headPlain, err = s.plainMap(head.Content); err != nil {
+		if headPlain, err = s.plainMap(head.Content, head.Secrets); err != nil {
 			return nil, err
 		}
 		for _, k := range head.Secrets {
@@ -741,7 +761,7 @@ func (s *Service) DiffReleases(p *Principal, sc Scope, from, to int64) ([]format
 				return nil, nil, err
 			}
 			st, sec := itemsToStored(items)
-			pm, err := s.plainMap(st)
+			pm, err := s.plainMap(st, sec)
 			return pm, toSet(sec), err
 		}
 		r, err := s.releaseByID(s.DB, id)
@@ -751,7 +771,7 @@ func (s *Service) DiffReleases(p *Principal, sc Scope, from, to int64) ([]format
 		if r.Scope != sc {
 			return nil, nil, ErrNotFound
 		}
-		pm, err := s.plainMap(r.Content)
+		pm, err := s.plainMap(r.Content, r.Secrets)
 		return pm, toSet(r.Secrets), err
 	}
 	a, as, err := load(from)
@@ -995,7 +1015,7 @@ func (s *Service) readDraft(q queryer, ns *Namespace, sc Scope) (*draftRead, err
 		return nil, err
 	}
 	stored, secrets := itemsToStored(items)
-	plain, err := s.plainMap(stored)
+	plain, err := s.plainMap(stored, secrets)
 	if err != nil {
 		return nil, err
 	}
@@ -1008,7 +1028,7 @@ func (s *Service) readDraft(q queryer, ns *Namespace, sc Scope) (*draftRead, err
 	}
 	hash := hashPlain(plain, secrets)
 	if head != nil {
-		hp, err := s.plainMap(head.Content)
+		hp, err := s.plainMap(head.Content, head.Secrets)
 		if err != nil {
 			return nil, err
 		}

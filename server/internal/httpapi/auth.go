@@ -88,7 +88,7 @@ func (h *Server) authRoutes() {
 }
 
 func externalAccount(a *sso.Account) core.ExternalAccount {
-	out := core.ExternalAccount{Username: a.Username, Display: a.Display, Source: a.Source, AutoCreate: a.AutoCreate, LinkLocal: a.LinkLocal, Admin: a.Admin}
+	out := core.ExternalAccount{Username: a.Username, Display: a.Display, Source: a.Source, AutoCreate: a.AutoCreate, LinkLocal: a.LinkLocal, LinkSources: a.LinkSources, Admin: a.Admin}
 	for _, r := range a.Roles {
 		out.Roles = append(out.Roles, core.ExternalRole{App: r.App, Role: r.Role})
 	}

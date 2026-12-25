@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -58,6 +59,7 @@ func main() {
 	authMin := flag.String("client-auth-min", envOr("DBOLLO_CLIENT_AUTH_MIN", "off"), "raise every app to at least this client auth mode (off, warn or enforce); use warn to find tokenless clients of all apps before enforcing")
 	dbWait := flag.Duration("db-wait", envDuration("DBOLLO_DB_WAIT", 0), "at startup, keep retrying an unreachable database this long before exiting (0: until it answers); /livez answers meanwhile")
 	trusted := flag.String("trusted-proxies", envOr("DBOLLO_TRUSTED_PROXIES", httpapi.DefaultTrustedProxies), "comma separated addresses or CIDR ranges of the load balancers / reverse proxies whose X-Forwarded-For and X-Real-IP are believed (none: trust no proxy)")
+	trustedOrigins := flag.String("trusted-origins", envOr("DBOLLO_TRUSTED_ORIGINS", ""), "comma separated origins, e.g. https://dbollo.example.com, whose browser requests may change data besides the console's own address and publicUrl; needed only when a reverse proxy rewrites Host and the browser sends no Sec-Fetch-Site")
 	webhookAllow := flag.String("webhook-allow", envOr("DBOLLO_WEBHOOK_ALLOW", ""), "addresses or CIDR ranges webhooks may reach besides public addresses, e.g. 10.20.0.0/16 (private: all internal ranges); by default this host, internal networks and cloud metadata addresses are refused")
 	metricSources := flag.String("metric-sources", envOr("DBOLLO_METRIC_SOURCES", ""), "YAML file listing the metric sources (Prometheus) metric gates may query; see docs/GATES.md")
 	promURL := flag.String("prometheus-url", envOr("DBOLLO_PROMETHEUS_URL", ""), "Prometheus base URL used as the \"default\" metric source of metric gates, e.g. http://prometheus:9090")
@@ -153,6 +155,11 @@ func main() {
 	svc.StartScheduler(time.Second)
 	api := httpapi.NewWithSSO(svc, webui.FS(), sso.NewManager(ssoConf, ring.Cipher()))
 	api.Proxies = proxies
+	if *trustedOrigins != "" {
+		if err := api.SetTrustedOrigins(strings.Split(*trustedOrigins, ",")); err != nil {
+			log.Fatalf("-trusted-origins: %v", err)
+		}
+	}
 	log.Printf("trusted proxies (X-Forwarded-For): %s", proxies)
 	if p := svc.ClientAuthPolicy(); p.Min != core.AuthOff {
 		log.Printf("client auth: every app is raised to at least %q (-client-auth-min)", p.Min)
