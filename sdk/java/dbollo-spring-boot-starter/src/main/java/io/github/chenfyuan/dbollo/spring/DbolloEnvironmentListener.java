@@ -84,6 +84,7 @@ public class DbolloEnvironmentListener implements ApplicationListener<Applicatio
                 .namespaces(p.getNamespaces())
                 .token(p.getToken())
                 .labels(p.getLabels())
+                .tag(p.getTag())
                 .cacheDir(cache)
                 .transport(p.getTransport())
                 .refreshInterval(p.getRefreshInterval())

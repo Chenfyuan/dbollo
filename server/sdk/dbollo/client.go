@@ -45,6 +45,9 @@ type Options struct {
 	InstanceID string   // default hostname-pid
 	IP         string
 	Labels     []string
+	// Tag follows a release tag (e.g. "stable") in every namespace that
+	// has it; namespaces without the tag serve their normal release.
+	Tag        string
 	CacheDir   string        // where to keep last known configs; "" disables
 	MaxBackoff time.Duration // longest wait between reconnect attempts; default 30s
 	// IdleTimeout reconnects when the change stream has been silent this
@@ -67,6 +70,7 @@ type Snapshot struct {
 	ReleaseID      int64             `json:"releaseId"`
 	Version        int64             `json:"version"`
 	Gray           bool              `json:"gray"`
+	Tag            string            `json:"tag,omitempty"` // release tag that picked this release
 	Configurations map[string]string `json:"configurations"`
 }
 
@@ -231,6 +235,9 @@ func (c *Client) query() url.Values {
 	}
 	if len(c.opt.Labels) > 0 {
 		q.Set("labels", strings.Join(c.opt.Labels, ","))
+	}
+	if c.opt.Tag != "" {
+		q.Set("tag", c.opt.Tag)
 	}
 	return q
 }

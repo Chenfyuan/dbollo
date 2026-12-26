@@ -517,7 +517,7 @@ curl -N -H "$AUTH" "http://localhost:8080/v1/watch?app=order-service&env=PRO&ns=
 curl -s -H "$AUTH" "http://localhost:8080/v1/notifications?app=order-service&env=PRO&ns=application:0&timeout=60"
 ```
 
-客户端可通过查询参数 `instance`（实例 ID）、`ip`、`labels` 参与灰度；令牌放在 `Authorization: Bearer dbk_...` 或 `?token=` 中。应用要求令牌而请求没带（或带错）时返回 401；应用处于观察模式时照常返回，但响应头带 `X-Dbollo-Auth-Warning`。
+客户端可通过查询参数 `instance`（实例 ID）、`ip`、`labels` 参与灰度，用 `tag` 跟随某个版本标签（见[版本标签](docs/AI-CONFIG.md#版本标签)）；令牌放在 `Authorization: Bearer dbk_...` 或 `?token=` 中。应用要求令牌而请求没带（或带错）时返回 401；应用处于观察模式时照常返回，但响应头带 `X-Dbollo-Auth-Warning`。
 
 关联了公共命名空间时，返回的 `configurations` 已经是合并后的结果，`releaseId` 是由公共版本和本应用版本算出的组合 ID（任一方发布都会变化），另外多一个 `layers` 字段列出两层各自的版本。只比较 `releaseId` 是否变化的客户端无需改动。
 
@@ -901,7 +901,7 @@ Dbollo 是一个新项目，1.0.0 于 2026-12-18 发布，之后的功能记在 
 - [x] 1.4 指标门禁：灰度期间按 Prometheus 指标或告警自动暂停、撤销（[说明](docs/GATES.md)）
 - [x] 1.4 渐进式自动灰度：按步长放量，每步过门禁
 - [x] 2.0 AI 命名空间类型 `prompt`、`model-route`（[说明](docs/AI-CONFIG.md)）
-- [ ] 2.0 版本标签 `stable` / `canary`
+- [x] 2.0 版本标签 `stable` / `canary`（[说明](docs/AI-CONFIG.md#版本标签)）
 - [ ] 2.0 SDK 效果上报，按质量分、成本、延迟、错误率自动灰度
 - [ ] 2.0 发布前评测关卡，结果写进审批单
 - [ ] 2.0 模型 API Key 到期提醒，按应用和环境的调用额度与成本上限

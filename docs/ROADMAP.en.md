@@ -30,7 +30,7 @@ This page is a plan, not a commitment. Estimates assume one person full time. Ea
 | G1 | Metric gate: pause or abort a gray release on metrics | 1.4 | **Done** ([guide](GATES.en.md)) | — | — |
 | G2 | Progressive rollout: step up automatically, gated at each step | 1.4 | **Done** ([guide](GATES.en.md)) | G1 | — |
 | A1 | AI namespace types `prompt` and `model-route` | 2.0 | **Done** ([guide](AI-CONFIG.en.md)) | — | — |
-| A2 | Version labels (`stable` / `canary`) | 2.0 | New; reuses releases and rollback | A1 | 1 week |
+| A2 | Version labels (`stable` / `canary`) | 2.0 | **Done** ([guide](AI-CONFIG.en.md#release-tags)) | A1 | — |
 | E1 | Outcome reporting from SDKs | 2.0 | New (four SDKs plus server aggregation) | — | 1.5–2 weeks |
 | E2 | AI metric gate: quality score, cost, latency, error rate | 2.0 | Reuses G1 and G2; adds a metric source | G1, G2, E1 | 1 week |
 | V1 | Evaluation gate before release | 2.0 | New; reuses pre-release validation, change requests, audited emergency release | A1 | 1.5 weeks |

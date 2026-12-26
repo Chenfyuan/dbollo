@@ -483,6 +483,9 @@ public final class DbolloClient implements AutoCloseable {
         if (!opt.labels().isEmpty()) {
             sb.append("&labels=").append(q(String.join(",", opt.labels())));
         }
+        if (opt.tag() != null) {
+            sb.append("&tag=").append(q(opt.tag()));
+        }
         return sb;
     }
 

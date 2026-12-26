@@ -78,6 +78,7 @@ export function resolveOptions(o: DbolloOptions): ResolvedOptions {
     instanceId: o.instanceId?.trim() || `${hostname()}-${process.pid}`,
     ip: o.ip?.trim() || undefined,
     labels: Object.freeze(list(o.labels)),
+    tag: o.tag?.trim() || undefined,
     cacheDir: o.cacheDir || undefined,
     transport,
     requestTimeoutMs: positive('requestTimeoutMs', o.requestTimeoutMs, 10_000),
@@ -461,6 +462,7 @@ export class DbolloClient {
     const q = new URLSearchParams({ instance: o.instanceId });
     if (o.ip) q.set('ip', o.ip);
     if (o.labels.length) q.set('labels', o.labels.join(','));
+    if (o.tag) q.set('tag', o.tag);
     return q;
   }
 

@@ -903,7 +903,7 @@ Roadmap:
 - [x] 1.4 Metric gate: pause or abort a gray release on Prometheus metrics or alerts ([guide](docs/GATES.en.md))
 - [x] 1.4 Progressive rollout: step up automatically, gated at each step
 - [x] 2.0 AI namespace types `prompt` and `model-route` ([guide](docs/AI-CONFIG.en.md))
-- [ ] 2.0 Version labels `stable` / `canary`
+- [x] 2.0 Version labels `stable` / `canary` ([guide](docs/AI-CONFIG.en.md#release-tags))
 - [ ] 2.0 Outcome reporting from SDKs, gray releases gated on quality, cost, latency and errors
 - [ ] 2.0 Evaluation gate before release, with results on the change request
 - [ ] 2.0 Model API key expiry reminders, call quotas and cost caps per app and environment

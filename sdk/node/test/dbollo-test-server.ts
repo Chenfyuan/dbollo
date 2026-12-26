@@ -149,6 +149,10 @@ export class DbolloTestServer {
     return releaseId(await this.call('POST', `${this.ns(app, env, ns)}/publish`, { title: 'gray', gray }));
   }
 
+  async setTag(app: string, env: string, ns: string, tag: string, releaseId: number): Promise<void> {
+    await this.call('PUT', `${this.ns(app, env, ns)}/tags/${encodeURIComponent(tag)}`, { releaseId });
+  }
+
   async promoteGray(app: string, env: string, ns: string): Promise<number> {
     return releaseId(await this.call('POST', `${this.ns(app, env, ns)}/gray/promote`));
   }

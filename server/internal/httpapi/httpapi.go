@@ -434,6 +434,21 @@ func (h *Server) routes() {
 		x, err := h.S.Rollback(principal(r), scope(r), in)
 		respond(w, x, err)
 	}))
+	m.HandleFunc("GET "+base+"/tags", a(func(w http.ResponseWriter, r *http.Request) {
+		x, err := h.S.Tags(principal(r), scope(r))
+		respond(w, x, err)
+	}))
+	m.HandleFunc("PUT "+base+"/tags/{tag}", a(func(w http.ResponseWriter, r *http.Request) {
+		var in core.TagInput
+		if !decode(w, r, &in) {
+			return
+		}
+		x, err := h.S.SetTag(principal(r), scope(r), r.PathValue("tag"), in)
+		respond(w, x, err)
+	}))
+	m.HandleFunc("DELETE "+base+"/tags/{tag}", a(func(w http.ResponseWriter, r *http.Request) {
+		respond(w, map[string]bool{"ok": true}, h.S.DeleteTag(principal(r), scope(r), r.PathValue("tag")))
+	}))
 	m.HandleFunc("PUT "+base+"/gray", a(func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			core.GrayRules

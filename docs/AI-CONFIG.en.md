@@ -15,6 +15,7 @@ They have drafts, diffs, gray releases, approval, freezes, release windows, roll
 - [prompt](#prompt)
 - [model-route](#model-route)
 - [Reading them in an application](#reading-them-in-an-application)
+- [Release tags](#release-tags)
 - [Public namespaces and associations](#public-namespaces-and-associations)
 - [API](#api)
 - [Upgrading and limits](#upgrading-and-limits)
@@ -128,6 +129,34 @@ Notes:
 - `getDocument` / `get_document` in the Node and Python SDKs only accept json and yaml and raise an error for `model-route`; use `getContent` and parse it.
 - `flatten`, `as_dict` and the Spring property source only expand properties, json and yaml, so these two formats are not in the merged property map.
 - From the client API, `format` in `/v1/configs/...` is `prompt` or `model-route`; `/raw` returns `application/json` for `model-route` and properties text for `prompt`.
+
+## Release tags
+
+Releases can carry tags such as `stable` or `canary`, and clients can ask for a tag. Tags work for every format, not only AI configuration.
+
+- In the release history, click "Tag" on a version. If the tag already exists it moves from its old release.
+- A tag name has lowercase letters, digits, `_` and `-`, starts with a letter, and is at most 32 characters.
+- A client that asks for a tag gets the release behind it and **ignores gray releases**. A client without a tag, or asking for a tag this namespace does not have, gets the normal release (gray rules apply).
+- Moving a tag back to an older release pushes that release to every client following the tag: that is a rollback by tag.
+- Moving a tag follows release windows and freezes like a release (owners can override in an emergency). Editors and up can move and delete tags; **in namespaces that require approval only owners can**, since moving a tag does not go through a change request.
+- Every move is audited (`release.tag`, `release.untag`) and sends a `release.tag` webhook whose `message` is the tag name.
+- A cluster with nothing published reads the default cluster, tags included.
+
+Setting a tag in the SDKs (one tag per client, for all its namespaces):
+
+| SDK | How |
+|-----|-----|
+| Go | `dbollo.Options{..., Tag: "stable"}` |
+| Java | `DbolloOptions.builder()....tag("stable")`; Spring Boot: `dbollo.tag=stable` |
+| Node | `DbolloClient.start({ ..., tag: 'stable' })` |
+| Python | `ClientOptions(..., tag="stable")` |
+| HTTP | add `?tag=stable` to fetch, long polling and SSE; an invalid tag name is ignored |
+
+The `tag` field of a returned configuration names the tag that picked the release.
+
+API: `GET .../namespaces/{ns}/tags` lists tags, `PUT .../tags/{tag}` (body `{"releaseId": 12, "comment": "..."}`) creates or moves one, `DELETE .../tags/{tag}` removes it.
+
+Limit: export and import carry only the current release, not the history, so tags are not exported; set them again after an import.
 
 ## Public namespaces and associations
 

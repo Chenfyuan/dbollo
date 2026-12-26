@@ -15,6 +15,7 @@
 - [prompt](#prompt)
 - [model-route](#model-route)
 - [在应用里读取](#在应用里读取)
+- [版本标签](#版本标签)
 - [公共命名空间和关联](#公共命名空间和关联)
 - [接口](#接口)
 - [升级和限制](#升级和限制)
@@ -128,6 +129,34 @@ SDK 不用升级。
 - Node、Python SDK 的 `getDocument` / `get_document` 只认 json 和 yaml，对 `model-route` 会报错，请用上面的 `getContent` 再解析。
 - `flatten`、`as_dict` 和 Spring 属性源目前只展开 properties、json、yaml，这两种格式不会进入合并后的属性表。
 - 直接调客户端接口时，`/v1/configs/...` 返回的 `format` 字段是 `prompt` 或 `model-route`；`/raw` 对 `model-route` 返回 `application/json`，对 `prompt` 返回 properties 文本。
+
+## 版本标签
+
+可以给发布版本打 `stable`、`canary` 这样的标签，客户端按标签取配置。标签适用于所有格式，不只是 AI 配置。
+
+- 在「发布历史」里点某个版本的「打标签」。同名标签已存在时会从原来的版本挪过来。
+- 标签名只能包含小写字母、数字、`_` 和 `-`，以字母开头，最长 32 个字符。
+- 配置了标签的客户端读标签指向的版本，**不受灰度影响**；没配置标签、或者这个命名空间没有这个标签的客户端，照常读线上版本（有灰度时按灰度规则）。
+- 把标签挪回旧版本，配置了这个标签的实例会立即收到推送、改读旧版本，这就是按标签回滚。
+- 移动标签和发布一样受发布窗口、冻结限制（负责人可以紧急发布）。编辑者及以上可以移动和删除标签；**发布需要审批的命名空间只有负责人可以移动标签**，因为移动标签不走审批单。
+- 每次移动都记审计（`release.tag`、`release.untag`），并发 `release.tag` Webhook，载荷的 `message` 是标签名。
+- 集群没有发布过这个命名空间时会读 default 集群，标签也一样读 default 集群的。
+
+SDK 里配置标签（一个客户端只跟一个标签，对它加载的所有命名空间生效）：
+
+| SDK | 写法 |
+|-----|------|
+| Go | `dbollo.Options{..., Tag: "stable"}` |
+| Java | `DbolloOptions.builder()....tag("stable")`；Spring Boot 用 `dbollo.tag=stable` |
+| Node | `DbolloClient.start({ ..., tag: 'stable' })` |
+| Python | `ClientOptions(..., tag="stable")` |
+| HTTP | 拉取、长轮询、SSE 都加 `?tag=stable`；不合法的标签名会被忽略 |
+
+返回的配置里 `tag` 字段写着是哪个标签选中的版本。
+
+接口：`GET .../namespaces/{ns}/tags` 列出标签，`PUT .../tags/{tag}`（请求体 `{"releaseId": 12, "comment": "..."}`）创建或移动，`DELETE .../tags/{tag}` 删除。
+
+限制：导出导入只带当前版本，不带历史版本，所以标签不会导出，导入后需要重新打。
 
 ## 公共命名空间和关联
 

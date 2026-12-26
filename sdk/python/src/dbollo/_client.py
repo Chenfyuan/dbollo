@@ -449,6 +449,8 @@ class DbolloClient:
             q.append(("ip", self._opt.ip))
         if self._opt.labels:
             q.append(("labels", ",".join(self._opt.labels)))
+        if self._opt.tag:
+            q.append(("tag", self._opt.tag))
         return q
 
     def _watch_query(self) -> str:

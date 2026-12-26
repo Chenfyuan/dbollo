@@ -153,6 +153,9 @@ class DbolloOptions:
     """Reported IP for IP gray rules; defaults to the address the server sees."""
     labels: Sequence[str] = ()
     """Gray labels such as ``canary``."""
+    tag: Optional[str] = None
+    """Follow a release tag (e.g. ``stable``) in every namespace that has it;
+    namespaces without the tag serve their normal release."""
     cache_dir: Optional[str] = None
     """Directory for last known configs (shared format with the Go and Java SDKs); None disables it."""
     transport: Transport = Transport.AUTO
@@ -193,6 +196,7 @@ class DbolloOptions:
         object.__setattr__(self, "token", (self.token or "").strip() or None)
         object.__setattr__(self, "instance_id", (self.instance_id or "").strip() or _default_instance_id())
         object.__setattr__(self, "ip", (self.ip or "").strip() or None)
+        object.__setattr__(self, "tag", (self.tag or "").strip() or None)
         if self.cache_dir is not None:
             object.__setattr__(self, "cache_dir", os.fspath(self.cache_dir))
         object.__setattr__(self, "transport", Transport(self.transport))

@@ -1,6 +1,6 @@
 import { ReactNode, useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { ApiError, Change, del, enc, Gate, get, GrayRules, Instance, Issue, isItemFormat, Item, nsPath, Override, post, PublishResult, put, Release, Scope, State } from '../api'
+import { ApiError, Change, del, enc, Gate, get, GrayRules, Instance, Issue, isItemFormat, Item, nsPath, Override, post, PublishResult, put, Release, ReleaseTag, Scope, State } from '../api'
 import { useSession } from '../App'
 import { Banner, CodeBlock, Confirm, copy, DiffView, Empty, Field, FieldGroup, fmtTime, Icon, Issues, kindName, KV, Modal, Tag, timeAgo, useAction, useLoad, useToast } from '../ui'
 import { cn } from '@/lib/utils'
@@ -542,6 +542,9 @@ function History({ s, base, canEdit, onRolledBack }: { s: State; base: string; c
   const [rollback, setRollback] = useState<Release | null>(null)
   const [cmp, setCmp] = useState<number[]>([])
   const [cmpOpen, setCmpOpen] = useState(false)
+  const [tagging, setTagging] = useState<Release | null>(null)
+  const [untag, setUntag] = useState<ReleaseTag | null>(null)
+  const { run } = useAction()
   if (!list.data) return <div className="space-y-3 p-5">{[0, 1, 2].map(i => <Skeleton key={i} className="h-12 rounded-lg" />)}</div>
   if (!list.data.length) return <Empty icon="history" title="还没有发布记录" />
   const toggle = (id: number) => setCmp(c => c.includes(id) ? c.filter(x => x !== id) : [...c.slice(-1), id])
@@ -551,6 +554,21 @@ function History({ s, base, canEdit, onRolledBack }: { s: State; base: string; c
         <span className="text-sm text-muted-foreground">勾选两个版本可以对比；回滚会生成一个新版本，历史不会被改写。</span>
         <Button size="sm" variant="outline" className="ml-auto" disabled={cmp.length !== 2} onClick={() => setCmpOpen(true)}><Icon name="compare" size={13} />对比所选版本</Button>
       </div>
+      {!!s.tags?.length && (
+        <div className="mb-5 rounded-lg border p-3.5">
+          <div className="mb-2 text-sm font-medium">版本标签 <span className="font-normal text-muted-foreground">· 配置了标签的客户端读标签指向的版本，不受灰度影响；把标签挪回旧版本就是回滚</span></div>
+          <div className="flex flex-wrap gap-2">
+            {s.tags.map(t => (
+              <span key={t.name} className="inline-flex items-center gap-2 rounded-md border bg-muted/30 py-1 pl-2.5 pr-1 text-sm">
+                <Icon name="tag" size={13} className="text-indigo-500" /><span className="font-mono font-medium">{t.name}</span>
+                <span className="text-muted-foreground">→ v{t.version}</span>
+                <span className="text-xs text-muted-foreground">{t.updatedBy} · {timeAgo(t.updatedAt)}</span>
+                {canEdit && <Button variant="ghost" size="icon-sm" className="hover:text-destructive" title="删除标签" aria-label={`删除标签 ${t.name}`} onClick={() => setUntag(t)}><Icon name="x" size={13} /></Button>}
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
       <ol className="relative">
         {list.data.map((r, idx) => {
           const last = idx === list.data!.length - 1
@@ -568,9 +586,11 @@ function History({ s, base, canEdit, onRolledBack }: { s: State; base: string; c
                   <span className="font-mono text-sm font-semibold">v{r.version}</span>
                   <Tag tone={kindName[r.kind][1]}>{kindName[r.kind][0]}</Tag>
                   {r.head && <Tag tone="green"><span className="size-1.5 rounded-full bg-emerald-500" />线上</Tag>}
+                  {(s.tags || []).filter(t => t.releaseId === r.id).map(t => <Tag key={t.name} tone="indigo" className="font-mono" title={`标签 ${t.name}：${t.updatedBy} 于 ${fmtTime(t.updatedAt)} 设置${t.comment ? '，' + t.comment : ''}`}><Icon name="tag" size={11} />{t.name}</Tag>)}
                   <span className="min-w-0 truncate text-sm font-medium">{r.title || <span className="font-normal text-muted-foreground">未填写标题</span>}</span>
                   <span className="ml-auto flex items-center gap-1.5">
                     <Button variant="ghost" size="sm" className="h-7 px-2" onClick={() => setOpen(r)}>详情</Button>
+                    {canEdit && <Button variant="ghost" size="sm" className="h-7 px-2" onClick={() => setTagging(r)}><Icon name="tag" size={13} />打标签</Button>}
                     {canEdit && !r.head && r.kind !== 'gray' && <Button variant="outline" size="sm" className="h-7 px-2.5" onClick={() => setRollback(r)}><Icon name="undo" size={13} />回滚到此版本</Button>}
                   </span>
                 </div>
@@ -585,7 +605,42 @@ function History({ s, base, canEdit, onRolledBack }: { s: State; base: string; c
       {open && <ReleaseModal base={base} r={open} onClose={() => setOpen(null)} />}
       {cmpOpen && <CompareModal base={base} ids={[...cmp].sort((a, b) => a - b)} all={list.data} onClose={() => setCmpOpen(false)} />}
       {rollback && <RollbackModal base={base} r={rollback} s={s} onClose={() => setRollback(null)} onDone={() => { onRolledBack(); list.reload() }} />}
+      {tagging && <TagModal base={base} r={tagging} s={s} onClose={() => setTagging(null)} onDone={onRolledBack} />}
+      {untag && <Confirm title={`删除标签 ${untag.name}？`} danger okText="删除标签"
+        body={`配置了 ${untag.name} 标签的客户端会改读线上版本（有灰度时按灰度规则）。`}
+        onOk={() => run(() => del(`${base}/tags/${enc(untag.name)}`), '标签已删除').then(onRolledBack)} onClose={() => setUntag(null)} />}
     </div>
+  )
+}
+
+/** Moves (or creates) a release tag onto release r. */
+function TagModal({ base, r, s, onClose, onDone }: { base: string; r: Release; s: State; onClose: () => void; onDone: () => void }) {
+  const existing = s.tags || []
+  const [name, setName] = useState(existing.find(t => t.releaseId !== r.id)?.name || 'stable')
+  const [comment, setComment] = useState('')
+  const [ov, setOv] = useState<Override>({})
+  const [gate, setGate] = useState(s.gate)
+  const [err, setErr] = useState('')
+  const { busy, run } = useAction()
+  const cur = existing.find(t => t.name === name)
+  const valid = /^[a-z][a-z0-9_-]{0,31}$/.test(name)
+  const save = () => {
+    setErr('')
+    run(() => put(`${base}/tags/${enc(name)}`, { releaseId: r.id, comment, ...ov }), `标签 ${name} 已指向 v${r.version}`)
+      .then(() => { onDone(); onClose() })
+      .catch(e => { if (e instanceof ApiError) { if (e.gate) setGate(e.gate); else setErr(e.message) } })
+  }
+  return (
+    <Modal title={`给 v${r.version} 打标签`} description="SDK 配置了这个标签的实例会立即改读这个版本。" onClose={onClose}
+      footer={<><Button variant="outline" onClick={onClose}>取消</Button><Button disabled={busy || !valid || cur?.releaseId === r.id || gateBlocks(gate, ov)} onClick={save}>{cur ? '移动标签' : '创建标签'}</Button></>}>
+      <Field label="标签" hint={cur ? (cur.releaseId === r.id ? `${name} 已经指向 v${r.version}` : `${name} 现在指向 v${cur.version}，保存后改为 v${r.version}`) : '小写字母、数字、_ 和 -，以字母开头，比如 stable、canary'}>
+        <Input className="font-mono" autoFocus value={name} onChange={e => setName(e.target.value.trim())} list="dbollo-tags" />
+        <datalist id="dbollo-tags">{['stable', 'canary', ...existing.map(t => t.name)].filter((x, i, a) => a.indexOf(x) === i).map(x => <option key={x} value={x} />)}</datalist>
+      </Field>
+      <Field label="说明"><Input value={comment} onChange={e => setComment(e.target.value)} placeholder="可选，比如：线上验证通过" /></Field>
+      <EmergencyFields gate={gate} value={ov} onChange={setOv} />
+      {err && <Banner tone="red" className="mb-0 mt-4">{err}</Banner>}
+    </Modal>
   )
 }
 

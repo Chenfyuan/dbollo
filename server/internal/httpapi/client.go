@@ -17,6 +17,7 @@ import (
 //	ip       client IP (defaults to the connection's address)
 //	labels   comma separated labels used by gray rules
 //	instance stable instance id (pod name, host:pid...) for % gray and instance tracking
+//	tag      release tag to follow (e.g. stable); namespaces without it serve the normal release
 //
 // A client token goes in "Authorization: Bearer dbk_..." (or ?token=).
 func (h *Server) clientRoutes() {
@@ -29,7 +30,11 @@ func (h *Server) clientRoutes() {
 
 func (h *Server) clientInfo(r *http.Request) core.ClientInfo {
 	q := r.URL.Query()
-	return core.ClientInfo{ID: q.Get("instance"), IP: h.clientIP(r), Labels: core.ParseLabels(q.Get("labels"))}
+	ci := core.ClientInfo{ID: q.Get("instance"), IP: h.clientIP(r), Labels: core.ParseLabels(q.Get("labels"))}
+	if t := q.Get("tag"); core.ValidTag(t) {
+		ci.Tag = t
+	}
+	return ci
 }
 
 func clientToken(r *http.Request) string {

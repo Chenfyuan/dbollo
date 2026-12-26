@@ -279,11 +279,13 @@ type Layer struct {
 	ReleaseID int64  `json:"releaseId"`
 	Version   int64  `json:"version"`
 	Gray      bool   `json:"gray"`
+	Tag       string `json:"tag,omitempty"`
 }
 
 type resolved struct {
 	ID, Version int64
 	Gray        bool
+	Tag         string // set when the client's tag picked the release
 	Served      string
 	Format      string
 	Link        string
@@ -310,7 +312,7 @@ func compositeID(pub, own int64) int64 {
 // public layer (with its own gray rules and cluster fallback) is resolved
 // first and the app's override layer is laid over it.
 func (s *Service) resolve(sc Scope, ci ClientInfo) (*resolved, error) {
-	own, og, served, format, err := s.effective(sc, ci)
+	own, og, otag, served, format, err := s.effective(sc, ci)
 	if err != nil {
 		return nil, err
 	}
@@ -318,9 +320,9 @@ func (s *Service) resolve(sc Scope, ci ClientInfo) (*resolved, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := &resolved{own: own, Served: served, Format: format, Link: c.link, home: c}
+	out := &resolved{own: own, Served: served, Format: format, Link: c.link, Tag: otag, home: c}
 	if own != nil {
-		out.Layers = append(out.Layers, Layer{App: sc.App, Cluster: served, ReleaseID: own.ID, Version: own.Version, Gray: og})
+		out.Layers = append(out.Layers, Layer{App: sc.App, Cluster: served, ReleaseID: own.ID, Version: own.Version, Gray: og, Tag: otag})
 	}
 	if c.link == "" {
 		if own != nil {
@@ -328,7 +330,7 @@ func (s *Service) resolve(sc Scope, ci ClientInfo) (*resolved, error) {
 		}
 		return out, nil
 	}
-	pub, pg, pserved, _, err := s.effective(Scope{c.link, sc.Env, sc.Cluster, sc.NS}, ci)
+	pub, pg, ptag, pserved, _, err := s.effective(Scope{c.link, sc.Env, sc.Cluster, sc.NS}, ci)
 	if err != nil && err != ErrNotFound {
 		return nil, err
 	}
@@ -340,7 +342,10 @@ func (s *Service) resolve(sc Scope, ci ClientInfo) (*resolved, error) {
 	if pub != nil {
 		pid = pub.ID
 		out.Version += pub.Version
-		out.Layers = append([]Layer{{App: c.link, Cluster: pserved, ReleaseID: pub.ID, Version: pub.Version, Gray: pg}}, out.Layers...)
+		out.Layers = append([]Layer{{App: c.link, Cluster: pserved, ReleaseID: pub.ID, Version: pub.Version, Gray: pg, Tag: ptag}}, out.Layers...)
+		if out.Tag == "" {
+			out.Tag = ptag
+		}
 		if own == nil {
 			out.Served = pserved
 		}

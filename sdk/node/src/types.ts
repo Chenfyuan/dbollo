@@ -73,6 +73,11 @@ export interface DbolloOptions {
   ip?: string;
   /** Gray labels such as `canary`. */
   labels?: string[];
+  /**
+   * Follow a release tag (e.g. `stable`) in every namespace that has it;
+   * namespaces without the tag serve their normal release.
+   */
+  tag?: string;
   /** Directory for last known configs (same format as the Go, Java and Python SDKs); unset disables it. */
   cacheDir?: string;
   /** `auto` (default): SSE, falling back to long polling when SSE cannot get through. */
@@ -108,6 +113,7 @@ export interface ResolvedOptions {
   readonly instanceId: string;
   readonly ip: string | undefined;
   readonly labels: readonly string[];
+  readonly tag: string | undefined;
   readonly cacheDir: string | undefined;
   readonly transport: Transport;
   readonly requestTimeoutMs: number;

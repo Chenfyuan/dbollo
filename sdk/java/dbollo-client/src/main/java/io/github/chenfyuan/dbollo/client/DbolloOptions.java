@@ -25,6 +25,7 @@ public final class DbolloOptions {
     private final String instanceId;
     private final String ip;
     private final List<String> labels;
+    private final String tag;
     private final Path cacheDir;
     private final Transport transport;
     private final Duration connectTimeout;
@@ -66,6 +67,7 @@ public final class DbolloOptions {
             }
         }
         this.labels = List.copyOf(ls);
+        this.tag = isBlank(b.tag) ? null : b.tag.trim();
         this.cacheDir = b.cacheDir;
         this.transport = Objects.requireNonNull(b.transport, "transport");
         this.connectTimeout = positive(b.connectTimeout, "connectTimeout");
@@ -120,6 +122,8 @@ public final class DbolloOptions {
     public String instanceId() { return instanceId; }
     public String ip() { return ip; }
     public List<String> labels() { return labels; }
+    /** Release tag to follow, or null. */
+    public String tag() { return tag; }
     public Path cacheDir() { return cacheDir; }
     public Transport transport() { return transport; }
     public Duration connectTimeout() { return connectTimeout; }
@@ -135,7 +139,7 @@ public final class DbolloOptions {
     @Override
     public String toString() {
         return "DbolloOptions{server=" + server + ", app=" + app + ", env=" + env + ", cluster=" + cluster
-                + ", namespaces=" + namespaces + ", instanceId=" + instanceId + ", labels=" + labels
+                + ", namespaces=" + namespaces + ", instanceId=" + instanceId + ", labels=" + labels + ", tag=" + tag
                 + ", token=" + (token == null ? "none" : "***") + ", cacheDir=" + cacheDir
                 + ", transport=" + transport + "}";
     }
@@ -151,6 +155,7 @@ public final class DbolloOptions {
         private String instanceId;
         private String ip;
         private final List<String> labels = new ArrayList<>();
+        private String tag;
         private Path cacheDir;
         private Transport transport = Transport.AUTO;
         private Duration connectTimeout = Duration.ofSeconds(5);
@@ -194,6 +199,11 @@ public final class DbolloOptions {
             this.labels.addAll(labels);
             return this;
         }
+        /**
+         * Follow a release tag (e.g. {@code stable}) in every namespace that has it;
+         * namespaces without the tag serve their normal release.
+         */
+        public Builder tag(String tag) { this.tag = tag; return this; }
         /** Directory for last known configs; the client starts from it when the server is down. Null disables. */
         public Builder cacheDir(Path cacheDir) { this.cacheDir = cacheDir; return this; }
         public Builder transport(Transport transport) { this.transport = transport; return this; }

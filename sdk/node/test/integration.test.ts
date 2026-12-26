@@ -190,6 +190,28 @@ describe('against a real Dbollo server', { skip: bin.skip }, () => {
     }
   });
 
+  test('follows a release tag and its moves', async () => {
+    await server.createApp('tagged', 'off');
+    await server.setItem('tagged', 'DEV', 'application', 'model', 'small');
+    const v1 = await server.publish('tagged', 'DEV', 'application');
+    await server.setItem('tagged', 'DEV', 'application', 'model', 'large');
+    const v2 = await server.publish('tagged', 'DEV', 'application');
+    await server.setTag('tagged', 'DEV', 'application', 'stable', v1);
+    const tagged = await DbolloClient.start({ server: server.url, app: 'tagged', env: 'DEV', tag: 'stable', logger: quietLogger });
+    const plain = await DbolloClient.start({ server: server.url, app: 'tagged', env: 'DEV', logger: quietLogger });
+    try {
+      assert.equal(tagged.get('application', 'model'), 'small');
+      assert.equal(plain.get('application', 'model'), 'large');
+      await until(() => tagged.connected, 'connected', WAIT);
+      // moving the tag pushes the new release to tagged clients only
+      await server.setTag('tagged', 'DEV', 'application', 'stable', v2);
+      await until(() => tagged.get('application', 'model') === 'large', 'tag move delivered', WAIT);
+    } finally {
+      await tagged.close();
+      await plain.close();
+    }
+  });
+
   test('warn mode serves tokenless clients and logs once', async () => {
     await server.createApp('watched', 'warn');
     await server.setItem('watched', 'DEV', 'application', 'k', 'v');

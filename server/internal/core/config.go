@@ -545,6 +545,7 @@ type State struct {
 	Schedule       *Schedule         `json:"schedule"`            // pending scheduled release
 	Gate           *Gate             `json:"gate"`                // whether a release may go out now
 	Rollout        *Rollout          `json:"rollout,omitempty"`   // metric gate watch / automatic rollout of the gray
+	Tags           []Tag             `json:"tags"`                // release tags of this scope
 	Extra          map[string]string `json:"-"`
 }
 
@@ -632,6 +633,9 @@ func (s *Service) NamespaceState(p *Principal, sc Scope) (*State, error) {
 	st.Rollout, _ = s.rolloutForGray(s.DB, st.Gray)
 	st.PendingRequest, _ = s.openRequest(sc)
 	st.Schedule, _ = s.pendingSchedule(sc)
+	if st.Tags, err = s.tagsQ(s.DB, sc); err != nil {
+		return nil, err
+	}
 	if st.Gate, err = s.gateAt(p, sc, s.now()); err != nil {
 		return nil, err
 	}

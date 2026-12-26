@@ -45,6 +45,8 @@ public class DbolloProperties {
 
     /** Gray-release labels of this instance, for example {@code canary}. */
     private List<String> labels = new ArrayList<>();
+    /** Release tag to follow, for example {@code stable}; namespaces without it serve their normal release. */
+    private String tag;
 
     /** Instance id reported to the server. Defaults to hostname-pid. */
     private String instanceId;
@@ -98,6 +100,8 @@ public class DbolloProperties {
     public void setToken(String token) { this.token = token; }
     public List<String> getLabels() { return labels; }
     public void setLabels(List<String> labels) { this.labels = labels; }
+    public String getTag() { return tag; }
+    public void setTag(String tag) { this.tag = tag; }
     public String getInstanceId() { return instanceId; }
     public void setInstanceId(String instanceId) { this.instanceId = instanceId; }
     public String getIp() { return ip; }

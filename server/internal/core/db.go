@@ -59,6 +59,8 @@ var migrations = []func(tx *sql.Tx) error{
 		}
 		return nil
 	},
+	// 4: release tags (v2.0); the table itself is in the schema above
+	func(tx *sql.Tx) error { return nil },
 }
 
 // userColumns were added to users in v1.3 (SQLite types; see dbx.go for
@@ -162,6 +164,11 @@ CREATE INDEX IF NOT EXISTS idx_releases_scope ON releases(app_id, env, cluster, 
 CREATE TABLE IF NOT EXISTS heads(
   app_id TEXT NOT NULL, env TEXT NOT NULL, cluster TEXT NOT NULL, ns TEXT NOT NULL, release_id INTEGER NOT NULL,
   PRIMARY KEY(app_id, env, cluster, ns),
+  FOREIGN KEY(app_id) REFERENCES apps(id) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS release_tags(
+  app_id TEXT NOT NULL, env TEXT NOT NULL, cluster TEXT NOT NULL, ns TEXT NOT NULL, tag TEXT NOT NULL,
+  release_id INTEGER NOT NULL, comment TEXT NOT NULL DEFAULT '', updated_by TEXT NOT NULL, updated_at TEXT NOT NULL,
+  PRIMARY KEY(app_id, env, cluster, ns, tag),
   FOREIGN KEY(app_id) REFERENCES apps(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS grays(
   id INTEGER PRIMARY KEY AUTOINCREMENT, app_id TEXT NOT NULL, env TEXT NOT NULL, cluster TEXT NOT NULL, ns TEXT NOT NULL,

@@ -19,6 +19,9 @@ type ClientInfo struct {
 	ID     string   `json:"id"`
 	IP     string   `json:"ip"`
 	Labels []string `json:"labels"`
+	// Tag asks for the release behind a release tag (e.g. "stable"). When
+	// the namespace has no such tag the client gets the normal release.
+	Tag string `json:"tag,omitempty"`
 	// Anonymous: the request had no valid client token for its app. The
 	// console flags such instances so owners can find them before they
 	// switch client auth to enforce.
@@ -31,6 +34,8 @@ type nsCache struct {
 	head    *Release
 	gray    *Gray
 	grayRel *Release
+	// tags maps release tags of this scope to their releases
+	tags map[string]*Release
 
 	loadedAt time.Time
 
@@ -105,6 +110,9 @@ func (s *Service) readCache(sc Scope, gen int64) (*nsCache, error) {
 			return nil, err
 		}
 	}
+	if c.tags, err = s.tagReleases(s.DB, sc); err != nil {
+		return nil, err
+	}
 	c.loadedAt = time.Now()
 	// don't keep what we read if the namespace changed meanwhile: the
 	// change's invalidation may have run before our read finished
@@ -116,10 +124,11 @@ func (s *Service) readCache(sc Scope, gen int64) (*nsCache, error) {
 	return c, nil
 }
 
-// effective picks the release a client should see: the gray release when
-// the client matches the rules, otherwise the head. A cluster with nothing
-// published falls back to the "default" cluster, as in Apollo.
-func (s *Service) effective(sc Scope, ci ClientInfo) (*Release, bool, string, string, error) {
+// effective picks the release a client should see: the release behind the
+// tag the client asked for when the scope has it, else the gray release
+// when the client matches the rules, otherwise the head. A cluster with
+// nothing published falls back to the "default" cluster, as in Apollo.
+func (s *Service) effective(sc Scope, ci ClientInfo) (*Release, bool, string, string, string, error) {
 	clusters := []string{sc.Cluster}
 	if sc.Cluster != "default" {
 		clusters = append(clusters, "default")
@@ -130,30 +139,38 @@ func (s *Service) effective(sc Scope, ci ClientInfo) (*Release, bool, string, st
 		x.Cluster = cl
 		c, err := s.loadCache(x)
 		if err != nil {
-			return nil, false, "", "", err
+			return nil, false, "", "", "", err
 		}
 		format = c.format
+		if ci.Tag != "" {
+			if r := c.tags[ci.Tag]; r != nil {
+				return r, false, ci.Tag, cl, format, nil
+			}
+		}
 		if c.gray != nil && c.grayRel != nil && c.gray.Rules.Match(ci) {
-			return c.grayRel, true, cl, format, nil
+			return c.grayRel, true, "", cl, format, nil
 		}
 		if c.head != nil {
-			return c.head, false, cl, format, nil
+			return c.head, false, "", cl, format, nil
 		}
 	}
-	return nil, false, sc.Cluster, format, nil
+	return nil, false, "", sc.Cluster, format, nil
 }
 
 // ClientConfig is what /v1/configs returns.
 type ClientConfig struct {
-	App            string            `json:"app"`
-	Env            string            `json:"env"`
-	Cluster        string            `json:"cluster"`
-	Namespace      string            `json:"namespace"`
-	Format         string            `json:"format"`
-	ReleaseID      int64             `json:"releaseId"`
-	Version        int64             `json:"version"`
-	Checksum       string            `json:"checksum"`
-	Gray           bool              `json:"gray"`
+	App       string `json:"app"`
+	Env       string `json:"env"`
+	Cluster   string `json:"cluster"`
+	Namespace string `json:"namespace"`
+	Format    string `json:"format"`
+	ReleaseID int64  `json:"releaseId"`
+	Version   int64  `json:"version"`
+	Checksum  string `json:"checksum"`
+	Gray      bool   `json:"gray"`
+	// Tag is the release tag that picked this release, when the client
+	// asked for one and the namespace has it.
+	Tag            string            `json:"tag,omitempty"`
 	Configurations map[string]string `json:"configurations"`
 	Redacted       []string          `json:"redacted,omitempty"`
 	// Layers is set for an associated public namespace: the public layer
@@ -185,7 +202,7 @@ func (s *Service) clientConfig(sc Scope, r *resolved, authorized bool) (*ClientC
 		return nil, err
 	}
 	out := &ClientConfig{App: sc.App, Env: sc.Env, Cluster: r.Served, Namespace: sc.NS, Format: r.Format,
-		ReleaseID: r.ID, Version: r.Version, Checksum: checksum, Gray: r.Gray, Configurations: cfg, Redacted: redacted}
+		ReleaseID: r.ID, Version: r.Version, Checksum: checksum, Gray: r.Gray, Tag: r.Tag, Configurations: cfg, Redacted: redacted}
 	if r.Link != "" {
 		out.Layers = r.Layers
 	}
@@ -213,21 +230,21 @@ type Fetched struct {
 // master key is fixed for the life of the process, so equal keys mean
 // byte-identical responses, on every replica.
 type layerKey struct {
-	cluster       string
+	cluster, tag  string
 	id, version   int64
 	gray, present bool
 }
 
 type fetchKey struct {
-	served, format, link string
-	pub, own             layerKey
-	gray, authorized     bool
+	served, format, link, tag string
+	pub, own                  layerKey
+	gray, authorized          bool
 }
 
 func (r *resolved) fetchKey(authorized bool) fetchKey {
-	k := fetchKey{served: r.Served, format: r.Format, link: r.Link, gray: r.Gray, authorized: authorized}
+	k := fetchKey{served: r.Served, format: r.Format, link: r.Link, tag: r.Tag, gray: r.Gray, authorized: authorized}
 	layer := func(l Layer) layerKey {
-		return layerKey{cluster: l.Cluster, id: l.ReleaseID, version: l.Version, gray: l.Gray, present: true}
+		return layerKey{cluster: l.Cluster, id: l.ReleaseID, version: l.Version, gray: l.Gray, tag: l.Tag, present: true}
 	}
 	i := 0
 	if r.pub != nil {
@@ -310,6 +327,7 @@ type Notification struct {
 	ReleaseID int64  `json:"releaseId"`
 	Version   int64  `json:"version"`
 	Gray      bool   `json:"gray"`
+	Tag       string `json:"tag,omitempty"`
 }
 
 // Changed compares the client's known release ids with what it should
@@ -332,7 +350,7 @@ func (s *Service) Changed(app, env, cluster string, ci ClientInfo, known map[str
 		}
 		s.touchLayers(sc, ci, r, true)
 		if r.ID != known[ns] {
-			out = append(out, Notification{Namespace: ns, ReleaseID: r.ID, Version: r.Version, Gray: r.Gray})
+			out = append(out, Notification{Namespace: ns, ReleaseID: r.ID, Version: r.Version, Gray: r.Gray, Tag: r.Tag})
 		}
 	}
 	return out, nil
