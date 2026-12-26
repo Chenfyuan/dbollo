@@ -1135,7 +1135,7 @@ func (s *Service) CreateNamespace(p *Principal, n Namespace) error {
 	if !formats.Valid(n.Format) {
 		return bad("不支持的格式 %s", n.Format)
 	}
-	if _, err := formats.CompileSchema(n.Schema); err != nil {
+	if err := formats.CheckSchema(n.Format, n.Schema); err != nil {
 		return bad("%v", err)
 	}
 	n.LinkApp = ""
@@ -1161,12 +1161,12 @@ func (s *Service) UpdateNamespace(p *Principal, n Namespace) error {
 	if err := s.need(p, n.App, RoleOwner); err != nil {
 		return err
 	}
-	if _, err := formats.CompileSchema(n.Schema); err != nil {
-		return bad("%v", err)
-	}
 	cur, err := s.namespace(n.App, n.Name)
 	if err != nil {
 		return err
+	}
+	if err := formats.CheckSchema(cur.Format, n.Schema); err != nil {
+		return bad("%v", err)
 	}
 	if n.Public != cur.Public {
 		if cur.LinkApp != "" {

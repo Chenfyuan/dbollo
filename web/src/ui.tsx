@@ -211,6 +211,60 @@ export function Issues({ issues }: { issues: Issue[] }) {
   )
 }
 
+export type DiffLine = { type: 'same' | 'added' | 'deleted'; text: string }
+
+/**
+ * Line diff of two texts (longest common subsequence), for long values such
+ * as prompts and documents. Inputs beyond a few thousand lines fall back to
+ * "all old lines deleted, all new lines added" to keep the console fast.
+ */
+export function lineDiff(a: string, b: string): DiffLine[] {
+  const x = a.split('\n'), y = b.split('\n')
+  let start = 0
+  while (start < x.length && start < y.length && x[start] === y[start]) start++
+  let ex = x.length, ey = y.length
+  while (ex > start && ey > start && x[ex - 1] === y[ey - 1]) { ex--; ey-- }
+  const mx = x.slice(start, ex), my = y.slice(start, ey)
+  const mid: DiffLine[] = []
+  if (mx.length * my.length > 4_000_000) {
+    mx.forEach(t => mid.push({ type: 'deleted', text: t }))
+    my.forEach(t => mid.push({ type: 'added', text: t }))
+  } else {
+    const n = mx.length, m = my.length
+    const dp = Array.from({ length: n + 1 }, () => new Uint32Array(m + 1))
+    for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) dp[i][j] = mx[i] === my[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1])
+    let i = 0, j = 0
+    while (i < n || j < m) {
+      if (i < n && j < m && mx[i] === my[j]) { mid.push({ type: 'same', text: mx[i] }); i++; j++ }
+      else if (i < n && (j === m || dp[i + 1][j] >= dp[i][j + 1])) { mid.push({ type: 'deleted', text: mx[i] }); i++ }
+      else { mid.push({ type: 'added', text: my[j] }); j++ }
+    }
+  }
+  return [...x.slice(0, start).map(t => ({ type: 'same' as const, text: t })), ...mid, ...x.slice(ex).map(t => ({ type: 'same' as const, text: t }))]
+}
+
+/** Collapses unchanged runs longer than 2×context lines into a marker (null). */
+export function foldContext(lines: DiffLine[], context = 2): (DiffLine | null)[] {
+  const keep = lines.map(() => false)
+  lines.forEach((l, i) => { if (l.type !== 'same') for (let k = Math.max(0, i - context); k <= Math.min(lines.length - 1, i + context); k++) keep[k] = true })
+  const out: (DiffLine | null)[] = []
+  lines.forEach((l, i) => { if (keep[i]) out.push(l); else if (out[out.length - 1] !== null) out.push(null) })
+  return out
+}
+
+function LineDiff({ old, now }: { old: string; now: string }) {
+  const lines = foldContext(lineDiff(old, now))
+  return (
+    <div className="-mx-1">
+      {lines.map((l, i) => l === null
+        ? <div key={i} className="px-1 text-muted-foreground/70">⋯</div>
+        : <div key={i} className={cn('px-1', l.type === 'added' && 'bg-emerald-100/70 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300', l.type === 'deleted' && 'bg-red-100/70 text-red-700 line-through decoration-red-400/60 dark:bg-red-900/40 dark:text-red-300')}>
+          <span className="mr-2 select-none text-muted-foreground/70">{l.type === 'added' ? '+' : l.type === 'deleted' ? '−' : ' '}</span>{l.text || ' '}
+        </div>)}
+    </div>
+  )
+}
+
 export function DiffView({ changes, emptyText = '没有差异' }: { changes: Change[]; emptyText?: string }) {
   if (!changes.length) return <div className="py-3 text-sm text-muted-foreground">{emptyText}</div>
   const sig = { added: '+', deleted: '−', modified: '~' }
@@ -226,7 +280,8 @@ export function DiffView({ changes, emptyText = '没有差异' }: { changes: Cha
           <div className="sig py-2 text-center font-bold">{sig[c.type]}</div>
           <div className="break-all py-2 pr-3 font-semibold">{c.key}{c.secret && <span title="加密配置"><Icon name="lock" size={12} className="ml-1 inline text-muted-foreground" /></span>}</div>
           <div className="whitespace-pre-wrap break-all py-2 pr-3">
-            {c.type === 'modified' ? <><del className="text-red-600/80 dark:text-red-400/80">{c.old}</del>{'\n'}<ins className="text-emerald-700 no-underline dark:text-emerald-400">{c.new}</ins></>
+            {c.type === 'modified' && !c.secret && ((c.old || '').includes('\n') || (c.new || '').includes('\n')) ? <LineDiff old={c.old || ''} now={c.new || ''} />
+              : c.type === 'modified' ? <><del className="text-red-600/80 dark:text-red-400/80">{c.old}</del>{'\n'}<ins className="text-emerald-700 no-underline dark:text-emerald-400">{c.new}</ins></>
               : c.type === 'added' ? <ins className="text-emerald-700 no-underline dark:text-emerald-400">{c.new}</ins> : <del className="text-red-600/80 dark:text-red-400/80">{c.old}</del>}
           </div>
         </div>

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
-import { App, enc, Env, get, Namespace, post, PublicNamespace } from '../api'
+import { App, enc, Env, get, isItemFormat, Namespace, post, PublicNamespace } from '../api'
 import { Topbar } from '../App'
 import { AppIcon, Content, Empty, Field, FieldGroup, Icon, Modal, PageHeader, roleName, Segmented, Tag, useAction, useLoad } from '../ui'
 import NamespacePanel from './NamespacePanel'
@@ -85,7 +85,7 @@ export default function AppPage() {
                   <button key={n.name} type="button" onClick={() => set('ns', n.name)} aria-current={on ? 'page' : undefined}
                     className={cn('flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-sm transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
                       on ? 'bg-accent font-medium text-accent-foreground' : 'text-foreground/80')}>
-                    <Icon name={n.format === 'properties' ? 'list' : 'code'} size={15} className={cn('shrink-0', on ? 'text-foreground' : 'text-muted-foreground')} />
+                    <Icon name={isItemFormat(n.format) ? 'list' : 'code'} size={15} className={cn('shrink-0', on ? 'text-foreground' : 'text-muted-foreground')} />
                     <span className="min-w-0 flex-1 truncate">{n.name}</span>
                     {n.requireApproval && <span title="发布需要审批" className="text-muted-foreground"><Icon name="check" size={12} /></span>}
                     {n.public && <Tag tone="blue" className="px-1.5 py-0 text-[10.5px]" title="其他应用可以关联并覆盖">公共</Tag>}
@@ -108,6 +108,15 @@ export default function AppPage() {
   )
 }
 
+const formatHint: Record<string, string> = {
+  properties: 'properties 按 key 逐条管理。',
+  json: 'json 作为整篇文档编辑，发布前检查语法。',
+  yaml: 'yaml 作为整篇文档编辑，发布前检查语法。',
+  text: 'text 作为整篇文本编辑，不做检查。',
+  prompt: '每个 key 是一段 Prompt 模板，可以用 {{变量}}。变量要在命名空间设置里声明，用到未声明的变量不能发布。',
+  'model-route': '模型路由 JSON：model、temperature、maxTokens、timeoutMs、fallbackModels、tools 等，发布前按内置 Schema 检查，也可以在设置里加自己的约束。',
+}
+
 function CreateNamespace({ app, onClose, onDone }: { app: string; onClose: () => void; onDone: (n: string) => void }) {
   const [f, setF] = useState({ name: '', format: 'properties', description: '', public: false })
   const { busy, run } = useAction()
@@ -115,8 +124,12 @@ function CreateNamespace({ app, onClose, onDone }: { app: string; onClose: () =>
     <Modal title="新建命名空间" onClose={onClose} footer={<><Button variant="outline" onClick={onClose}>取消</Button>
       <Button disabled={busy || !f.name} onClick={() => run(() => post(`/api/apps/${enc(app)}/namespaces`, f), '命名空间已创建').then(() => { onDone(f.name); onClose() }).catch(() => {})}>创建</Button></>}>
       <Field label="名称"><Input className="font-mono" autoFocus placeholder="datasource" value={f.name} onChange={e => setF({ ...f, name: e.target.value.trim() })} /></Field>
-      <FieldGroup label="格式" hint="properties 按 key 逐条管理；json / yaml / text 作为整篇文档编辑，json 和 yaml 发布前会检查语法。">
+      <FieldGroup label="格式" hint={formatHint[f.format]}>
         <div><Segmented value={f.format} onChange={x => setF({ ...f, format: x })} options={['properties', 'json', 'yaml', 'text'].map(x => [x, <span className="font-mono text-[13px]">{x}</span>] as const)} /></div>
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <span className="text-xs text-muted-foreground">AI 配置</span>
+          <Segmented size="sm" value={f.format} onChange={x => setF({ ...f, format: x })} options={['prompt', 'model-route'].map(x => [x, <span className="font-mono">{x}</span>] as const)} />
+        </div>
       </FieldGroup>
       <Field label="描述"><Input value={f.description} onChange={e => setF({ ...f, description: e.target.value })} /></Field>
       <FieldGroup className="mb-0" hint="其他应用可以关联它，并按应用覆盖部分配置。公共命名空间的名称在整个实例里唯一，建议加前缀，比如 common.redis。">

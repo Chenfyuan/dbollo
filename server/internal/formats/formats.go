@@ -1,7 +1,8 @@
 // Package formats parses, validates and diffs configuration content.
 //
-// A namespace is either "properties" (a set of key/value items) or a
-// document format (json, yaml, text) whose whole body is kept under the
+// A namespace is either an item format ("properties", or "prompt" whose
+// values are prompt templates) or a document format (json, yaml, text,
+// model-route) whose whole body is kept under the
 // single key "content", the same convention Apollo uses so that releases,
 // diffs and the client protocol can treat every namespace as a flat map.
 package formats
@@ -34,7 +35,7 @@ const (
 // Valid reports whether f is a supported format.
 func Valid(f string) bool {
 	switch f {
-	case Properties, JSON, YAML, Text:
+	case Properties, JSON, YAML, Text, Prompt, ModelRoute:
 		return true
 	}
 	return false
@@ -62,7 +63,7 @@ func (i Issue) Error() string {
 // validation. Properties become an object; numeric and boolean looking
 // values are coerced so a schema can say {"type":"integer"}.
 func ToObject(format string, items map[string]string) (any, []Issue) {
-	switch format {
+	switch Base(format) {
 	case Properties:
 		obj := map[string]any{}
 		for k, v := range items {
@@ -176,6 +177,9 @@ func CompileSchema(schema string) (*jsonschema.Schema, error) {
 // Validate parses content in its format and, when schema is set, checks it
 // against the JSON Schema. It returns every problem found.
 func Validate(format string, items map[string]string, schema string) []Issue {
+	if format == Prompt {
+		return ValidatePrompt(items, schema)
+	}
 	if format == Properties {
 		var issues []Issue
 		for k := range items {
@@ -191,20 +195,16 @@ func Validate(format string, items map[string]string, schema string) []Issue {
 	if len(issues) > 0 {
 		return issues
 	}
+	if format == ModelRoute {
+		if issues := validateRoute(obj); len(issues) > 0 {
+			return issues
+		}
+	}
 	s, err := CompileSchema(schema)
 	if err != nil {
 		return []Issue{{Message: err.Error()}}
 	}
-	if s == nil {
-		return nil
-	}
-	if err := s.Validate(toJSONCompatible(obj)); err != nil {
-		if ve, ok := err.(*jsonschema.ValidationError); ok {
-			return flatten(ve)
-		}
-		return []Issue{{Message: err.Error()}}
-	}
-	return nil
+	return schemaIssues(s, obj)
 }
 
 // jsonschema/v6 expects values as produced by encoding/json with numbers as
@@ -229,7 +229,7 @@ func flatten(ve *jsonschema.ValidationError) []Issue {
 	walk = func(e *jsonschema.ValidationError) {
 		if len(e.Causes) == 0 {
 			path := "/" + strings.Join(e.InstanceLocation, "/")
-			out = append(out, Issue{Path: path, Message: e.ErrorKind.LocalizedString(printer)})
+			out = append(out, Issue{Path: path, Message: schemaMessage(e.ErrorKind)})
 			return
 		}
 		for _, c := range e.Causes {
@@ -274,7 +274,7 @@ func Diff(oldM, newM map[string]string) []Change {
 // Render turns namespace content into its file form, e.g. for the
 // /raw client endpoint or for downloading.
 func Render(format string, items map[string]string) string {
-	if format != Properties {
+	if IsDocument(format) {
 		return items[ContentKey]
 	}
 	keys := make([]string, 0, len(items))

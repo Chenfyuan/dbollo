@@ -353,7 +353,7 @@ func (h *Server) routes() {
 			return
 		}
 		items := map[string]string{formats.ContentKey: in.Content}
-		if in.Format == formats.Properties {
+		if !formats.IsDocument(in.Format) {
 			var iss []formats.Issue
 			items, iss = formats.ParseProperties(in.Content)
 			if len(iss) > 0 {

@@ -10,7 +10,9 @@ export type ClientAuthMode = 'off' | 'warn' | 'enforce'
 export interface App { id: string; name: string; description: string; owner: string; clientAuth: boolean; clientAuthMode: ClientAuthMode; clientAuthEffective: ClientAuthMode; anonymousClients: number; createdAt: string; role?: string; namespaces: number; envRoles?: Record<string, string> }
 export interface ClientAuthPolicy { default: ClientAuthMode; min: ClientAuthMode }
 export interface Namespace { app: string; name: string; format: Format; description: string; schema: string; requireApproval: boolean; createdAt: string; public?: boolean; linkApp?: string }
-export type Format = 'properties' | 'json' | 'yaml' | 'text'
+export type Format = 'properties' | 'json' | 'yaml' | 'text' | 'prompt' | 'model-route'
+/** Item formats are edited key by key; the others keep one document under `content`. */
+export const isItemFormat = (f: string) => f === 'properties' || f === 'prompt'
 export interface Scope { app: string; env: string; cluster: string; namespace: string }
 export interface Item { key: string; value: string; comment: string; secret: boolean; updatedBy: string; updatedAt: string }
 export interface Change { key: string; type: 'added' | 'modified' | 'deleted'; old?: string; new?: string; secret?: boolean }

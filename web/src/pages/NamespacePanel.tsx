@@ -1,6 +1,6 @@
 import { ReactNode, useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { ApiError, Change, del, enc, Gate, get, GrayRules, Instance, Issue, Item, nsPath, Override, post, PublishResult, put, Release, Scope, State } from '../api'
+import { ApiError, Change, del, enc, Gate, get, GrayRules, Instance, Issue, isItemFormat, Item, nsPath, Override, post, PublishResult, put, Release, Scope, State } from '../api'
 import { useSession } from '../App'
 import { Banner, CodeBlock, Confirm, copy, DiffView, Empty, Field, FieldGroup, fmtTime, Icon, Issues, kindName, KV, Modal, Tag, timeAgo, useAction, useLoad, useToast } from '../ui'
 import { cn } from '@/lib/utils'
@@ -29,7 +29,7 @@ export default function NamespacePanel({ scope, onNamespaceChanged }: { scope: S
   if (st.error) return <Card><Empty icon="alert" title={st.error} /></Card>
   if (!s) return <Skeleton className="h-[320px] rounded-xl" />
   const canEdit = s.role === 'owner' || s.role === 'editor'
-  const isDoc = s.namespace.format !== 'properties'
+  const isDoc = !isItemFormat(s.namespace.format)
   const reload = () => { st.reload(); refreshCounts() }
 
   return (
@@ -62,7 +62,7 @@ export default function NamespacePanel({ scope, onNamespaceChanged }: { scope: S
               <Tag className="font-mono">{s.namespace.format}</Tag>
               {s.namespace.public && <Tag tone="blue">公共</Tag>}
               {s.namespace.linkApp && <Tag tone="indigo">关联 {s.namespace.linkApp}</Tag>}
-              {s.namespace.schema && <Tag tone="blue">Schema 校验</Tag>}
+              {s.namespace.schema && <Tag tone="blue">{s.namespace.format === 'prompt' ? '已声明变量' : 'Schema 校验'}</Tag>}
               {s.namespace.requireApproval && <Tag tone="indigo">发布需审批</Tag>}
               {s.envProtected && <Tag tone="amber">受保护环境</Tag>}
             </div>
@@ -175,7 +175,7 @@ function ItemsTable({ s, base, canEdit, onChanged }: { s: State; base: string; c
       </div>
       {s.issues.length > 0 && <div className="px-5 pt-4"><Issues issues={s.issues} /></div>}
       {s.items.length === 0 && !deleted.length && !inherited.length ? (
-        <Empty icon="edit" title="还没有配置">{canEdit ? '点击「新增配置」添加第一项，或用文本编辑一次粘贴多行 properties。' : ''}</Empty>
+        <Empty icon="edit" title="还没有配置">{canEdit ? (s.namespace.format === 'prompt' ? '点击「新增配置」添加第一段 Prompt 模板，key 是模板名，值里可以用 {{变量}}。' : '点击「新增配置」添加第一项，或用文本编辑一次粘贴多行 properties。') : ''}</Empty>
       ) : (
         <Table>
           <TableHeader>
@@ -203,6 +203,7 @@ function ItemsTable({ s, base, canEdit, onChanged }: { s: State; base: string; c
                         {canEdit && <Button variant="ghost" size="sm" className="h-7 px-2 font-sans text-muted-foreground" onClick={() => reveal(i.key)} title="查看会记入审计日志"><Icon name="eye" size={13} />{revealed[i.key] !== undefined ? '隐藏' : '查看'}</Button>}
                       </div>
                     ) : <div className="whitespace-pre-wrap break-all font-mono text-[13px]">{i.value || <EmptyStr />}</div>}
+                    {s.namespace.format === 'prompt' && !i.secret && promptVars(i.value).length > 0 && <div className="mt-1.5 flex flex-wrap items-center gap-1 text-xs text-muted-foreground">变量{promptVars(i.value).map(v => <code key={v} className="rounded bg-muted px-1 font-mono">{v}</code>)}</div>}
                     {c?.type === 'modified' && !i.secret && <div className="mt-1 whitespace-pre-wrap break-all font-mono text-xs text-muted-foreground">线上：<del className="decoration-red-500/60">{c.old}</del></div>}
                   </TableCell>
                   <TableCell className="text-[13px] text-muted-foreground">{i.comment}</TableCell>
@@ -247,14 +248,14 @@ function ItemsTable({ s, base, canEdit, onChanged }: { s: State; base: string; c
           </TableBody>
         </Table>
       )}
-      {editing && <ItemModal base={base} item={editing === 'new' ? null : editing} override={editing !== 'new' && (editing as any).inherit} onClose={() => setEditing(null)} onSaved={onChanged} />}
+      {editing && <ItemModal base={base} prompt={s.namespace.format === 'prompt'} item={editing === 'new' ? null : editing} override={editing !== 'new' && (editing as any).inherit} onClose={() => setEditing(null)} onSaved={onChanged} />}
       {deleting && <Confirm title={`删除 ${deleting}？`} body="删除会先进入草稿，发布后客户端才会看不到这个 key。" danger okText="删除"
         onOk={() => run(() => del(`${base}/items/${enc(deleting)}`)).then(onChanged)} onClose={() => setDeleting(null)} />}
     </>
   )
 }
 
-function ItemModal({ base, item, override, onClose, onSaved }: { base: string; item: Item | null; override?: boolean; onClose: () => void; onSaved: () => void }) {
+function ItemModal({ base, item, override, prompt, onClose, onSaved }: { base: string; item: Item | null; override?: boolean; prompt?: boolean; onClose: () => void; onSaved: () => void }) {
   const [key, setKey] = useState(item?.key || '')
   const [value, setValue] = useState(item && !item.secret ? item.value : '')
   const [comment, setComment] = useState(item?.comment || '')
@@ -270,11 +271,11 @@ function ItemModal({ base, item, override, onClose, onSaved }: { base: string; i
     } catch (e) { if (e instanceof ApiError) setErr(e.message) }
   }
   return (
-    <Modal title={override ? '覆盖公共配置' : item ? '编辑配置' : '新增配置'} description="修改先保存在草稿里，点击「发布」后才会推送给客户端。" onClose={onClose}
+    <Modal wide={prompt} title={override ? '覆盖公共配置' : item ? (prompt ? '编辑 Prompt 模板' : '编辑配置') : (prompt ? '新增 Prompt 模板' : '新增配置')} description="修改先保存在草稿里，点击「发布」后才会推送给客户端。" onClose={onClose}
       footer={<><Button variant="outline" onClick={onClose}>取消</Button><Button disabled={busy || !key} onClick={save}>保存到草稿</Button></>}>
-      <Field label="Key"><Input className="font-mono" autoFocus={!item} disabled={!!item} value={key} onChange={e => setKey(e.target.value.trim())} placeholder="spring.datasource.url" /></Field>
-      <Field label="Value">
-        <Textarea className="min-h-[90px] font-mono text-[13px]" autoFocus={!!item} value={value} onChange={e => setValue(e.target.value)} placeholder={item?.secret && !override ? '留空则保持原值不变' : ''} />
+      <Field label="Key"><Input className="font-mono" autoFocus={!item} disabled={!!item} value={key} onChange={e => setKey(e.target.value.trim())} placeholder={prompt ? 'order.summary' : 'spring.datasource.url'} /></Field>
+      <Field label={prompt ? '模板' : 'Value'} hint={prompt ? <>可以用 {'{{变量}}'}、{'{{对象.字段}}'}。{promptVars(value).length > 0 ? '用到的变量：' + promptVars(value).join('、') : ''}</> : undefined}>
+        <Textarea className={cn('font-mono text-[13px]', prompt ? 'min-h-[300px] leading-relaxed' : 'min-h-[90px]')} autoFocus={!!item} value={value} onChange={e => setValue(e.target.value)} placeholder={item?.secret && !override ? '留空则保持原值不变' : ''} />
       </Field>
       <Field label="备注"><Input value={comment} onChange={e => setComment(e.target.value)} placeholder="这个配置的用途，方便同事理解" /></Field>
       <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border p-3 text-sm transition-colors hover:bg-muted/40">
@@ -304,33 +305,50 @@ function PropsText({ base, s, onDone, onCancel }: { base: string; s: State; onDo
   )
 }
 
-// ---------- json / yaml / text ----------
+const docPlaceholder: Record<string, string> = {
+  json: '{\n  "key": "value"\n}',
+  yaml: 'key: value',
+  'model-route': '{\n  "model": "your-model",\n  "temperature": 0.3,\n  "maxTokens": 2048,\n  "timeoutMs": 30000,\n  "fallbackModels": ["your-small-model"],\n  "tools": ["search"]\n}',
+}
+
+/** The {{variables}} a prompt template uses, in order of first use (same rule as the server). */
+export function promptVars(t: string): string[] {
+  const out: string[] = []
+  for (const m of t.matchAll(/\{\{\s*([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)\s*\}\}/g)) if (!out.includes(m[1])) out.push(m[1])
+  return out
+}
+
+// ---------- json / yaml / text / model-route ----------
 function DocEditor({ s, base, canEdit, onSaved }: { s: State; base: string; canEdit: boolean; onSaved: () => void }) {
   const current = s.items.find(i => i.key === 'content')?.value ?? ''
   const [text, setText] = useState(current)
   const [issues, setIssues] = useState<Issue[]>([])
+  const [checked, setChecked] = useState<string | null>(null)
   const { busy, run } = useAction()
   useEffect(() => setText(current), [current])
   const dirty = text !== current
   const check = async (t: string) => {
     const r = await post<{ issues: Issue[] }>('/api/schema/check', { format: s.namespace.format, schema: s.namespace.schema, content: t }).catch(() => ({ issues: [] }))
     setIssues(r.issues)
+    setChecked(t)
   }
   useEffect(() => { const h = setTimeout(() => check(text), 400); return () => clearTimeout(h) }, [text]) // eslint-disable-line
   return (
     <div className="p-5">
       <Textarea className={cn('min-h-[380px] font-mono text-[13px] leading-relaxed', !canEdit && 'bg-muted/30')} value={text} readOnly={!canEdit} onChange={e => setText(e.target.value)} spellCheck={false}
-        placeholder={s.namespace.format === 'json' ? '{\n  "key": "value"\n}' : s.namespace.format === 'yaml' ? 'key: value' : ''} />
+        placeholder={docPlaceholder[s.namespace.format] || ''} />
       <div className="mt-3 flex flex-wrap items-center gap-3">
-        {issues.length
+        {checked !== text
+          ? <span className="text-sm text-muted-foreground">正在检查…</span>
+          : issues.length
           ? <span className="inline-flex items-center gap-1.5 text-sm font-medium text-red-600 dark:text-red-400"><Icon name="alert" size={15} />{issues.length} 个问题</span>
-          : <span className="inline-flex items-center gap-1.5 text-sm text-emerald-600 dark:text-emerald-400"><Icon name="check" size={15} />{s.namespace.format === 'text' ? '文本' : '语法' + (s.namespace.schema ? '和 Schema ' : '')}检查通过</span>}
+          : <span className="inline-flex items-center gap-1.5 text-sm text-emerald-600 dark:text-emerald-400"><Icon name="check" size={15} />{s.namespace.format === 'text' ? '文本' : s.namespace.format === 'model-route' ? '语法和模型路由 Schema ' : '语法' + (s.namespace.schema ? '和 Schema ' : '')}检查通过</span>}
         {canEdit && <div className="ml-auto flex gap-2">
           {dirty && <Button variant="outline" onClick={() => setText(current)}>撤销编辑</Button>}
           <Button disabled={!dirty || busy} onClick={() => run(() => put(`${base}/items/content`, { value: text }), '已保存到草稿').then(onSaved)}>保存到草稿</Button>
         </div>}
       </div>
-      {issues.length > 0 && <div className="mt-3"><Issues issues={issues} /></div>}
+      {checked === text && issues.length > 0 && <div className="mt-3"><Issues issues={issues} /></div>}
       {s.link && (
         <details className="group mt-5 rounded-lg border" open={!current}>
           <summary className="flex cursor-pointer select-none items-center gap-2 px-4 py-3 text-sm text-muted-foreground transition-colors hover:text-foreground [&::-webkit-details-marker]:hidden">
@@ -719,6 +737,12 @@ function Instances({ base }: { base: string }) {
 }
 
 // ---------- settings ----------
+function schemaHint(format: string) {
+  if (format === 'prompt') return '用 JSON Schema 的 properties 列出模板可以用的变量，每个字段是一个变量。模板里用到未声明的变量不能发布；变量名只能包含字母、数字和 _。关联的公共命名空间两边声明的变量都可以用。'
+  if (format === 'model-route') return '发布前总会先按内置的模型路由 Schema 检查（model 必填，temperature 0–2，maxTokens、timeoutMs 为正整数，降级模型不能和 model 相同）。这里可以再加自己的约束，比如限定可用的模型。'
+  return <>{format === 'properties' ? 'properties 的值会先按数字、布尔值自动转换再校验。' : '发布前校验整篇文档。'}不满足 Schema 的配置无法发布。</>
+}
+
 function Settings({ s, onChanged }: { s: State; onChanged: () => void }) {
   const n = s.namespace
   const [f, setF] = useState({ description: n.description, schema: n.schema, requireApproval: n.requireApproval, public: !!n.public })
@@ -726,7 +750,11 @@ function Settings({ s, onChanged }: { s: State; onChanged: () => void }) {
   const [err, setErr] = useState('')
   const { busy, run } = useAction()
   const isOwner = s.role === 'owner'
-  const sample = n.format === 'properties'
+  const sample = n.format === 'prompt'
+    ? '{\n  "type": "object",\n  "properties": {\n    "userName": { "type": "string", "description": "用户称呼" },\n    "order": { "type": "object", "description": "订单，模板里用 {{order.id}}" }\n  }\n}'
+    : n.format === 'model-route'
+    ? '{\n  "properties": {\n    "model": { "enum": ["model-a", "model-b"] },\n    "maxTokens": { "maximum": 4096 }\n  }\n}'
+    : n.format === 'properties'
     ? '{\n  "type": "object",\n  "required": ["server.port"],\n  "properties": {\n    "server.port": { "type": "integer", "minimum": 1, "maximum": 65535 },\n    "feature.enabled": { "type": "boolean" }\n  }\n}'
     : '{\n  "type": "object",\n  "required": ["timeoutMs"],\n  "properties": {\n    "timeoutMs": { "type": "integer", "minimum": 100 }\n  }\n}'
   const check = (checked: boolean, set: (v: boolean) => void, title: string, desc: string) => (
@@ -738,7 +766,7 @@ function Settings({ s, onChanged }: { s: State; onChanged: () => void }) {
   return (
     <div className="max-w-3xl p-5">
       <Field label="描述"><Input disabled={!isOwner} value={f.description} onChange={e => setF({ ...f, description: e.target.value })} /></Field>
-      <Field label="JSON Schema 校验" hint={<>{n.format === 'properties' ? 'properties 的值会先按数字、布尔值自动转换再校验。' : '发布前校验整篇文档。'}不满足 Schema 的配置无法发布。</>}>
+      <Field label={n.format === 'prompt' ? '变量声明' : 'JSON Schema 校验'} hint={schemaHint(n.format)}>
         <Textarea className="min-h-[200px] font-mono text-[13px] leading-relaxed" disabled={!isOwner || n.format === 'text'} value={f.schema} onChange={e => setF({ ...f, schema: e.target.value })} placeholder={n.format === 'text' ? 'text 格式不支持 Schema' : sample} spellCheck={false} />
       </Field>
       <div className="mb-4">{check(f.requireApproval, v => setF({ ...f, requireApproval: v }), '发布需要审批', '发布前要由另一位负责人批准（四眼原则）')}</div>

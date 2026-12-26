@@ -368,7 +368,7 @@ func (s *Service) Sync(p *Principal, from, to Scope, keys []string, deleteMissin
 			byKey[it.Key] = it
 		}
 	}
-	if ns.Format != formats.Properties {
+	if formats.IsDocument(ns.Format) {
 		keys = []string{formats.ContentKey}
 	}
 	var secrets []string

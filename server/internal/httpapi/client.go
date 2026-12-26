@@ -78,7 +78,8 @@ func (h *Server) fetch(raw bool) http.HandlerFunc {
 }
 
 var rawTypes = map[string]string{
-	formats.JSON: "application/json; charset=utf-8",
+	formats.JSON:       "application/json; charset=utf-8",
+	formats.ModelRoute: "application/json; charset=utf-8",
 	formats.YAML: "application/yaml; charset=utf-8",
 }
 

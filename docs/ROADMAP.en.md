@@ -29,7 +29,7 @@ This page is a plan, not a commitment. Estimates assume one person full time. Ea
 |----|------|---------|-------------|------------|----------|
 | G1 | Metric gate: pause or abort a gray release on metrics | 1.4 | **Done** ([guide](GATES.en.md)) | — | — |
 | G2 | Progressive rollout: step up automatically, gated at each step | 1.4 | **Done** ([guide](GATES.en.md)) | G1 | — |
-| A1 | AI namespace types `prompt` and `model-route` | 2.0 | New formats and built-in schemas; reuses format plugins, schema validation, diff, rollback | — | 1.5–2 weeks |
+| A1 | AI namespace types `prompt` and `model-route` | 2.0 | **Done** ([guide](AI-CONFIG.en.md)) | — | — |
 | A2 | Version labels (`stable` / `canary`) | 2.0 | New; reuses releases and rollback | A1 | 1 week |
 | E1 | Outcome reporting from SDKs | 2.0 | New (four SDKs plus server aggregation) | — | 1.5–2 weeks |
 | E2 | AI metric gate: quality score, cost, latency, error rate | 2.0 | Reuses G1 and G2; adds a metric source | G1, G2, E1 | 1 week |
@@ -85,7 +85,7 @@ Total: about 3–4 weeks for 1.4 and 12–14 weeks for 2.0.
 
 **A1 AI namespace types.** Two new formats:
 
-- `prompt`: a template with `{{variables}}`. Publishing checks that every variable used is declared, and the diff view shows long-text changes by paragraph.
+- `prompt`: a template with `{{variables}}`. Publishing checks that every variable used is declared, and the diff view shows long-text changes line by line.
 - `model-route`: JSON with a built-in schema covering model name, temperature, max tokens, timeout, fallback model and tool allowlist (tool switches). Teams can add their own constraints on top.
 
 Both types get drafts, diffs, gray releases, approval, freezes and rollback to any version as usual.

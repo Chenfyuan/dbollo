@@ -173,7 +173,7 @@ func (s *Service) SetItem(p *Principal, sc Scope, in ItemInput) error {
 	if err != nil {
 		return err
 	}
-	if ns.Format != formats.Properties {
+	if formats.IsDocument(ns.Format) {
 		in.Key = formats.ContentKey
 		in.Secret = false
 	} else if !formats.ValidKey(in.Key) {
@@ -211,7 +211,7 @@ func (s *Service) SetItem(p *Principal, sc Scope, in ItemInput) error {
 		return err
 	}
 	detail := map[string]any{"key": in.Key, "secret": in.Secret, "created": !exists}
-	if !in.Secret && !old.Secret && ns.Format == formats.Properties {
+	if !in.Secret && !old.Secret && !formats.IsDocument(ns.Format) {
 		detail["old"] = old.Value
 		detail["new"] = plain
 	}
@@ -243,7 +243,7 @@ func (s *Service) ReplaceText(p *Principal, sc Scope, text string) error {
 	if err != nil {
 		return err
 	}
-	if ns.Format != formats.Properties {
+	if formats.IsDocument(ns.Format) {
 		return s.SetItem(p, sc, ItemInput{Key: formats.ContentKey, Value: &text})
 	}
 	parsed, issues := formats.ParseProperties(text)
@@ -348,7 +348,7 @@ func (s *Service) ReplaceItems(p *Principal, sc Scope, in ReplaceItemsInput) (*R
 		return nil, err
 	}
 	want := map[string]ItemInput{}
-	if ns.Format != formats.Properties {
+	if formats.IsDocument(ns.Format) {
 		if len(in.Items) > 1 {
 			return nil, bad("%s 格式的命名空间只能有一项（整篇内容）", ns.Format)
 		}

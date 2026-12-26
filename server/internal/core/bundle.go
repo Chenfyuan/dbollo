@@ -1425,7 +1425,7 @@ func (im *importer) importConfig(app, srcEnv, cluster string, cfg BundleConfig) 
 		finalItems = &cfg.Release.Items
 	}
 	for _, l := range [][]BundleItem{relItems, *finalItems} {
-		if format != formats.Properties && len(l) > 1 {
+		if formats.IsDocument(format) && len(l) > 1 {
 			im.fail(a, &BadRequest{Msg: format + " 格式的命名空间只能有一项"})
 			return
 		}

@@ -1,0 +1,151 @@
+# AI 配置：Prompt 与模型路由
+
+[English](AI-CONFIG.en.md) · **简体中文**
+
+2.0 新增两种命名空间格式，用来管理给模型用的配置：
+
+- **`prompt`**：每个 key 是一段 Prompt 模板，可以用 `{{变量}}`。
+- **`model-route`**：一段 JSON，写用哪个模型、参数、超时、降级模型和工具开关。
+
+它们和其他命名空间一样有草稿、差异、灰度、审批、冻结、发布窗口、任意版本回滚、敏感配置加密、导出导入和审计。区别在于发布前多了针对 AI 配置的检查：Prompt 用到的变量必须声明过，模型路由的参数必须在合理范围内。不合格的配置和 Schema 不通过一样，发布不出去。
+
+## 目录
+
+- [新建](#新建)
+- [prompt](#prompt)
+- [model-route](#model-route)
+- [在应用里读取](#在应用里读取)
+- [公共命名空间和关联](#公共命名空间和关联)
+- [接口](#接口)
+- [升级和限制](#升级和限制)
+
+## 新建
+
+在应用页点「命名空间」，格式下方的「AI 配置」里选 `prompt` 或 `model-route`。也可以用接口：
+
+```bash
+curl -X POST http://localhost:8080/api/apps/ai-assistant/namespaces \
+  -H 'Authorization: Bearer <openapi 令牌>' -H 'Content-Type: application/json' \
+  -d '{"name":"prompts","format":"prompt","description":"客服 Prompt"}'
+```
+
+格式创建后不能修改。
+
+## prompt
+
+### 模板
+
+每个 key 是一段模板，key 的写法和 properties 相同（字母、数字和 `_ . - : [ ] / @`）。模板里用 `{{name}}` 引用变量，用 `{{order.id}}` 取对象变量的字段，大括号里可以有空格。
+
+```text
+订单 {{order.id}} 的状态是 {{ order.status }}，预计 {{order.eta}} 送达。
+```
+
+- 变量名只能包含字母、数字和 `_`，不能以数字开头。
+- 只认成对的 `{{` 和 `}}`。单独出现的 `{`、`}`、`}}` 都当普通文字，所以模板里可以直接写 JSON 示例。
+- `{{` 没有对应的 `}}`、或者大括号里不是合法的变量名，都算语法错误，提示会写出第几行。
+
+大菠萝只检查和下发模板原文，不负责填充变量。填充由应用自己做，用什么模板引擎都可以。
+
+### 变量声明
+
+变量在命名空间「设置」的「变量声明」里声明（就是其他格式填 JSON Schema 的地方）。写法是 JSON Schema 的顶层 `properties`，每个字段是一个变量：
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "userName": { "type": "string", "description": "用户称呼" },
+    "order":    { "type": "object", "description": "订单，模板里用 {{order.id}}" }
+  }
+}
+```
+
+- 模板用到了没声明的变量，不能发布。提示会写明是哪个 key、缺哪些变量。
+- `{{order.id}}` 只要求声明了 `order`，不检查对象里有没有 `id`。
+- 没写变量声明时，用到任何变量都不能发布；不用变量的模板不受影响。
+- 声明里只看变量名。`type`、`description` 这些写给同事看，发布时不检查变量的值（值是应用运行时才有的）。
+
+### 敏感模板
+
+和 properties 一样，单条模板可以标为敏感配置：加密存储，控制台默认隐藏，只下发给带 client 令牌的客户端。
+
+### 差异
+
+多行的值在差异里按行显示：只标出改动的行，离改动较远的不变内容折叠成 `⋯`。这一点对所有格式都生效。
+
+## model-route
+
+正文是一个 JSON 对象。发布前先按内置 Schema 检查：
+
+| 字段 | 要求 | 说明 |
+|------|------|------|
+| `model` | 必填，非空字符串 | 主模型 |
+| `provider` | 非空字符串 | 模型提供方，可选 |
+| `temperature` | 0 到 2 之间的数字 | |
+| `topP` | 0 到 1 之间的数字 | |
+| `maxTokens` | 正整数 | |
+| `timeoutMs` | 正整数 | 单位毫秒 |
+| `fallbackModels` | 不重复的非空字符串列表，不能包含 `model` 本身 | 主模型失败时依次尝试 |
+| `tools` | 不重复的非空字符串列表 | 允许调用的工具（工具白名单） |
+
+其他字段不限制，可以按需要加，比如 `region`、`promptCache`。
+
+```json
+{
+  "model": "large-model-v2",
+  "temperature": 0.3,
+  "maxTokens": 2048,
+  "timeoutMs": 30000,
+  "fallbackModels": ["small-model-v1"],
+  "tools": ["order_lookup", "faq_search"]
+}
+```
+
+命名空间设置里还可以写自己的 JSON Schema，它在内置 Schema 之后检查。比如只允许两个模型、限制最大 token：
+
+```json
+{
+  "properties": {
+    "model": { "enum": ["large-model-v2", "small-model-v1"] },
+    "maxTokens": { "maximum": 4096 }
+  }
+}
+```
+
+## 在应用里读取
+
+SDK 不用升级。
+
+| 格式 | 读法 |
+|------|------|
+| `prompt` | 按 key 读，和 properties 一样：Go `client.Get("prompts", "order.summary")`，Java `getProperty("prompts", "order.summary")`，Node `get("prompts", "order.summary")`，Python `get("prompts", "order.summary")` |
+| `model-route` | 取原文再按 JSON 解析：Go `client.Content("route")`，Java / Node `getContent("route")`，Python `get_content("route")` |
+
+注意：
+
+- Node、Python、Java SDK 的 `getContent` 对 `prompt` 命名空间返回空，请按 key 读取。
+- Node、Python SDK 的 `getDocument` / `get_document` 只认 json 和 yaml，对 `model-route` 会报错，请用上面的 `getContent` 再解析。
+- `flatten`、`as_dict` 和 Spring 属性源目前只展开 properties、json、yaml，这两种格式不会进入合并后的属性表。
+- 直接调客户端接口时，`/v1/configs/...` 返回的 `format` 字段是 `prompt` 或 `model-route`；`/raw` 对 `model-route` 返回 `application/json`，对 `prompt` 返回 properties 文本。
+
+## 公共命名空间和关联
+
+两种格式都可以设为公共命名空间，让多个应用关联：
+
+- `prompt`：按 key 覆盖，和 properties 相同。关联方写的模板可以用本应用和公共命名空间两边声明的变量。
+- `model-route`：和 JSON 一样深度合并，对象逐层合并，数组整体替换。合并后的结果要通过内置 Schema 和公共命名空间的 Schema。
+
+## 接口
+
+不需要新接口，现有接口直接支持新格式：
+
+- 新建命名空间：`POST /api/apps/{app}/namespaces`，`format` 填 `prompt` 或 `model-route`
+- 修改变量声明：`PUT /api/apps/{app}/namespaces/{ns}`，变量声明放在 `schema` 字段
+- 编辑前检查：`POST /api/schema/check`，`format` 填新格式即可
+
+## 升级和限制
+
+- 旧版本副本不认识这两种格式，会把 `prompt` 当成整篇文档。多副本滚动升级时，请所有副本都升级后再创建这两种命名空间。
+- 从 Apollo 导入时没有对应的格式，Apollo 里的 Prompt 会按原格式导入。需要的话导入后新建 `prompt` 命名空间，把内容搬过去。
+- 大菠萝不调用模型，也不填充模板。按效果灰度、评测关卡、额度上限是 2.0 后续条目，见[路线图](ROADMAP.md)。

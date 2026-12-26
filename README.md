@@ -106,6 +106,7 @@ Apollo is one of the most widely used configuration centers in China and its mod
 **Configuration model**
 
 - **Multiple formats.** properties, JSON, YAML and plain text; switch between table and text editing at any time.
+- **AI configuration.** `prompt` namespaces hold prompt templates and will not publish a template that uses an undeclared variable; `model-route` namespaces hold the model, parameters and fallbacks and will not publish out-of-range values ([guide](docs/AI-CONFIG.en.md)).
 - **Public namespaces.** One app shares a namespace, other apps link to it and override parts per app / environment / cluster. JSON and YAML are deep-merged, and the merged result is validated against the public schema.
 - **Cluster fallback.** A cluster without its own release of a namespace falls back to the `default` cluster.
 - **Compare and sync environments.** Compare two environments or clusters key by key and copy the selected keys into the target's draft.
@@ -901,7 +902,8 @@ Roadmap:
 
 - [x] 1.4 Metric gate: pause or abort a gray release on Prometheus metrics or alerts ([guide](docs/GATES.en.md))
 - [x] 1.4 Progressive rollout: step up automatically, gated at each step
-- [ ] 2.0 AI namespace types `prompt` and `model-route`, with optional version labels
+- [x] 2.0 AI namespace types `prompt` and `model-route` ([guide](docs/AI-CONFIG.en.md))
+- [ ] 2.0 Version labels `stable` / `canary`
 - [ ] 2.0 Outcome reporting from SDKs, gray releases gated on quality, cost, latency and errors
 - [ ] 2.0 Evaluation gate before release, with results on the change request
 - [ ] 2.0 Model API key expiry reminders, call quotas and cost caps per app and environment

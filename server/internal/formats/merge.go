@@ -20,7 +20,7 @@ func Merge(format, base, over string) (string, error) {
 	if strings.TrimSpace(base) == "" {
 		return over, nil
 	}
-	switch format {
+	switch Base(format) {
 	case JSON:
 		var a, b any
 		if err := decodeJSON(base, &a); err != nil {
@@ -69,7 +69,7 @@ func Merge(format, base, over string) (string, error) {
 // Merge on the document body otherwise.
 func MergeItems(format string, base, over map[string]string) (map[string]string, error) {
 	out := map[string]string{}
-	if format == Properties {
+	if !IsDocument(format) {
 		for k, v := range base {
 			out[k] = v
 		}

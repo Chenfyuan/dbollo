@@ -2,6 +2,26 @@
 
 本项目遵循[语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [未发布]
+
+### 新增
+
+- **AI 命名空间类型 `prompt` 和 `model-route`**（路线图 A1）。照常有草稿、差异、灰度、审批、冻结和任意版本回滚
+  - `prompt`：每个 key 是一段 Prompt 模板，可以用 `{{变量}}`、`{{对象.字段}}`。变量在命名空间设置的「变量声明」里声明（JSON Schema 的顶层 `properties`，每个字段是一个变量），模板语法有误或用到未声明的变量都不能发布。可以设为敏感配置、做公共命名空间；关联方两边声明的变量都能用
+  - `model-route`：模型路由 JSON，发布前先按内置 Schema 检查：`model` 必填，`temperature` 0–2，`topP` 0–1，`maxTokens`、`timeoutMs` 为正整数，`fallbackModels`、`tools` 为不重复的字符串列表且降级模型不能和 `model` 相同；其他字段不限制。命名空间自己的 Schema 在内置 Schema 之后再检查。`/raw` 接口按 `application/json` 返回
+- 控制台差异视图对多行的值按行显示改动，未改动的长段落折叠
+- JSON Schema 校验的报错改成中文，比如「不能大于 2，实际是 2.5」「缺少必填字段 mode」（原来是 `maximum: got 2.5, want 2` 这样的英文）。少见的校验规则仍是英文
+- 用法见 [docs/AI-CONFIG.md](docs/AI-CONFIG.md)
+
+### 修复
+
+- 文档类命名空间（json、yaml、text、model-route）的编辑器刚打开时会先显示「检查通过」，约 0.4 秒后才显示真实结果；现在检查完成前显示「正在检查…」
+
+### 升级说明
+
+- SDK 不用升级：`prompt` 命名空间按 key 读取（和 properties 一样的接口拿到模板原文），`model-route` 用读取 JSON 文档的接口。Go、Java、Node、Python SDK 的 `flatten` / Spring 属性源目前只展开 properties、json、yaml，这两种格式不会进入合并后的属性表
+- 旧版本副本不认识这两种格式，会把 `prompt` 当成整篇文档：经旧副本编辑 `prompt` 命名空间会写成单个 `content` 项，发布时也不检查变量。多副本滚动升级时，请所有副本都升级后再创建这两种命名空间
+
 ## [1.4.0] - 2026-12-25
 
 ### 新增

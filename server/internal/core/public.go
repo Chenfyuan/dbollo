@@ -184,6 +184,16 @@ func (s *Service) validateDraft(ns *Namespace, sc Scope, plain map[string]string
 // validateDraftQ is validateDraft reading through q (a write transaction
 // when it guards a release).
 func (s *Service) validateDraftQ(q queryer, ns *Namespace, sc Scope, plain map[string]string) []formats.Issue {
+	if ns.Format == formats.Prompt && ns.LinkApp != "" {
+		// An override may use the variables declared here or in the
+		// public namespace; the templates themselves are checked below
+		// after merging, so only syntax and declarations matter here.
+		pub, err := s.namespaceQ(q, ns.LinkApp, ns.Name)
+		if err != nil {
+			return []formats.Issue{{Message: "读取公共命名空间失败: " + err.Error()}}
+		}
+		return formats.ValidatePrompt(plain, ns.Schema, pub.Schema)
+	}
 	issues := formats.Validate(ns.Format, plain, ns.Schema)
 	if len(issues) > 0 || ns.LinkApp == "" {
 		return issues
@@ -355,7 +365,7 @@ func (s *Service) content(r *resolved, authorized bool) (map[string]string, []st
 	}
 	out := map[string]string{}
 	var redacted []string
-	if r.Format != formats.Properties && len(layers) == 2 {
+	if formats.IsDocument(r.Format) && len(layers) == 2 {
 		var texts [2]string
 		secret := false
 		for i, l := range layers {
