@@ -18,7 +18,7 @@ const names: Record<string, string> = {
   'member.set': '设置了成员权限', 'member.remove': '移除了成员', 'token.create': '创建了访问令牌', 'token.delete': '删除了访问令牌',
   'webhook.create': '添加了 Webhook', 'webhook.delete': '删除了 Webhook', 'webhook.retry': '手动重试了 Webhook 投递', 'user.create': '创建了用户', 'user.password': '修改了密码', 'env.create': '创建了环境',
   'namespace.link': '关联了公共命名空间', 'namespace.unlink': '取消关联了公共命名空间', 'policy.windows': '设置了发布窗口',
-  'freeze.create': '创建了变更冻结', 'freeze.cancel': '取消了变更冻结', 'release.emergency': '紧急发布了',
+  'freeze.create': '创建了变更冻结', 'freeze.cancel': '取消了变更冻结', 'release.emergency': '紧急发布了', 'release.tag': '移动了版本标签', 'release.untag': '删除了版本标签', 'secret.expiry': '设置了到期时间', 'secret.expiring': '提醒即将到期', 'secret.expired': '提醒已经到期',
   'schedule.create': '创建了定时发布', 'schedule.cancel': '取消了定时发布',
 }
 export const actionText = (a: string) => names[a] || a

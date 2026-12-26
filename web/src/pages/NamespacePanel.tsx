@@ -1,6 +1,6 @@
 import { ReactNode, useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { ApiError, Change, del, enc, Gate, get, GrayRules, Instance, Issue, isItemFormat, Item, nsPath, Override, post, PublishResult, put, Release, ReleaseTag, Scope, State } from '../api'
+import { ApiError, Change, del, enc, Gate, get, GrayRules, Instance, Issue, isItemFormat, Item, nsPath, Override, post, PublishResult, put, Release, ReleaseTag, Scope, SecretExpiry, State } from '../api'
 import { useSession } from '../App'
 import { Banner, CodeBlock, Confirm, copy, DiffView, Empty, Field, FieldGroup, fmtTime, Icon, Issues, kindName, KV, Modal, Tag, timeAgo, useAction, useLoad, useToast } from '../ui'
 import { cn } from '@/lib/utils'
@@ -138,6 +138,18 @@ const rowTint = {
   deleted: 'bg-red-50/50 hover:bg-red-50/80 dark:bg-red-950/20 dark:hover:bg-red-950/30',
 }
 const Secret = () => <span className="tracking-widest text-muted-foreground">••••••</span>
+/** The expiry state of a secret item, e.g. "12 天后到期". */
+export function expiryText(e: SecretExpiry) {
+  if (!e.expiresAt) return ''
+  if (e.state === 'expired') return '已过期'
+  return e.daysLeft <= 0 ? '今天到期' : `${e.daysLeft} 天后到期`
+}
+function ExpiryTag({ e }: { e: SecretExpiry }) {
+  const tone = e.state === 'expired' ? 'red' : e.state === 'expiring' ? 'amber' : ''
+  const rotated = e.rotatedAt ? `，最近轮换：${e.rotatedBy} · ${fmtTime(e.rotatedAt)}` : ''
+  return <Tag tone={tone} title={`${e.expiresAt?.slice(0, 10)} 到期，提前 ${e.remindDays} 天提醒${rotated}`}><Icon name="clock" size={11} />{expiryText(e)}</Tag>
+}
+
 const EmptyStr = () => <span className="font-sans text-muted-foreground/70">（空字符串）</span>
 
 // ---------- properties table ----------
@@ -194,6 +206,7 @@ function ItemsTable({ s, base, canEdit, onChanged }: { s: State; base: string; c
                       {c && <Tag tone={c.type === 'added' ? 'green' : 'amber'}>{c.type === 'added' ? '新增' : '已修改'}</Tag>}
                       {pubKeys.has(i.key) && <Tag tone="indigo" title="覆盖了公共配置里的同名项">覆盖</Tag>}
                     </div>}
+                    {i.expiry?.expiresAt && <div className="mt-1.5"><ExpiryTag e={i.expiry} /></div>}
                   </TableCell>
                   <TableCell>
                     {i.secret ? (
@@ -260,13 +273,21 @@ function ItemModal({ base, item, override, prompt, onClose, onSaved }: { base: s
   const [value, setValue] = useState(item && !item.secret ? item.value : '')
   const [comment, setComment] = useState(item?.comment || '')
   const [secret, setSecret] = useState(item?.secret || false)
+  const [expires, setExpires] = useState(item?.expiry?.expiresAt ? item.expiry.expiresAt.slice(0, 10) : '')
+  const [remind, setRemind] = useState(String(item?.expiry?.remindDays || 14))
   const [err, setErr] = useState('')
   const { busy, run } = useAction()
   const keepSecret = !override && !!item?.secret && secret && value === ''
   const save = async () => {
     setErr('')
     try {
-      await run(() => put(`${base}/items/${enc(key)}`, { value: keepSecret ? null : value, comment, secret }), item ? '已保存到草稿' : '已添加到草稿')
+      await run(async () => {
+        await put(`${base}/items/${enc(key)}`, { value: keepSecret ? null : value, comment, secret })
+        const before = item?.expiry?.expiresAt ? item.expiry.expiresAt.slice(0, 10) : ''
+        if (secret && !override && (expires !== before || (expires && String(item?.expiry?.remindDays) !== remind))) {
+          await put(`${base}/items/${enc(key)}/expiry`, { expiresAt: expires, remindDays: Number(remind) || 14 })
+        }
+      }, item ? '已保存到草稿' : '已添加到草稿')
       onSaved(); onClose()
     } catch (e) { if (e instanceof ApiError) setErr(e.message) }
   }
@@ -282,6 +303,15 @@ function ItemModal({ base, item, override, prompt, onClose, onSaved }: { base: s
         <Checkbox className="mt-0.5" checked={secret} onCheckedChange={v => setSecret(v === true)} />
         <span><span className="font-medium">敏感配置</span> <span className="text-muted-foreground">· 加密存储，控制台默认隐藏，只下发给带 token 的客户端</span></span>
       </label>
+      {secret && !override && (
+        <div className="mt-4 grid grid-cols-[1fr_auto] gap-3">
+          <Field className="mb-0" label="到期时间" hint="比如模型 API Key 的有效期。快到期和到期时在概览页和 Webhook 提醒；留空表示不过期。">
+            <Input type="date" value={expires} onChange={e => setExpires(e.target.value)} />
+          </Field>
+          <Field className="mb-0 w-28" label="提前提醒"><div className="flex items-center gap-1.5"><Input type="number" min={1} max={365} disabled={!expires} value={remind} onChange={e => setRemind(e.target.value)} /><span className="text-sm text-muted-foreground">天</span></div></Field>
+        </div>
+      )}
+      {item?.expiry?.rotatedAt && <p className="mb-0 mt-3 text-xs text-muted-foreground">最近轮换：{item.expiry.rotatedBy} · {fmtTime(item.expiry.rotatedAt)}（每次写入新的值都算一次轮换）</p>}
       {err && <Banner tone="red" className="mb-0 mt-4">{err}</Banner>}
     </Modal>
   )

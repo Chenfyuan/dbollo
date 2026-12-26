@@ -13,6 +13,7 @@
 - JSON Schema 校验的报错改成中文，比如「不能大于 2，实际是 2.5」「缺少必填字段 mode」（原来是 `maximum: got 2.5, want 2` 这样的英文）。少见的校验规则仍是英文
 - 用法见 [docs/AI-CONFIG.md](docs/AI-CONFIG.md)
 - **版本标签**（路线图 A2）：可以给发布版本打 `stable`、`canary` 等标签，SDK 新增 `tag` 选项（Go `Tag`、Java `tag()` / `dbollo.tag`、Node `tag`、Python `tag`），HTTP 客户端接口加 `?tag=`。配置了标签的客户端读标签指向的版本，不受灰度影响；把标签挪回旧版本就是回滚。移动标签受发布窗口和冻结限制，需要审批的命名空间只有负责人可以移动。新接口 `GET/PUT/DELETE .../namespaces/{ns}/tags[/{tag}]`，新 Webhook 事件 `release.tag`，新审计 `release.tag`、`release.untag`。见 [docs/AI-CONFIG.md](docs/AI-CONFIG.md#版本标签)
+- **敏感配置到期提醒**（路线图 K1）：敏感配置可以设置到期时间和提前提醒天数，配置列表显示剩余天数，概览页列出快到期和已过期的项；进入提醒期和到期时各发一次 `secret.expiring` / `secret.expired` Webhook（载荷有 `key`，不带值）。每次写入新值记为一次轮换。新接口 `PUT .../items/{key}/expiry`、`GET /api/secrets/expiring`。见 [docs/AI-CONFIG.md](docs/AI-CONFIG.md#模型-api-key-的到期提醒)
 
 ### 修复
 
@@ -21,7 +22,7 @@
 ### 升级说明
 
 - SDK 不用升级：`prompt` 命名空间按 key 读取（和 properties 一样的接口拿到模板原文），`model-route` 用读取 JSON 文档的接口。Go、Java、Node、Python SDK 的 `flatten` / Spring 属性源目前只展开 properties、json、yaml，这两种格式不会进入合并后的属性表
-- 新增 `release_tags` 表，启动时自动创建，旧数据不用迁移。旧版本副本不认识标签：滚动升级期间经旧副本的客户端会忽略 `?tag=`，照常拿线上版本
+- 新增 `release_tags`、`secret_expiry` 表，启动时自动创建，旧数据不用迁移。旧版本副本不认识标签：滚动升级期间经旧副本的客户端会忽略 `?tag=`，照常拿线上版本
 - 旧版本副本不认识这两种格式，会把 `prompt` 当成整篇文档：经旧副本编辑 `prompt` 命名空间会写成单个 `content` 项，发布时也不检查变量。多副本滚动升级时，请所有副本都升级后再创建这两种命名空间
 
 ## [1.4.0] - 2026-12-25

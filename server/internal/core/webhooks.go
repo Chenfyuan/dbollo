@@ -96,7 +96,9 @@ type WebhookPayload struct {
 	// metric gate and rollout events: the gray's percentage and what happened
 	Percent int    `json:"percent,omitempty"`
 	Message string `json:"message,omitempty"`
-	Time    string `json:"time"`
+	// secret expiry events: the item key (never its value)
+	Key  string `json:"key,omitempty"`
+	Time string `json:"time"`
 }
 
 // execQueryer is a *DB or a *Tx.
@@ -116,6 +118,10 @@ func (s *Service) enqueueWebhooks(x execQueryer, sc Scope, kind string, r *Relea
 type hookExtra struct {
 	Percent int
 	Message string
+	// Event replaces "release.<kind>" for events that are not about a
+	// release (secret.expiring, secret.expired); Key goes with them.
+	Event string
+	Key   string
 }
 
 func (s *Service) enqueueEvent(x execQueryer, sc Scope, kind string, r *Release, ex hookExtra) error {
@@ -138,7 +144,11 @@ func (s *Service) enqueueEvent(x execQueryer, sc Scope, kind string, r *Release,
 	if len(ids) == 0 {
 		return nil
 	}
-	pl := WebhookPayload{Event: "release." + kind, App: sc.App, Env: sc.Env, Cluster: sc.Cluster, Namespace: sc.NS, Percent: ex.Percent, Message: ex.Message, Time: s.ts()}
+	event := "release." + kind
+	if ex.Event != "" {
+		event = ex.Event
+	}
+	pl := WebhookPayload{Event: event, App: sc.App, Env: sc.Env, Cluster: sc.Cluster, Namespace: sc.NS, Percent: ex.Percent, Message: ex.Message, Key: ex.Key, Time: s.ts()}
 	if r != nil {
 		pl.ReleaseID, pl.Version, pl.Title, pl.Operator = r.ID, r.Version, r.Title, r.CreatedBy
 	}

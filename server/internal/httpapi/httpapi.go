@@ -345,6 +345,10 @@ func (h *Server) routes() {
 	m.HandleFunc("DELETE /api/apps/{app}/namespaces/{ns}", a(func(w http.ResponseWriter, r *http.Request) {
 		respond(w, map[string]bool{"ok": true}, h.S.DeleteNamespace(principal(r), r.PathValue("app"), r.PathValue("ns")))
 	}))
+	m.HandleFunc("GET /api/secrets/expiring", a(func(w http.ResponseWriter, r *http.Request) {
+		x, err := h.S.ExpiringSecrets(principal(r))
+		respond(w, x, err)
+	}))
 	m.HandleFunc("POST /api/schema/check", a(func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			Format, Schema, Content string
@@ -432,6 +436,14 @@ func (h *Server) routes() {
 			return
 		}
 		x, err := h.S.Rollback(principal(r), scope(r), in)
+		respond(w, x, err)
+	}))
+	m.HandleFunc("PUT "+base+"/items/{key}/expiry", a(func(w http.ResponseWriter, r *http.Request) {
+		var in core.ExpiryInput
+		if !decode(w, r, &in) {
+			return
+		}
+		x, err := h.S.SetExpiry(principal(r), scope(r), r.PathValue("key"), in)
 		respond(w, x, err)
 	}))
 	m.HandleFunc("GET "+base+"/tags", a(func(w http.ResponseWriter, r *http.Request) {

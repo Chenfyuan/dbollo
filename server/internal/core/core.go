@@ -1212,7 +1212,7 @@ func (s *Service) DeleteNamespace(p *Principal, app, name string) error {
 		return err
 	}
 	defer tx.Rollback()
-	for _, t := range []string{"items", "heads", "grays", "change_requests", "releases", "schedules", "rollouts", "metric_gates", "gate_alerts", "release_tags"} {
+	for _, t := range []string{"items", "heads", "grays", "change_requests", "releases", "schedules", "rollouts", "metric_gates", "gate_alerts", "release_tags", "secret_expiry"} {
 		if _, err := tx.Exec(`DELETE FROM `+t+` WHERE app_id = ? AND ns = ?`, app, name); err != nil {
 			return err
 		}

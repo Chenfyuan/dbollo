@@ -34,6 +34,8 @@ type Item struct {
 	Secret    bool   `json:"secret"`
 	UpdatedBy string `json:"updatedBy"`
 	UpdatedAt string `json:"updatedAt"`
+	// Expiry is set on secret items that have an expiry or rotation record.
+	Expiry *SecretExpiry `json:"expiry,omitempty"`
 }
 
 // Release is an immutable published snapshot.
@@ -204,10 +206,34 @@ func (s *Service) SetItem(p *Principal, sc Scope, in ItemInput) error {
 			return err
 		}
 	}
-	_, err = s.DB.Exec(`INSERT INTO items(app_id, env, cluster, ns, key, value, comment, secret, updated_by, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)
-		ON CONFLICT(app_id, env, cluster, ns, key) DO UPDATE SET value = excluded.value, comment = excluded.comment, secret = excluded.secret, updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
-		sc.App, sc.Env, sc.Cluster, sc.NS, in.Key, stored, in.Comment, in.Secret, p.Name(), s.ts())
+	rotated := false
+	if in.Secret && in.Value != nil {
+		if !exists || !old.Secret {
+			rotated = true
+		} else if pv, err := s.openStored(old.Value, old.Secret); err != nil || pv != plain {
+			rotated = true
+		}
+	}
+	tx, err := s.DB.Begin()
 	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.Exec(`INSERT INTO items(app_id, env, cluster, ns, key, value, comment, secret, updated_by, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)
+		ON CONFLICT(app_id, env, cluster, ns, key) DO UPDATE SET value = excluded.value, comment = excluded.comment, secret = excluded.secret, updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
+		sc.App, sc.Env, sc.Cluster, sc.NS, in.Key, stored, in.Comment, in.Secret, p.Name(), s.ts()); err != nil {
+		return err
+	}
+	switch {
+	case !in.Secret && old.Secret:
+		err = s.dropExpiry(tx, sc, in.Key)
+	case rotated:
+		err = s.noteRotation(tx, sc, in.Key, p.Name())
+	}
+	if err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
 		return err
 	}
 	detail := map[string]any{"key": in.Key, "secret": in.Secret, "created": !exists}
@@ -231,6 +257,7 @@ func (s *Service) DeleteItem(p *Principal, sc Scope, key string) error {
 	if c, _ := res.RowsAffected(); c == 0 {
 		return ErrNotFound
 	}
+	_ = s.dropExpiry(s.DB, sc, key)
 	s.audit(p, "item.delete", sc, map[string]string{"key": key})
 	return nil
 }
@@ -292,6 +319,11 @@ func (s *Service) ReplaceText(p *Principal, sc Scope, text string) error {
 			if _, err := tx.Exec(`UPDATE items SET value = ?, updated_by = ?, updated_at = ? WHERE app_id = ? AND env = ? AND cluster = ? AND ns = ? AND key = ?`, stored, p.Name(), now, sc.App, sc.Env, sc.Cluster, sc.NS, k); err != nil {
 				return err
 			}
+			if old.Secret {
+				if err := s.noteRotation(tx, sc, k, p.Name()); err != nil {
+					return err
+				}
+			}
 			changed++
 			continue
 		}
@@ -303,6 +335,9 @@ func (s *Service) ReplaceText(p *Principal, sc Scope, text string) error {
 	for k := range existing {
 		if _, ok := parsed[k]; !ok {
 			if _, err := tx.Exec(`DELETE FROM items WHERE app_id = ? AND env = ? AND cluster = ? AND ns = ? AND key = ?`, sc.App, sc.Env, sc.Cluster, sc.NS, k); err != nil {
+				return err
+			}
+			if err := s.dropExpiry(tx, sc, k); err != nil {
 				return err
 			}
 			removed++
@@ -384,8 +419,9 @@ func (s *Service) ReplaceItems(p *Principal, sc Scope, in ReplaceItemsInput) (*R
 	}
 	res := &ReplaceItemsResult{Added: []string{}, Changed: []string{}, Removed: []string{}}
 	type write struct {
-		key, stored, comment string
-		secret, exists       bool
+		key, stored, comment       string
+		secret, exists, wasSecret bool
+		valueChanged              bool
 	}
 	var writes []write
 	have := map[string]bool{}
@@ -409,12 +445,12 @@ func (s *Service) ReplaceItems(p *Principal, sc Scope, in ReplaceItemsInput) (*R
 			res.Unchanged++
 			continue
 		}
-		writes = append(writes, write{key: old.Key, stored: *it.Value, comment: it.Comment, secret: it.Secret, exists: true})
+		writes = append(writes, write{key: old.Key, stored: *it.Value, comment: it.Comment, secret: it.Secret, exists: true, wasSecret: old.Secret, valueChanged: pv != *it.Value || !old.Secret})
 	}
 	for k, it := range want {
 		if !have[k] {
 			res.Added = append(res.Added, k)
-			writes = append(writes, write{key: k, stored: *it.Value, comment: it.Comment, secret: it.Secret})
+			writes = append(writes, write{key: k, stored: *it.Value, comment: it.Comment, secret: it.Secret, valueChanged: true})
 		}
 	}
 	sort.Strings(res.Added)
@@ -431,6 +467,9 @@ func (s *Service) ReplaceItems(p *Principal, sc Scope, in ReplaceItemsInput) (*R
 		if _, err := tx.Exec(`DELETE FROM items WHERE app_id = ? AND env = ? AND cluster = ? AND ns = ? AND key = ?`, sc.App, sc.Env, sc.Cluster, sc.NS, k); err != nil {
 			return nil, err
 		}
+		if err := s.dropExpiry(tx, sc, k); err != nil {
+			return nil, err
+		}
 	}
 	for _, w := range writes {
 		stored := w.stored
@@ -445,6 +484,15 @@ func (s *Service) ReplaceItems(p *Principal, sc Scope, in ReplaceItemsInput) (*R
 		} else {
 			_, err = tx.Exec(`INSERT INTO items(app_id, env, cluster, ns, key, value, comment, secret, updated_by, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)`,
 				sc.App, sc.Env, sc.Cluster, sc.NS, w.key, stored, w.comment, w.secret, p.Name(), now)
+		}
+		if err != nil {
+			return nil, err
+		}
+		switch {
+		case w.wasSecret && !w.secret:
+			err = s.dropExpiry(tx, sc, w.key)
+		case w.secret && w.valueChanged:
+			err = s.noteRotation(tx, sc, w.key, p.Name())
 		}
 		if err != nil {
 			return nil, err
@@ -635,6 +683,13 @@ func (s *Service) NamespaceState(p *Principal, sc Scope) (*State, error) {
 	st.Schedule, _ = s.pendingSchedule(sc)
 	if st.Tags, err = s.tagsQ(s.DB, sc); err != nil {
 		return nil, err
+	}
+	if ex, err := s.expiriesFor(s.DB, sc); err == nil && len(ex) > 0 {
+		for i := range st.Items {
+			if st.Items[i].Secret {
+				st.Items[i].Expiry = ex[st.Items[i].Key]
+			}
+		}
 	}
 	if st.Gate, err = s.gateAt(p, sc, s.now()); err != nil {
 		return nil, err

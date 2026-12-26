@@ -906,7 +906,8 @@ Roadmap:
 - [x] 2.0 Version labels `stable` / `canary` ([guide](docs/AI-CONFIG.en.md#release-tags))
 - [ ] 2.0 Outcome reporting from SDKs, gray releases gated on quality, cost, latency and errors
 - [ ] 2.0 Evaluation gate before release, with results on the change request
-- [ ] 2.0 Model API key expiry reminders, call quotas and cost caps per app and environment
+- [x] 2.0 Model API key expiry reminders ([guide](docs/AI-CONFIG.en.md#model-api-key-expiry-reminders))
+- [ ] 2.0 Call quotas and cost caps per app and environment
 - [ ] 2.0 MCP tool that explains where a value comes from; `mcp:draft` tokens that can only edit drafts and submit requests
 - [ ] 2.0 Per-key change history, config version on OpenTelemetry / Langfuse traces
 

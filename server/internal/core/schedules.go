@@ -443,6 +443,21 @@ func (s *Service) StartScheduler(interval time.Duration) {
 			}
 		}
 	}()
+	// Secret expiry reminders change at most daily; a minute is plenty.
+	go func() {
+		t := time.NewTicker(time.Minute)
+		defer t.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-t.C:
+				if s.IsLeader() {
+					s.RunExpiry(s.now())
+				}
+			}
+		}
+	}()
 }
 
 // StopScheduler stops the background scheduler, if running.

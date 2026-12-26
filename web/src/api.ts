@@ -14,7 +14,8 @@ export type Format = 'properties' | 'json' | 'yaml' | 'text' | 'prompt' | 'model
 /** Item formats are edited key by key; the others keep one document under `content`. */
 export const isItemFormat = (f: string) => f === 'properties' || f === 'prompt'
 export interface Scope { app: string; env: string; cluster: string; namespace: string }
-export interface Item { key: string; value: string; comment: string; secret: boolean; updatedBy: string; updatedAt: string }
+export interface SecretExpiry { scope: Scope; key: string; expiresAt?: string; remindDays: number; rotatedAt?: string; rotatedBy?: string; state: 'ok' | 'expiring' | 'expired'; daysLeft: number }
+export interface Item { key: string; value: string; comment: string; secret: boolean; updatedBy: string; updatedAt: string; expiry?: SecretExpiry }
 export interface Change { key: string; type: 'added' | 'modified' | 'deleted'; old?: string; new?: string; secret?: boolean }
 export interface Issue { path: string; message: string }
 export interface Release { id: number; scope: Scope; version: number; title: string; comment: string; kind: 'publish' | 'gray' | 'rollback' | 'promote'; checksum: string; sourceId?: number; createdBy: string; createdAt: string; keys: number; head?: boolean; text?: string; secrets?: string[] }

@@ -16,6 +16,7 @@ They have drafts, diffs, gray releases, approval, freezes, release windows, roll
 - [model-route](#model-route)
 - [Reading them in an application](#reading-them-in-an-application)
 - [Release tags](#release-tags)
+- [Model API key expiry reminders](#model-api-key-expiry-reminders)
 - [Public namespaces and associations](#public-namespaces-and-associations)
 - [API](#api)
 - [Upgrading and limits](#upgrading-and-limits)
@@ -157,6 +158,21 @@ The `tag` field of a returned configuration names the tag that picked the releas
 API: `GET .../namespaces/{ns}/tags` lists tags, `PUT .../tags/{tag}` (body `{"releaseId": 12, "comment": "..."}`) creates or moves one, `DELETE .../tags/{tag}` removes it.
 
 Limit: export and import carry only the current release, not the history, so tags are not exported; set them again after an import.
+
+## Model API key expiry reminders
+
+Model API keys are stored as **secret items** as before: encrypted, masked in the console, audited when viewed, and only sent to clients with a client token. 2.0 adds expiry and rotation records:
+
+- When editing a secret item you can set an expiry date and how many days ahead to remind (default 14). Only secret items can have an expiry.
+- The item list shows "expires in N days" under the key, amber inside the reminder window and red once expired.
+- The overview page lists every secret that is expiring or expired in the apps you can see, linking to its namespace.
+- A `secret.expiring` webhook goes out once when a secret enters its reminder window and `secret.expired` once when it expires. The payload has `key` and `message`, **never the value**. With several replicas the leader sends them, once per stage; setting a new expiry starts over.
+- Every write of a new value is recorded as a rotation (time and who); hover the expiry tag to see it. Saving without changing the value is not a rotation.
+- Deleting the item, or making it non-secret, removes its expiry record.
+
+API: `PUT .../namespaces/{ns}/items/{key}/expiry` (body `{"expiresAt": "2027-01-31", "remindDays": 14}`; an empty `expiresAt` clears it), and `GET /api/secrets/expiring` lists expiring and expired secrets.
+
+Expiry records belong to draft items and do not travel with releases: rollback and export/import do not carry them, so set them again after an import.
 
 ## Public namespaces and associations
 

@@ -466,7 +466,7 @@ var remoteMigrations = []func(db *DB) error{
 		}
 		return nil
 	},
-	// 5: release tags (v2.0); the table itself is in the schema above
+	// 5: release tags and secret expiry (v2.0); the tables are in the schema above
 	func(db *DB) error { return nil },
 }
 
@@ -572,6 +572,12 @@ CREATE TABLE IF NOT EXISTS releases(
 CREATE TABLE IF NOT EXISTS heads(
   app_id VARCHAR(64) NOT NULL, env VARCHAR(64) NOT NULL, cluster VARCHAR(64) NOT NULL, ns VARCHAR(128) NOT NULL, release_id BIGINT NOT NULL,
   PRIMARY KEY(app_id, env, cluster, ns), FOREIGN KEY(app_id) REFERENCES apps(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
+CREATE TABLE IF NOT EXISTS secret_expiry(
+  app_id VARCHAR(64) NOT NULL, env VARCHAR(64) NOT NULL, cluster VARCHAR(64) NOT NULL, ns VARCHAR(128) NOT NULL, ` + "`key`" + ` VARCHAR(400) NOT NULL,
+  expires_at VARCHAR(40) NOT NULL DEFAULT '', remind_days INT NOT NULL DEFAULT 0, notified INT NOT NULL DEFAULT 0,
+  rotated_at VARCHAR(40) NOT NULL DEFAULT '', rotated_by VARCHAR(64) NOT NULL DEFAULT '', updated_by VARCHAR(64) NOT NULL, updated_at VARCHAR(40) NOT NULL,
+  PRIMARY KEY(app_id, env, cluster, ns, ` + "`key`" + `), FOREIGN KEY(app_id) REFERENCES apps(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
 CREATE TABLE IF NOT EXISTS release_tags(
   app_id VARCHAR(64) NOT NULL, env VARCHAR(64) NOT NULL, cluster VARCHAR(64) NOT NULL, ns VARCHAR(128) NOT NULL, tag VARCHAR(32) NOT NULL,
@@ -719,6 +725,11 @@ CREATE INDEX IF NOT EXISTS idx_releases_scope ON releases(app_id, env, cluster, 
 CREATE TABLE IF NOT EXISTS heads(
   app_id TEXT NOT NULL REFERENCES apps(id) ON DELETE CASCADE, env TEXT NOT NULL, cluster TEXT NOT NULL, ns TEXT NOT NULL,
   release_id BIGINT NOT NULL, PRIMARY KEY(app_id, env, cluster, ns));
+CREATE TABLE IF NOT EXISTS secret_expiry(
+  app_id TEXT NOT NULL REFERENCES apps(id) ON DELETE CASCADE, env TEXT NOT NULL, cluster TEXT NOT NULL, ns TEXT NOT NULL, key TEXT NOT NULL,
+  expires_at TEXT NOT NULL DEFAULT '', remind_days INTEGER NOT NULL DEFAULT 0, notified INTEGER NOT NULL DEFAULT 0,
+  rotated_at TEXT NOT NULL DEFAULT '', rotated_by TEXT NOT NULL DEFAULT '', updated_by TEXT NOT NULL, updated_at TEXT NOT NULL,
+  PRIMARY KEY(app_id, env, cluster, ns, key));
 CREATE TABLE IF NOT EXISTS release_tags(
   app_id TEXT NOT NULL REFERENCES apps(id) ON DELETE CASCADE, env TEXT NOT NULL, cluster TEXT NOT NULL, ns TEXT NOT NULL, tag TEXT NOT NULL,
   release_id BIGINT NOT NULL, comment TEXT NOT NULL DEFAULT '', updated_by TEXT NOT NULL, updated_at TEXT NOT NULL,

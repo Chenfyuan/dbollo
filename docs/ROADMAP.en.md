@@ -34,7 +34,7 @@ This page is a plan, not a commitment. Estimates assume one person full time. Ea
 | E1 | Outcome reporting from SDKs | 2.0 | New (four SDKs plus server aggregation) | — | 1.5–2 weeks |
 | E2 | AI metric gate: quality score, cost, latency, error rate | 2.0 | Reuses G1 and G2; adds a metric source | G1, G2, E1 | 1 week |
 | V1 | Evaluation gate before release | 2.0 | New; reuses pre-release validation, change requests, audited emergency release | A1 | 1.5 weeks |
-| K1 | Central storage and rotation of model API keys | 2.0 | Mostly reuse of secrets, envelope encryption, Vault / KMS; new expiry reminders | — | 3–5 days |
+| K1 | Model API keys stored centrally, with rotation | 2.0 | **Done** ([guide](AI-CONFIG.en.md#model-api-key-expiry-reminders)) | — | — |
 | K2 | Call quotas and cost caps | 2.0 | New; Dbollo delivers the limits, SDKs enforce them | A1, E1 | 1.5 weeks |
 | M1 | Read-only MCP | 1.3 | **Done** (13 read-only tools) | — | — |
 | M2 | MCP "explain this value" tool | 2.0 | One new read-only tool; reuses merge, link, gray and audit data | — | 3–5 days |

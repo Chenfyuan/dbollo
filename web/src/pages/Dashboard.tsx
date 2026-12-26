@@ -1,10 +1,11 @@
 import { useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { App, ApiError, AuditEntry, ClientAuthMode, get, Overview, post } from '../api'
+import { App, ApiError, AuditEntry, ClientAuthMode, enc, get, Overview, post, SecretExpiry } from '../api'
 import { Topbar } from '../App'
 import { AppIcon, Banner, Content, Empty, Field, Icon, Modal, PageHeader, roleName, Tag, timeAgo, useAction, useLoad } from '../ui'
 import { actionText } from './Audit'
 import { AuthModePicker, AuthTag } from './ClientAuth'
+import { expiryText } from './NamespacePanel'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -15,6 +16,7 @@ export default function Dashboard({ appsOnly }: { appsOnly?: boolean }) {
   const apps = useLoad(() => get<App[]>('/api/apps'), [])
   const ov = useLoad(() => (appsOnly ? Promise.resolve(null) : get<Overview>('/api/overview')), [appsOnly])
   const recent = useLoad(() => (appsOnly ? Promise.resolve([]) : get<AuditEntry[]>('/api/audit?limit=8')), [appsOnly])
+  const expiring = useLoad(() => (appsOnly ? Promise.resolve([]) : get<SecretExpiry[]>('/api/secrets/expiring')), [appsOnly])
   const [creating, setCreating] = useState(false)
   const [filter, setFilter] = useState('')
   const [unprotected, setUnprotected] = useState(false)
@@ -36,6 +38,20 @@ export default function Dashboard({ appsOnly }: { appsOnly?: boolean }) {
             <Stat l="进行中灰度" n={o.activeGrays} icon="gray" warn={o.activeGrays > 0} />
             <Stat l="在线实例" n={o.onlineInstances} icon="server" sub={`${o.watchers} 个实时连接`} />
           </div>
+        )}
+        {!!expiring.data?.length && (
+          <Banner tone={expiring.data.some(e => e.state === 'expired') ? 'red' : 'amber'}>
+            <b>{expiring.data.length} 个敏感配置快到期或已过期</b>，请尽快轮换：
+            <ul className="mb-0 mt-1.5 list-none space-y-1 p-0">
+              {expiring.data.slice(0, 8).map(e => (
+                <li key={`${e.scope.app}/${e.scope.env}/${e.scope.cluster}/${e.scope.namespace}/${e.key}`}>
+                  <Link className="font-mono underline-offset-4 hover:underline" to={`/apps/${enc(e.scope.app)}?env=${enc(e.scope.env)}&cluster=${enc(e.scope.cluster)}&ns=${enc(e.scope.namespace)}`}>{e.scope.app} / {e.scope.env} / {e.scope.namespace} / {e.key}</Link>
+                  <span className="ml-2">{expiryText(e)}</span>
+                </li>
+              ))}
+              {expiring.data.length > 8 && <li>还有 {expiring.data.length - 8} 个……</li>}
+            </ul>
+          </Banner>
         )}
         {open.length > 0 && (
           <Banner tone="amber" actions={<Button size="sm" variant="outline" onClick={() => setUnprotected(!unprotected)}>{unprotected ? '显示全部应用' : '只看这些应用'}</Button>}>

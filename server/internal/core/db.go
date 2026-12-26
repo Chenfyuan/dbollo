@@ -59,7 +59,7 @@ var migrations = []func(tx *sql.Tx) error{
 		}
 		return nil
 	},
-	// 4: release tags (v2.0); the table itself is in the schema above
+	// 4: release tags and secret expiry (v2.0); the tables are in the schema above
 	func(tx *sql.Tx) error { return nil },
 }
 
@@ -164,6 +164,12 @@ CREATE INDEX IF NOT EXISTS idx_releases_scope ON releases(app_id, env, cluster, 
 CREATE TABLE IF NOT EXISTS heads(
   app_id TEXT NOT NULL, env TEXT NOT NULL, cluster TEXT NOT NULL, ns TEXT NOT NULL, release_id INTEGER NOT NULL,
   PRIMARY KEY(app_id, env, cluster, ns),
+  FOREIGN KEY(app_id) REFERENCES apps(id) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS secret_expiry(
+  app_id TEXT NOT NULL, env TEXT NOT NULL, cluster TEXT NOT NULL, ns TEXT NOT NULL, key TEXT NOT NULL,
+  expires_at TEXT NOT NULL DEFAULT '', remind_days INTEGER NOT NULL DEFAULT 0, notified INTEGER NOT NULL DEFAULT 0,
+  rotated_at TEXT NOT NULL DEFAULT '', rotated_by TEXT NOT NULL DEFAULT '', updated_by TEXT NOT NULL, updated_at TEXT NOT NULL,
+  PRIMARY KEY(app_id, env, cluster, ns, key),
   FOREIGN KEY(app_id) REFERENCES apps(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS release_tags(
   app_id TEXT NOT NULL, env TEXT NOT NULL, cluster TEXT NOT NULL, ns TEXT NOT NULL, tag TEXT NOT NULL,
