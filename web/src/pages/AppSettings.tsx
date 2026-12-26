@@ -220,7 +220,14 @@ function EnvGrants({ app, member: m, envs, onChanged, onClose }: { app: string; 
   )
 }
 
-const scopeName: Record<string, string> = { client: '客户端读取配置', 'openapi:read': 'Open API 只读', 'openapi:write': 'Open API 读写与发布', alerts: '接收告警（指标门禁）' }
+const scopeHint: Record<string, string> = {
+  client: 'SDK 和客户端拉取配置用，能读到敏感值。',
+  'openapi:read': '脚本、CI 和只读的 MCP 服务器用，敏感值打码。',
+  'openapi:write': '脚本和 CI 用，可以改配置并直接发布。',
+  alerts: '只能接收 Alertmanager 告警。',
+  'mcp:draft': '给 AI 助手（MCP 服务器加 --drafts）用：只能读配置、改草稿、提交发布申请。发布一定要有人审批，不能审批、回滚、改灰度和标签，也看不到敏感值的明文。审计日志里记为 agent:令牌名。',
+}
+const scopeName: Record<string, string> = { client: '客户端读取配置', 'openapi:read': 'Open API 只读', 'openapi:write': 'Open API 读写与发布', alerts: '接收告警（指标门禁）', 'mcp:draft': 'AI Agent：改草稿、提交发布申请' }
 
 function Tokens({ app, isOwner, info }: { app: string; isOwner: boolean; info?: App }) {
   const list = useLoad(() => get<Token[]>(`/api/apps/${enc(app)}/tokens`), [app])
@@ -260,7 +267,7 @@ function Tokens({ app, isOwner, info }: { app: string; isOwner: boolean; info?: 
       {creating && <Modal title="创建访问令牌" onClose={() => setCreating(false)} footer={<><Button variant="outline" onClick={() => setCreating(false)}>取消</Button>
         <Button disabled={busy || !f.name} onClick={() => run(() => post<Token>(`/api/apps/${enc(app)}/tokens`, f)).then(t => { setCreating(false); setCreated(t!); setF({ name: '', scope: 'client', env: '' }); list.reload() }).catch(() => {})}>创建</Button></>}>
         <Field label="名称"><Input autoFocus placeholder="order-service 生产实例" value={f.name} onChange={e => setF({ ...f, name: e.target.value })} /></Field>
-        <Field label="权限"><NativeSelect value={f.scope} onChange={e => setF({ ...f, scope: e.target.value })}>{Object.entries(scopeName).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</NativeSelect></Field>
+        <Field label="权限" hint={scopeHint[f.scope]}><NativeSelect value={f.scope} onChange={e => setF({ ...f, scope: e.target.value })}>{Object.entries(scopeName).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</NativeSelect></Field>
         <Field label="限定环境" hint="建议生产令牌只授权 PRO，测试环境泄露的令牌拿不到生产配置。" className="mb-0"><NativeSelect value={f.env} onChange={e => setF({ ...f, env: e.target.value })}><option value="">所有环境</option>{envs.data?.map(e => <option key={e.name} value={e.name}>{e.name}</option>)}</NativeSelect></Field>
       </Modal>}
       {created && <Modal title="令牌已创建" onClose={() => setCreated(null)} footer={<Button onClick={() => setCreated(null)}>我已保存</Button>}>

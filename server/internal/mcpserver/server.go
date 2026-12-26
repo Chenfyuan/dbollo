@@ -35,6 +35,11 @@ Configuration is addressed by app (AppId) + env (e.g. DEV, PRO) + cluster (usual
 Start with list_apps or search_configs when you do not know where something lives. get_config shows what clients get now; list_releases, diff_releases and list_change_history explain how it got there.
 Values shown as •••••• are hidden on purpose (secrets, or keys that look like passwords or tokens); never guess or ask for them.`
 
+const draftInstructions = `Dbollo (大菠萝配置中心) is a configuration center. This server can look things up and, with draft tools, edit unpublished drafts and submit them as change requests. It cannot publish, approve, roll back or change gray releases, tags or settings: a person reviews and approves every change request in the Dbollo console, and only then does it reach clients.
+Configuration is addressed by app (AppId) + env (e.g. DEV, PRO) + cluster (usually "default") + namespace (usually "application").
+Before editing, read the current state with get_config (draft=true) and explain_value. After editing, check get_config's issues, then call submit_change_request with a clear title and a description of why. Tell the user the request id so they can review it.
+Values shown as •••••• are hidden on purpose (secrets, or keys that look like passwords or tokens); never guess or ask for them. You cannot read secret values; you may set a new one only if the user gives it to you.`
+
 // Options configures a Server.
 type Options struct {
 	// Base is the Dbollo address, e.g. http://127.0.0.1:8080.
@@ -48,6 +53,10 @@ type Options struct {
 	Version string
 	// Timeout bounds each request to Dbollo (default 30s).
 	Timeout time.Duration
+	// Drafts adds the tools that edit drafts and submit change requests.
+	// Use it with an mcp:draft token: Dbollo then refuses anything else
+	// that token might try, and never publishes without a person's approval.
+	Drafts bool
 }
 
 // Server is the Dbollo MCP server.
@@ -57,6 +66,8 @@ type Server struct {
 	shared  *Dbollo // client used with per-request bearer tokens
 	redact  *Redactor
 	version string
+	drafts  bool
+	timeout time.Duration
 
 	mu    sync.Mutex
 	valid map[[32]byte]time.Time // bearer tokens recently confirmed by Dbollo
@@ -77,15 +88,29 @@ func New(o Options) (*Server, error) {
 	if o.Version == "" {
 		o.Version = "dev"
 	}
-	return &Server{base: base, fixed: o.Fixed, shared: WithToken(base, "", o.Timeout), redact: o.Redact,
-		version: o.Version, valid: map[[32]byte]time.Time{}}, nil
+	shared := WithToken(base, "", o.Timeout)
+	if o.Drafts {
+		shared.enableDrafts(o.Timeout)
+		if o.Fixed != nil {
+			o.Fixed.enableDrafts(o.Timeout)
+		}
+	}
+	return &Server{base: base, fixed: o.Fixed, shared: shared, redact: o.Redact,
+		version: o.Version, valid: map[[32]byte]time.Time{}, drafts: o.Drafts, timeout: o.Timeout}, nil
 }
 
 // MCP returns a new MCP server with every tool registered.
 func (s *Server) MCP() *mcp.Server {
-	srv := mcp.NewServer(&mcp.Implementation{Name: "dbollo", Title: "Dbollo 大菠萝配置中心 (read-only)", Version: s.version},
-		&mcp.ServerOptions{Instructions: instructions})
+	title, ins := "Dbollo 大菠萝配置中心 (read-only)", instructions
+	if s.drafts {
+		title, ins = "Dbollo 大菠萝配置中心 (drafts)", draftInstructions
+	}
+	srv := mcp.NewServer(&mcp.Implementation{Name: "dbollo", Title: title, Version: s.version},
+		&mcp.ServerOptions{Instructions: ins})
 	s.addTools(srv)
+	if s.drafts {
+		s.addDraftTools(srv)
+	}
 	return srv
 }
 

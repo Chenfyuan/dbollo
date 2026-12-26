@@ -17,6 +17,7 @@
 - **按 key 的修改历史**（路线图 T1）：配置列表每一行新增「来源与修改历史」按钮（只读角色也能看），列出改过这个 key 的发布：新增 / 修改 / 删除、旧值和新值、发布人、时间，经过审批的还有审批人；灰度版本和它所基于的线上版本比较。敏感值打码。新接口 `GET .../items/{key}/history`
 - **解释这个值**（路线图 M2）：同一个对话框和新接口 `GET .../items/{key}/explain` 说明客户端拿到的值从哪里来（本命名空间、公共命名空间、本应用的覆盖、文档合并、default 集群回退），以及进行中的灰度、版本标签、未发布草稿会让哪些实例看到不同的值
 - MCP 新增两个只读工具 `explain_value`、`get_key_history`，共 15 个工具
+- **Agent 改草稿**（路线图 M3）：新令牌权限 `mcp:draft`，只能读配置、改草稿、提交发布申请，服务端按白名单拒绝其他写操作（403，`agent_not_allowed`）；它的发布一律变成发布申请，要由人审批，不能紧急发布、审批、回滚，也看不到敏感值明文；审计里记为 `agent:令牌名`，控制台显示「Agent」标签。`dbollo mcp --drafts` 增加 `set_draft_item`、`delete_draft_item`、`discard_draft`、`submit_change_request` 四个工具，默认仍然只读。见 [docs/MCP.md](docs/MCP.md#让-agent-改草稿--drafts)
 
 ### 修复
 

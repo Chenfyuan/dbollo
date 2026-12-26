@@ -61,9 +61,9 @@ func (s *Service) CreateToken(p *Principal, app, name, scope, env string) (*Toke
 		return nil, ErrForbidden
 	}
 	switch scope {
-	case ScopeClient, ScopeOpenRead, ScopeOpenWrite, ScopeAlerts:
+	case ScopeClient, ScopeOpenRead, ScopeOpenWrite, ScopeAlerts, ScopeDraft:
 	default:
-		return nil, bad("scope 只能是 client、openapi:read、openapi:write 或 alerts")
+		return nil, bad("scope 只能是 client、openapi:read、openapi:write、alerts 或 mcp:draft")
 	}
 	if env != "" && !s.envExists(env) {
 		return nil, bad("环境 %s 不存在", env)
@@ -103,10 +103,13 @@ func (s *Service) TokenPrincipal(tok string) (*Principal, error) {
 	var app, name, scope, env string
 	h := secure.HashToken(tok)
 	err := s.DB.QueryRow(`SELECT app_id, name, scope, env FROM tokens WHERE hash = ?`, h).Scan(&app, &name, &scope, &env)
-	if err != nil || (scope != ScopeOpenRead && scope != ScopeOpenWrite) {
+	if err != nil || (scope != ScopeOpenRead && scope != ScopeOpenWrite && scope != ScopeDraft) {
 		return nil, ErrForbidden
 	}
 	s.touchToken(h)
+	if scope == ScopeDraft {
+		return &Principal{User: "agent:" + name, Display: name, TokenApp: app, Scope: scope, TokenEnv: env, Agent: true}, nil
+	}
 	return &Principal{User: "token:" + name, Display: name, TokenApp: app, Scope: scope, TokenEnv: env}, nil
 }
 

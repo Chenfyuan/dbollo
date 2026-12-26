@@ -908,7 +908,7 @@ Dbollo 是一个新项目，1.0.0 于 2026-12-18 发布，之后的功能记在 
 - [ ] 2.0 按应用和环境的调用额度与成本上限
 - [x] 2.0 MCP 解释某个值的来源（`explain_value`）
 - [x] 2.0 按 key 的修改历史（控制台、Open API、MCP `get_key_history`）
-- [ ] 2.0 只能写草稿、提交申请的 `mcp:draft` 令牌
+- [x] 2.0 只能写草稿、提交申请的 `mcp:draft` 令牌（[说明](docs/MCP.md#让-agent-改草稿--drafts)）
 - [ ] 2.0 配置版本写进 OpenTelemetry / Langfuse 链路
 
 ## 参与贡献

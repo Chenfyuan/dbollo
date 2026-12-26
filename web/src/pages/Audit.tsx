@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { App, AuditEntry, get } from '../api'
 import { Topbar } from '../App'
-import { Content, Empty, fmtTime, PageHeader, useLoad } from '../ui'
+import { Content, Empty, fmtTime, PageHeader, Tag, useLoad } from '../ui'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { NativeSelect } from '@/components/ui/native-select'
@@ -50,7 +50,7 @@ export default function Audit() {
               <TableBody>{all.map(r => (
                 <TableRow key={r.id}>
                   <TableCell className="whitespace-nowrap text-[13px] tabular-nums text-muted-foreground">{fmtTime(r.ts)}</TableCell>
-                  <TableCell className="font-medium">{r.actor}</TableCell>
+                  <TableCell className="font-medium">{r.actor.startsWith('agent:') ? <><Tag tone="indigo" className="mr-1.5">Agent</Tag>{r.actor.slice(6)}</> : r.actor}</TableCell>
                   <TableCell>{actionText(r.action)}</TableCell>
                   <TableCell className="font-mono text-[12.5px]">{r.app && <Link to={`/apps/${r.app}`} className="font-medium hover:underline">{r.app}</Link>}{r.env && <span className="text-muted-foreground"> / {[r.env, r.cluster, r.namespace].filter(Boolean).join(' / ')}</span>}</TableCell>
                   <TableCell className="max-w-[360px] break-all font-mono text-xs text-muted-foreground">{detail(r.detail)}</TableCell>

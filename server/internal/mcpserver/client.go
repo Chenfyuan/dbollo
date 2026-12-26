@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -25,6 +26,10 @@ import (
 type Dbollo struct {
 	base   string
 	client *http.Client
+	// drafts is a second client for the draft tools: its transport also
+	// lets through the few writes an mcp:draft token may make. Nil unless
+	// the server was started with draft tools.
+	drafts *http.Client
 	token  string // bearer token; empty when a session cookie is used
 	// relogin opens a new session after the old one expired (user mode).
 	relogin func(context.Context) error
@@ -45,7 +50,7 @@ func (e *APIError) Error() string {
 	case http.StatusUnauthorized:
 		return "Dbollo 拒绝了这次请求（401）：令牌无效、没有 Open API 权限，或登录已过期。" + detail(msg)
 	case http.StatusForbidden:
-		return "没有权限读取（403）：当前令牌或用户无权查看这个应用或环境。" + detail(msg)
+		return "没有权限（403）：当前令牌或用户无权在这个应用或环境做这件事。" + detail(msg)
 	case http.StatusNotFound:
 		return "没找到（404）：请检查应用、环境、集群、命名空间或编号是否正确。" + detail(msg)
 	}
@@ -67,13 +72,37 @@ var errNotRead = errors.New("dbollo mcp 只读：拒绝发送非 GET 请求")
 type readOnlyTransport struct {
 	next  http.RoundTripper
 	login string // full URL of /api/login, the one POST allowed
+	// drafts also lets through draft edits and change request submission
+	drafts bool
 }
+
+// draftWrite matches the writes the draft tools send: one item, discarding
+// the draft and submitting it. The server enforces the same list for
+// mcp:draft tokens; this is the client's own fence.
+func draftWrite(method, path string) bool {
+	const ns = `^/api/apps/[^/]+/envs/[^/]+/clusters/[^/]+/namespaces/[^/]+`
+	switch method {
+	case http.MethodPut, http.MethodDelete:
+		return draftItemRe.MatchString(path)
+	case http.MethodPost:
+		return draftSubmitRe.MatchString(path)
+	}
+	return false
+}
+
+var (
+	draftItemRe   = regexp.MustCompile(`^/api/apps/[^/]+/envs/[^/]+/clusters/[^/]+/namespaces/[^/]+/items/[^/]+$`)
+	draftSubmitRe = regexp.MustCompile(`^/api/apps/[^/]+/envs/[^/]+/clusters/[^/]+/namespaces/[^/]+/(publish|discard)$`)
+)
 
 func (t *readOnlyTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	if r.Method == http.MethodGet || r.Method == http.MethodHead {
 		return t.next.RoundTrip(r)
 	}
 	if r.Method == http.MethodPost && t.login != "" && r.URL.String() == t.login {
+		return t.next.RoundTrip(r)
+	}
+	if t.drafts && draftWrite(r.Method, r.URL.EscapedPath()) {
 		return t.next.RoundTrip(r)
 	}
 	if r.Body != nil {
@@ -83,11 +112,15 @@ func (t *readOnlyTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 func newHTTPClient(base string, jar http.CookieJar, timeout time.Duration) *http.Client {
+	return newClient(base, jar, timeout, false)
+}
+
+func newClient(base string, jar http.CookieJar, timeout time.Duration, drafts bool) *http.Client {
 	next := http.DefaultTransport
 	return &http.Client{
 		Jar:       jar,
 		Timeout:   timeout,
-		Transport: &readOnlyTransport{next: next, login: base + "/api/login"},
+		Transport: &readOnlyTransport{next: next, login: base + "/api/login", drafts: drafts},
 		// never follow a redirect to another host with our credentials
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) > 0 && req.URL.Host != via[0].URL.Host {
@@ -203,6 +236,45 @@ func (d *Dbollo) send(req *http.Request, out any) error {
 		return dec.Decode(out)
 	}
 	return nil
+}
+
+// enableDrafts gives d a second client for the draft tools.
+func (d *Dbollo) enableDrafts(timeout time.Duration) {
+	var jar http.CookieJar
+	if d.client != nil {
+		jar = d.client.Jar
+	}
+	d.drafts = newClient(d.base, jar, timeout, true)
+}
+
+// Write sends one draft write (PUT, DELETE or POST with a JSON body). Only
+// a Dbollo built with draft tools can send it, and only to the draft paths.
+func (d *Dbollo) Write(ctx context.Context, method, path string, body any, out any) error {
+	if d.drafts == nil {
+		return errNotRead
+	}
+	var rd io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		rd = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, d.base+path, rd)
+	if err != nil {
+		return err
+	}
+	if d.token != "" {
+		req.Header.Set("Authorization", "Bearer "+d.token)
+	}
+	req.Header.Set("Accept", "application/json")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	c := *d
+	c.client = d.drafts
+	return c.send(req, out)
 }
 
 // seg escapes one path segment.

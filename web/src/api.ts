@@ -1,6 +1,6 @@
 // Thin typed client for the Dbollo management API.
 
-export interface Me { user: string; display: string; admin: boolean; source?: string; mustChangePassword?: boolean }
+export interface Me { user: string; display: string; admin: boolean; agent?: boolean; source?: string; mustChangePassword?: boolean }
 /** Sign-in methods for the login page. source on a user is the single sign-on provider id. */
 export interface AuthProvider { id: string; type: 'oidc' | 'oauth2' | 'cas' | 'ldap'; name: string; redirect: boolean }
 export interface AuthMethods { passwordLogin: 'all' | 'admins' | 'off'; providers: AuthProvider[] }

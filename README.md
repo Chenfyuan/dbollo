@@ -910,7 +910,7 @@ Roadmap:
 - [ ] 2.0 Call quotas and cost caps per app and environment
 - [x] 2.0 MCP tool that explains where a value comes from (`explain_value`)
 - [x] 2.0 Per-key change history (console, Open API, MCP `get_key_history`)
-- [ ] 2.0 `mcp:draft` tokens that can only edit drafts and submit requests
+- [x] 2.0 `mcp:draft` tokens that can only edit drafts and submit requests ([guide](docs/MCP.en.md#letting-an-agent-edit-drafts---drafts))
 - [ ] 2.0 Config version on OpenTelemetry / Langfuse traces
 
 ## Contributing

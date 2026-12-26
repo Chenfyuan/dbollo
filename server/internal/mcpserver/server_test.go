@@ -29,8 +29,9 @@ type fixture struct {
 	readToken string // openapi:read on orders, all envs
 	devToken  string // openapi:read on orders, DEV only
 
-	mu     sync.Mutex
-	writes []string // non-GET requests that reached Dbollo, other than login
+	mu          sync.Mutex
+	writes      []string // non-GET requests that reached Dbollo, other than login
+	allowWrites bool     // set by tests of the draft tools
 }
 
 func strp(s string) *string { return &s }
@@ -63,7 +64,7 @@ func setup(t *testing.T) *fixture {
 		db.Close()
 		f.mu.Lock()
 		defer f.mu.Unlock()
-		if len(f.writes) > 0 {
+		if len(f.writes) > 0 && !f.allowWrites {
 			t.Errorf("the MCP server sent requests that are not reads: %v", f.writes)
 		}
 	})

@@ -20,6 +20,7 @@ Things you can ask your assistant:
 - [Credentials](#credentials)
 - [Running it](#running-it)
 - [Client setup](#client-setup)
+- [Letting an agent edit drafts (--drafts)](#letting-an-agent-edit-drafts---drafts)
 - [Tools](#tools)
 - [Masking](#masking)
 - [Options](#options)
@@ -28,7 +29,7 @@ Things you can ask your assistant:
 
 ## Security model
 
-- **Read-only.** All 15 tools are marked read-only (`readOnlyHint`). The server's internal HTTP client lets only GET requests out and refuses every other method before it is sent. The one exception is `POST /api/login`, used when you sign in with a user name and password.
+- **Read-only by default.** All 15 tools are marked read-only (`readOnlyHint`). The draft tools only exist with `--drafts`, see [Letting an agent edit drafts](#letting-an-agent-edit-drafts---drafts). The server's internal HTTP client lets only GET requests out and refuses every other method before it is sent. The one exception is `POST /api/login`, used when you sign in with a user name and password.
 - **Permissions follow the caller.** The server reads Dbollo through its management API (`/api`) with the caller's own token or session, so Dbollo's permission checks apply unchanged: an app token sees only its app, an environment-limited token cannot read configuration in other environments and sees only its own environment in search, change history and change requests, and a user sees only the apps they belong to.
 - **No stored credentials in HTTP mode.** Every request must carry `Authorization: Bearer <Dbollo Open API token>`. The server confirms the token with Dbollo and uses it for that request only, so different people with different tokens each see what their own token allows.
 - **Secrets stay masked.** Items flagged as secret are replaced with `••••••` by Dbollo itself before they leave the server. The MCP server never calls the reveal endpoint, nor the client fetch API (`/v1`) that returns decrypted values. On top of that it masks values by key name (see [Masking](#masking)) to cover values that look like passwords or tokens but were never flagged.
@@ -179,6 +180,31 @@ Over HTTP:
 ### Other clients
 
 Any stdio client: command `dbollo`, argument `mcp`, environment variables `DBOLLO_SERVER` and `DBOLLO_TOKEN`. Any Streamable HTTP client: the `/mcp` URL and an `Authorization` header.
+
+## Letting an agent edit drafts (--drafts)
+
+By default the MCP server is read-only. With `--drafts` (or `DBOLLO_MCP_DRAFTS=1`) it adds four tools so an AI assistant can edit drafts and submit change requests, **for a person to approve**:
+
+| Tool | What it does |
+|------|--------------|
+| `set_draft_item` | Set one key in the draft (the whole body for document formats), optionally as a secret |
+| `delete_draft_item` | Remove one key from the draft |
+| `discard_draft` | Throw away the whole draft, back to what clients get now |
+| `submit_change_request` | Submit the draft as a change request with a title and description |
+
+Use them with the new token scope **`mcp:draft`** ("AI Agent: edit drafts and submit change requests" under App settings → Access tokens; only app owners can create one). Dbollo enforces these limits on the server, whatever the MCP server is configured to do:
+
+- **Read, edit drafts, submit requests, nothing else.** The server lets such a token through an allow list: reads, draft items, the draft text, discarding the draft, submitting, the schema check. Every other write (rollback, gray releases, release tags, expiry, metric gates, export/import, sync, tokens, members and settings) gets 403 with the code `agent_not_allowed`.
+- **A person always approves.** Even in a namespace that does not require approval, an agent's publish only opens a change request; it cannot release in an emergency or approve any request, someone else's included.
+- **No secret plaintext.** It cannot call reveal, and it cannot unmark a secret while keeping its value (that would expose it); unmarking needs a new value. It may write a new secret value the user gives it.
+- **Audited as an agent.** Every action is recorded as `agent:<token name>`, and the console shows an "Agent" tag in change requests and the audit log.
+- The token can be limited to an app and an environment as usual; keep agents to test environments such as DEV and FAT.
+
+```bash
+DBOLLO_SERVER=http://dbollo:8080 DBOLLO_TOKEN=dbk_... (mcp:draft token) dbollo mcp --drafts
+```
+
+The MCP server adds its own fence: only with `--drafts` does its internal client let these few writes out, and it refuses every other write before sending it. Using `--drafts` with an ordinary `openapi:write` token logs a warning at start: writes then follow that token's own permissions and may publish directly.
 
 ## Tools
 

@@ -189,6 +189,9 @@ func (s *Service) SetItem(p *Principal, sc Scope, in ItemInput) error {
 	} else if err != nil {
 		return err
 	}
+	if p.Agent && exists && old.Secret && !in.Secret && in.Value == nil {
+		return &ForbiddenError{Msg: "Agent 令牌不能取消敏感标记而保留原值（这样会读到明文）；要取消请同时填新的值"}
+	}
 	var plain string
 	switch {
 	case in.Value != nil:
@@ -507,6 +510,9 @@ func (s *Service) ReplaceItems(p *Principal, sc Scope, in ReplaceItemsInput) (*R
 
 // RevealItem returns the plain value of a secret item (editors only, audited).
 func (s *Service) RevealItem(p *Principal, sc Scope, key string) (string, error) {
+	if p.Agent {
+		return "", &ForbiddenError{Msg: "Agent 令牌看不到敏感值的明文"}
+	}
 	if _, err := s.checkScope(p, sc, RoleEditor); err != nil {
 		return "", err
 	}
@@ -990,6 +996,16 @@ func (s *Service) Publish(p *Principal, sc Scope, in PublishInput) (*PublishResu
 	ns, err := s.checkScope(p, sc, RoleEditor)
 	if err != nil {
 		return nil, err
+	}
+	if p.Agent {
+		// an agent only ever proposes: the release goes out when a person
+		// approves the request, whether or not the namespace asks for it
+		if in.Emergency {
+			return nil, &ForbiddenError{Msg: "Agent 令牌不能紧急发布"}
+		}
+		approval := *ns
+		approval.RequireApproval = true
+		ns = &approval
 	}
 	if in.Gray != nil {
 		if err := in.Gray.normalize(); err != nil {

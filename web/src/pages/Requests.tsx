@@ -32,7 +32,7 @@ export default function Requests() {
                     {(r.gray || r.scheduledAt) && <div className="mt-1.5 flex flex-wrap gap-1.5">{r.gray && <Tag tone="amber">灰度：{grayText(r.gray)}</Tag>}{r.scheduledAt && <Tag tone="blue"><Icon name="clock" />定时 {fmtTime(r.scheduledAt)}</Tag>}</div>}
                   </TableCell>
                   <TableCell className="font-mono text-[12.5px]"><div className="font-medium">{r.scope.app}</div><div className="text-muted-foreground">{r.scope.env} / {r.scope.cluster} / {r.scope.namespace}</div></TableCell>
-                  <TableCell>{r.author}</TableCell>
+                  <TableCell>{r.author.startsWith('agent:') ? <><Tag tone="indigo" className="mr-1.5">Agent</Tag>{r.author.slice(6)}</> : r.author}</TableCell>
                   <TableCell><Tag tone={statusName[r.status][1]}>{statusName[r.status][0]}</Tag>{r.canReview && r.status === 'open' && <div className="mt-1.5 text-xs font-medium text-amber-600 dark:text-amber-400">等你审批</div>}</TableCell>
                   <TableCell className="whitespace-nowrap text-muted-foreground">{timeAgo(r.createdAt)}</TableCell>
                 </TableRow>))}</TableBody>
@@ -81,7 +81,7 @@ function RequestModal({ id, onClose, onDone }: { id: number; onClose: () => void
         <KV className="mb-6" items={[
           ['状态', <Tag tone={statusName[x.status][1]}>{statusName[x.status][0]}</Tag>],
           ['位置', <Link to={`/apps/${x.scope.app}?env=${x.scope.env}&cluster=${x.scope.cluster}&ns=${x.scope.namespace}`} className="font-mono text-[13px] font-medium hover:underline">{x.scope.app} / {x.scope.env} / {x.scope.cluster} / {x.scope.namespace}</Link>],
-          ['提交人', <>{x.author} <span className="text-muted-foreground">· {fmtTime(x.createdAt)}</span></>],
+          ['提交人', <>{x.author.startsWith('agent:') && <Tag tone="indigo" className="mr-1.5" title="由 AI Agent 通过 mcp:draft 令牌提交">Agent</Tag>}{x.author.startsWith('agent:') ? x.author.slice(6) : x.author} <span className="text-muted-foreground">· {fmtTime(x.createdAt)}</span></>],
           !!x.description && ['说明', x.description],
           !!x.gray && ['发布方式', <>灰度：{grayText(x.gray!)}</>],
           !!x.scheduledAt && ['发布时间', <>定时 {fmtTime(x.scheduledAt)}{x.status === 'approved' && x.scheduleId && !x.releaseId ? '（已排期）' : ''}</>],

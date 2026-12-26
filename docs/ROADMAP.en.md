@@ -38,7 +38,7 @@ This page is a plan, not a commitment. Estimates assume one person full time. Ea
 | K2 | Call quotas and cost caps | 2.0 | New; Dbollo delivers the limits, SDKs enforce them | A1, E1 | 1.5 weeks |
 | M1 | Read-only MCP | 1.3 | **Done** (13 read-only tools, 15 in 2.0) | — | — |
 | M2 | MCP "explain this value" tool | 2.0 | **Done** (`explain_value`, [guide](MCP.en.md)) | — | — |
-| M3 | MCP writes drafts and submits change requests | 2.0 | New token scope; reuses approval, audit, masking | — | 1.5 weeks |
+| M3 | MCP draft edits and change requests | 2.0 | **Done** (`mcp:draft` tokens and `--drafts`, [guide](MCP.en.md#letting-an-agent-edit-drafts---drafts)) | — | — |
 | T1 | Per-key change history | 2.0 | **Done** (console, Open API and MCP `get_key_history`) | — | — |
 | T2 | Config version on traces, integration with Langfuse and others | 2.0 | New (four SDKs), built together with E1 | E1 | 1 week |
 

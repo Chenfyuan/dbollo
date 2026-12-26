@@ -132,6 +132,10 @@ func (h *Server) auth(next func(http.ResponseWriter, *http.Request)) http.Handle
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "请先登录"})
 			return
 		}
+		if p.Agent && !core.AgentWriteAllowed(r.Method, r.URL.EscapedPath()) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Agent 令牌（mcp:draft）只能读配置、改草稿和提交发布申请；发布、审批、回滚、灰度、标签和各种设置要由人在控制台操作", "code": "agent_not_allowed"})
+			return
+		}
 		if p.MustChangePassword && !allowedBeforePasswordChange(r) {
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "请先修改密码", "code": "password_change_required"})
 			return

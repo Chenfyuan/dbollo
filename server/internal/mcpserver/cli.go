@@ -25,6 +25,9 @@ const usage = `dbollo mcp：只读的 MCP 服务器，让 AI 助手（Claude Des
   --http ADDR    以 Streamable HTTP 提供服务（地址 http://ADDR/mcp），不保存任何凭证：
                  每个请求都要带 Authorization: Bearer <Dbollo Open API 令牌>，权限跟着令牌走
 
+改草稿：加 --drafts（或 DBOLLO_MCP_DRAFTS=1），并在应用设置里创建 mcp:draft 令牌给它用。
+  这种令牌只能读配置、改草稿、提交发布申请；发布、审批、回滚和查看敏感值都会被 Dbollo 拒绝。
+
 示例：
   DBOLLO_SERVER=http://dbollo:8080 DBOLLO_TOKEN=dbt_... dbollo mcp
   dbollo mcp --server http://dbollo:8080 --http 127.0.0.1:8090
@@ -63,6 +66,7 @@ func Run(args []string, version string, stderr io.Writer) int {
 	httpAddr := fs.String("http", envDefault("DBOLLO_MCP_HTTP", ""), "以 Streamable HTTP 监听这个地址，例如 127.0.0.1:8090；不填就用 stdio")
 	redactKeys := fs.String("redact-keys", envDefault("DBOLLO_MCP_REDACT_KEYS", ""), "额外按键名打码的正则（不区分大小写），默认覆盖 password、secret、token 等；off 关闭（标记为密文的配置仍由服务端打码）")
 	timeout := fs.Duration("timeout", 30*time.Second, "每次请求 Dbollo 的超时")
+	drafts := fs.Bool("drafts", os.Getenv("DBOLLO_MCP_DRAFTS") == "1", "增加改草稿、提交发布申请的工具（也可用 DBOLLO_MCP_DRAFTS=1）；配合 mcp:draft 令牌使用，Dbollo 不允许这种令牌发布、审批或查看敏感值")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -91,7 +95,7 @@ func Run(args []string, version string, stderr io.Writer) int {
 		if os.Getenv("DBOLLO_TOKEN") != "" || *tokenFile != "" || *user != "" {
 			logger.Print("HTTP 模式不使用 DBOLLO_TOKEN / DBOLLO_USER：每个请求用它自己带的令牌")
 		}
-		s, err := New(Options{Base: base, Redact: red, Version: version, Timeout: *timeout})
+		s, err := New(Options{Base: base, Redact: red, Version: version, Timeout: *timeout, Drafts: *drafts})
 		if err != nil {
 			logger.Print(err)
 			return 2
@@ -103,7 +107,11 @@ func Run(args []string, version string, stderr io.Writer) int {
 			defer cancel()
 			_ = srv.Shutdown(sctx)
 		}()
-		logger.Printf("Streamable HTTP 已启动：http://%s/mcp（读取 %s，只读）", *httpAddr, base)
+		mode := "只读"
+		if *drafts {
+			mode = "可改草稿、提交发布申请"
+		}
+		logger.Printf("Streamable HTTP 已启动：http://%s/mcp（%s，%s）", *httpAddr, base, mode)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			logger.Print(err)
 			return 1
@@ -151,6 +159,7 @@ func Run(args []string, version string, stderr io.Writer) int {
 	var me struct {
 		User  string `json:"user"`
 		Admin bool   `json:"admin"`
+		Agent bool   `json:"agent"`
 	}
 	cctx, cancel := context.WithTimeout(ctx, *timeout)
 	err = d.Get(cctx, "/api/me", nil, &me)
@@ -159,8 +168,15 @@ func Run(args []string, version string, stderr io.Writer) int {
 		logger.Print(err)
 		return 1
 	}
-	logger.Printf("以 %s 的身份读取 %s（只读，stdio）", me.User, base)
-	s, err := New(Options{Base: base, Fixed: d, Redact: red, Version: version, Timeout: *timeout})
+	if *drafts && !me.Agent {
+		logger.Printf("警告：--drafts 建议配合 mcp:draft 令牌使用；当前身份 %s 不是 Agent 令牌，Dbollo 会按它自己的权限处理写操作", me.User)
+	}
+	if *drafts {
+		logger.Printf("以 %s 的身份连接 %s（可改草稿、提交发布申请，stdio）", me.User, base)
+	} else {
+		logger.Printf("以 %s 的身份读取 %s（只读，stdio）", me.User, base)
+	}
+	s, err := New(Options{Base: base, Fixed: d, Redact: red, Version: version, Timeout: *timeout, Drafts: *drafts})
 	if err != nil {
 		logger.Print(err)
 		return 2

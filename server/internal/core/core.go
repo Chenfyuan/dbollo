@@ -68,6 +68,10 @@ const (
 	ScopeOpenRead  = "openapi:read"  // read the management API for one app
 	ScopeOpenWrite = "openapi:write" // edit and publish through the management API
 	ScopeAlerts    = "alerts"        // only post alerts for the metric gate (Alertmanager)
+	// ScopeDraft is for AI agents (MCP): read, edit drafts and submit
+	// change requests, nothing else. It never publishes, approves, rolls
+	// back or sees secret values; see AgentWriteAllowed.
+	ScopeDraft = "mcp:draft"
 )
 
 // Principal is who is acting: a console user or an API token.
@@ -79,6 +83,9 @@ type Principal struct {
 	TokenApp string `json:"-"`
 	Scope    string `json:"-"`
 	TokenEnv string `json:"-"`
+	// Agent is set for mcp:draft tokens. Their name in audit logs and
+	// "created_by" columns is "agent:<token name>".
+	Agent bool `json:"agent,omitempty"`
 	// MustChangePassword: the console only lets this user change their
 	// password until they do (first sign-in, or after an admin reset).
 	MustChangePassword bool `json:"mustChangePassword,omitempty"`
@@ -498,7 +505,7 @@ func (s *Service) RoleOf(p *Principal, app string) string {
 			return ""
 		}
 		switch p.Scope {
-		case ScopeOpenWrite:
+		case ScopeOpenWrite, ScopeDraft:
 			return RoleEditor
 		case ScopeOpenRead:
 			return RoleViewer
