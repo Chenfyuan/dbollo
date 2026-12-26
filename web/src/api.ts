@@ -15,6 +15,8 @@ export type Format = 'properties' | 'json' | 'yaml' | 'text' | 'prompt' | 'model
 export const isItemFormat = (f: string) => f === 'properties' || f === 'prompt'
 export interface Scope { app: string; env: string; cluster: string; namespace: string }
 export interface SecretExpiry { scope: Scope; key: string; expiresAt?: string; remindDays: number; rotatedAt?: string; rotatedBy?: string; state: 'ok' | 'expiring' | 'expired'; daysLeft: number }
+export interface KeyChange { releaseId: number; version: number; kind: Release['kind']; title: string; type: 'added' | 'modified' | 'deleted'; old?: string; new?: string; secret?: boolean; by: string; at: string; approvedBy?: string; requestId?: number }
+export interface Explanation { key: string; format: string; found: boolean; value?: string; secret?: boolean; summary: string; source?: string; layers: { app: string; cluster: string; releaseId: number; version: number; has: boolean; fallback?: boolean }[]; notes: string[]; history: KeyChange[] }
 export interface Item { key: string; value: string; comment: string; secret: boolean; updatedBy: string; updatedAt: string; expiry?: SecretExpiry }
 export interface Change { key: string; type: 'added' | 'modified' | 'deleted'; old?: string; new?: string; secret?: boolean }
 export interface Issue { path: string; message: string }

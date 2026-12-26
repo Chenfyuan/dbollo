@@ -1,6 +1,6 @@
 import { ReactNode, useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { ApiError, Change, del, enc, Gate, get, GrayRules, Instance, Issue, isItemFormat, Item, nsPath, Override, post, PublishResult, put, Release, ReleaseTag, Scope, SecretExpiry, State } from '../api'
+import { ApiError, Change, del, enc, Gate, get, GrayRules, Explanation, Instance, Issue, isItemFormat, Item, KeyChange, nsPath, Override, post, PublishResult, put, Release, ReleaseTag, Scope, SecretExpiry, State } from '../api'
 import { useSession } from '../App'
 import { Banner, CodeBlock, Confirm, copy, DiffView, Empty, Field, FieldGroup, fmtTime, Icon, Issues, kindName, KV, Modal, Tag, timeAgo, useAction, useLoad, useToast } from '../ui'
 import { cn } from '@/lib/utils'
@@ -159,6 +159,7 @@ function ItemsTable({ s, base, canEdit, onChanged }: { s: State; base: string; c
   const [filter, setFilter] = useState('')
   const [revealed, setRevealed] = useState<Record<string, string>>({})
   const [deleting, setDeleting] = useState<string | null>(null)
+  const [historyOf, setHistoryOf] = useState<string | null>(null)
   const { run } = useAction()
   const changeOf = useMemo(() => Object.fromEntries(s.changes.map(c => [c.key, c])), [s.changes])
   const deleted = s.changes.filter(c => c.type === 'deleted')
@@ -192,7 +193,7 @@ function ItemsTable({ s, base, canEdit, onChanged }: { s: State; base: string; c
         <Table>
           <TableHeader>
             <TableRow className="hover:bg-transparent">
-              <TableHead className="w-[28%] pl-5">Key</TableHead><TableHead>Value</TableHead><TableHead className="w-[18%]">备注</TableHead><TableHead className="w-[130px]">最后修改</TableHead>{canEdit && <TableHead className="w-px pr-5" />}
+              <TableHead className="w-[28%] pl-5">Key</TableHead><TableHead>Value</TableHead><TableHead className="w-[18%]">备注</TableHead><TableHead className="w-[130px]">最后修改</TableHead><TableHead className="w-px pr-5" />
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -221,10 +222,13 @@ function ItemsTable({ s, base, canEdit, onChanged }: { s: State; base: string; c
                   </TableCell>
                   <TableCell className="text-[13px] text-muted-foreground">{i.comment}</TableCell>
                   <TableCell className="text-xs text-muted-foreground"><div className="text-foreground/80">{i.updatedBy}</div>{timeAgo(i.updatedAt)}</TableCell>
-                  {canEdit && <TableCell className="w-px whitespace-nowrap py-2 pr-5 text-right">
-                    <Button variant="ghost" size="icon-sm" title="编辑" aria-label="编辑" onClick={() => setEditing(i)}><Icon name="edit" size={15} /></Button>
-                    <Button variant="ghost" size="icon-sm" className="hover:text-destructive" title="删除" aria-label="删除" onClick={() => setDeleting(i.key)}><Icon name="trash" size={15} /></Button>
-                  </TableCell>}
+                  <TableCell className="w-px whitespace-nowrap py-2 pr-5 text-right">
+                    <Button variant="ghost" size="icon-sm" title="来源与修改历史" aria-label="来源与修改历史" onClick={() => setHistoryOf(i.key)}><Icon name="history" size={15} /></Button>
+                    {canEdit && <>
+                      <Button variant="ghost" size="icon-sm" title="编辑" aria-label="编辑" onClick={() => setEditing(i)}><Icon name="edit" size={15} /></Button>
+                      <Button variant="ghost" size="icon-sm" className="hover:text-destructive" title="删除" aria-label="删除" onClick={() => setDeleting(i.key)}><Icon name="trash" size={15} /></Button>
+                    </>}
+                  </TableCell>
                 </TableRow>
               )
             })}
@@ -239,6 +243,7 @@ function ItemsTable({ s, base, canEdit, onChanged }: { s: State; base: string; c
                   : <div className="whitespace-pre-wrap break-all font-mono text-[13px]">{i.value || <EmptyStr />}</div>}</TableCell>
                 <TableCell className="text-[13px]">{i.comment}</TableCell>
                 <TableCell className="font-mono text-xs">{s.link?.app}</TableCell>
+                {!canEdit && <TableCell />}
                 {canEdit && <TableCell className="w-px whitespace-nowrap py-2 pr-5 text-right">
                   <Button variant="ghost" size="sm" className="h-7 px-2" title="在本应用写一个同名配置，发布后覆盖公共值" onClick={() => setEditing({ ...i, value: i.secret ? '' : i.value, comment: '', updatedBy: '', updatedAt: '', inherit: true } as any)}><Icon name="edit" size={13} />覆盖</Button>
                 </TableCell>}
@@ -253,6 +258,7 @@ function ItemsTable({ s, base, canEdit, onChanged }: { s: State; base: string; c
                 <TableCell><div className="whitespace-pre-wrap break-all font-mono text-[13px] text-muted-foreground"><del>{d.old}</del></div></TableCell>
                 <TableCell />
                 <TableCell className="text-xs text-muted-foreground">发布后生效</TableCell>
+                {!canEdit && <TableCell />}
                 {canEdit && <TableCell className="w-px whitespace-nowrap py-2 pr-5 text-right">
                   <Button variant="ghost" size="sm" className="h-7 px-2" onClick={() => run(() => put(`${base}/items/${enc(d.key)}`, { value: d.old, secret: d.secret }), '已恢复').then(onChanged)} disabled={d.secret}><Icon name="undo" size={13} />恢复</Button>
                 </TableCell>}
@@ -262,9 +268,52 @@ function ItemsTable({ s, base, canEdit, onChanged }: { s: State; base: string; c
         </Table>
       )}
       {editing && <ItemModal base={base} prompt={s.namespace.format === 'prompt'} item={editing === 'new' ? null : editing} override={editing !== 'new' && (editing as any).inherit} onClose={() => setEditing(null)} onSaved={onChanged} />}
+      {historyOf && <KeyHistoryModal base={base} keyName={historyOf} onClose={() => setHistoryOf(null)} />}
       {deleting && <Confirm title={`删除 ${deleting}？`} body="删除会先进入草稿，发布后客户端才会看不到这个 key。" danger okText="删除"
         onOk={() => run(() => del(`${base}/items/${enc(deleting)}`)).then(onChanged)} onClose={() => setDeleting(null)} />}
     </>
+  )
+}
+
+const changeType: Record<KeyChange['type'], [string, string]> = { added: ['新增', 'green'], modified: ['修改', 'amber'], deleted: ['删除', 'red'] }
+
+/** Where a key's value comes from and the releases that changed it. */
+export function KeyHistoryModal({ base, keyName, onClose }: { base: string; keyName: string; onClose: () => void }) {
+  const ex = useLoad(() => get<Explanation>(`${base}/items/${enc(keyName)}/explain`), [base, keyName])
+  const hist = useLoad(() => get<KeyChange[]>(`${base}/items/${enc(keyName)}/history?limit=100`), [base, keyName])
+  const e = ex.data
+  return (
+    <Modal wide title={<>来源与修改历史 · <span className="font-mono">{keyName}</span></>} onClose={onClose}>
+      <SectionTitle>客户端现在拿到的值</SectionTitle>
+      {!e ? <Skeleton className="h-16 rounded-lg" /> : (
+        <div className="mb-6 rounded-lg border bg-muted/30 p-4 text-sm">
+          <div className="font-medium">{e.summary}</div>
+          {e.found && <div className="mt-2 whitespace-pre-wrap break-all font-mono text-[13px]">{e.secret && <Icon name="lock" size={12} className="mr-1 inline text-muted-foreground" />}{e.value || <EmptyStr />}</div>}
+          {e.notes.length > 0 && <ul className="mb-0 mt-3 list-disc space-y-1 pl-5 text-muted-foreground">{e.notes.map((n, i) => <li key={i}>{n}</li>)}</ul>}
+        </div>
+      )}
+      <SectionTitle>修改历史 <span className="font-normal text-muted-foreground">· 只统计发布过的版本，草稿里的修改不算</span></SectionTitle>
+      {!hist.data ? <Skeleton className="h-16 rounded-lg" /> : !hist.data.length ? <div className="py-3 text-sm text-muted-foreground">还没有发布过这个 key</div> : (
+        <ol className="m-0 list-none space-y-2 p-0">
+          {hist.data.map(c => (
+            <li key={c.releaseId} className="rounded-lg border px-3.5 py-2.5">
+              <div className="flex flex-wrap items-center gap-2 text-sm">
+                <span className="font-mono font-semibold">v{c.version}</span>
+                <Tag tone={kindName[c.kind][1]}>{kindName[c.kind][0]}</Tag>
+                <Tag tone={changeType[c.type][1]}>{changeType[c.type][0]}</Tag>
+                <span className="min-w-0 truncate">{c.title || <span className="text-muted-foreground">未填写标题</span>}</span>
+                <span className="ml-auto text-xs text-muted-foreground">{c.by} · {fmtTime(c.at)}{c.approvedBy && <> · {c.approvedBy} 批准</>}</span>
+              </div>
+              <div className="mt-1.5 whitespace-pre-wrap break-all font-mono text-[12.5px]">
+                {c.type !== 'added' && <del className="text-red-600/80 dark:text-red-400/80">{c.old || '（空字符串）'}</del>}
+                {c.type === 'modified' && '\n'}
+                {c.type !== 'deleted' && <ins className="text-emerald-700 no-underline dark:text-emerald-400">{c.new || '（空字符串）'}</ins>}
+              </div>
+            </li>
+          ))}
+        </ol>
+      )}
+    </Modal>
   )
 }
 
@@ -354,6 +403,7 @@ function DocEditor({ s, base, canEdit, onSaved }: { s: State; base: string; canE
   const [text, setText] = useState(current)
   const [issues, setIssues] = useState<Issue[]>([])
   const [checked, setChecked] = useState<string | null>(null)
+  const [history, setHistory] = useState(false)
   const { busy, run } = useAction()
   useEffect(() => setText(current), [current])
   const dirty = text !== current
@@ -373,11 +423,13 @@ function DocEditor({ s, base, canEdit, onSaved }: { s: State; base: string; canE
           : issues.length
           ? <span className="inline-flex items-center gap-1.5 text-sm font-medium text-red-600 dark:text-red-400"><Icon name="alert" size={15} />{issues.length} 个问题</span>
           : <span className="inline-flex items-center gap-1.5 text-sm text-emerald-600 dark:text-emerald-400"><Icon name="check" size={15} />{s.namespace.format === 'text' ? '文本' : s.namespace.format === 'model-route' ? '语法和模型路由 Schema ' : '语法' + (s.namespace.schema ? '和 Schema ' : '')}检查通过</span>}
-        {canEdit && <div className="ml-auto flex gap-2">
-          {dirty && <Button variant="outline" onClick={() => setText(current)}>撤销编辑</Button>}
-          <Button disabled={!dirty || busy} onClick={() => run(() => put(`${base}/items/content`, { value: text }), '已保存到草稿').then(onSaved)}>保存到草稿</Button>
-        </div>}
+        <div className="ml-auto flex gap-2">
+          <Button variant="ghost" onClick={() => setHistory(true)}><Icon name="history" />来源与修改历史</Button>
+          {canEdit && dirty && <Button variant="outline" onClick={() => setText(current)}>撤销编辑</Button>}
+          {canEdit && <Button disabled={!dirty || busy} onClick={() => run(() => put(`${base}/items/content`, { value: text }), '已保存到草稿').then(onSaved)}>保存到草稿</Button>}
+        </div>
       </div>
+      {history && <KeyHistoryModal base={base} keyName="content" onClose={() => setHistory(false)} />}
       {checked === text && issues.length > 0 && <div className="mt-3"><Issues issues={issues} /></div>}
       {s.link && (
         <details className="group mt-5 rounded-lg border" open={!current}>

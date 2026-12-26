@@ -28,7 +28,7 @@ Things you can ask your assistant:
 
 ## Security model
 
-- **Read-only.** All 13 tools are marked read-only (`readOnlyHint`). The server's internal HTTP client lets only GET requests out and refuses every other method before it is sent. The one exception is `POST /api/login`, used when you sign in with a user name and password.
+- **Read-only.** All 15 tools are marked read-only (`readOnlyHint`). The server's internal HTTP client lets only GET requests out and refuses every other method before it is sent. The one exception is `POST /api/login`, used when you sign in with a user name and password.
 - **Permissions follow the caller.** The server reads Dbollo through its management API (`/api`) with the caller's own token or session, so Dbollo's permission checks apply unchanged: an app token sees only its app, an environment-limited token cannot read configuration in other environments and sees only its own environment in search, change history and change requests, and a user sees only the apps they belong to.
 - **No stored credentials in HTTP mode.** Every request must carry `Authorization: Bearer <Dbollo Open API token>`. The server confirms the token with Dbollo and uses it for that request only, so different people with different tokens each see what their own token allows.
 - **Secrets stay masked.** Items flagged as secret are replaced with `••••••` by Dbollo itself before they leave the server. The MCP server never calls the reveal endpoint, nor the client fetch API (`/v1`) that returns decrypted values. On top of that it masks values by key name (see [Masking](#masking)) to cover values that look like passwords or tokens but were never flagged.
@@ -197,6 +197,8 @@ Any stdio client: command `dbollo`, argument `mcp`, environment variables `DBOLL
 | `list_change_history` | The change history (audit log): who changed what, and when | `app` `limit` `before` |
 | `list_change_requests` | Release approval requests | `status` |
 | `get_change_request` | One approval request and its changes | `id` |
+| `explain_value` | Where the value of one key comes from: this namespace, the public namespace, this app's override, or a merge of both (documents); whether the cluster falls back to default; what makes some instances see something else (gray release, release tags, unpublished drafts); the latest releases that changed it, who released and who approved them | `app`, `env`, `cluster`, `namespace`, `key` (not needed for json / yaml / text / model-route) |
+| `get_key_history` | Releases that changed one key, newest first: added / modified / deleted, old and new value, who released it, when, who approved it | `app`, `env`, `cluster`, `namespace`, `key`, `limit` |
 
 `cluster` defaults to `default` and `namespace` to `application`. Results are returned as JSON text.
 

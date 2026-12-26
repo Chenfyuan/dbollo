@@ -14,6 +14,9 @@
 - 用法见 [docs/AI-CONFIG.md](docs/AI-CONFIG.md)
 - **版本标签**（路线图 A2）：可以给发布版本打 `stable`、`canary` 等标签，SDK 新增 `tag` 选项（Go `Tag`、Java `tag()` / `dbollo.tag`、Node `tag`、Python `tag`），HTTP 客户端接口加 `?tag=`。配置了标签的客户端读标签指向的版本，不受灰度影响；把标签挪回旧版本就是回滚。移动标签受发布窗口和冻结限制，需要审批的命名空间只有负责人可以移动。新接口 `GET/PUT/DELETE .../namespaces/{ns}/tags[/{tag}]`，新 Webhook 事件 `release.tag`，新审计 `release.tag`、`release.untag`。见 [docs/AI-CONFIG.md](docs/AI-CONFIG.md#版本标签)
 - **敏感配置到期提醒**（路线图 K1）：敏感配置可以设置到期时间和提前提醒天数，配置列表显示剩余天数，概览页列出快到期和已过期的项；进入提醒期和到期时各发一次 `secret.expiring` / `secret.expired` Webhook（载荷有 `key`，不带值）。每次写入新值记为一次轮换。新接口 `PUT .../items/{key}/expiry`、`GET /api/secrets/expiring`。见 [docs/AI-CONFIG.md](docs/AI-CONFIG.md#模型-api-key-的到期提醒)
+- **按 key 的修改历史**（路线图 T1）：配置列表每一行新增「来源与修改历史」按钮（只读角色也能看），列出改过这个 key 的发布：新增 / 修改 / 删除、旧值和新值、发布人、时间，经过审批的还有审批人；灰度版本和它所基于的线上版本比较。敏感值打码。新接口 `GET .../items/{key}/history`
+- **解释这个值**（路线图 M2）：同一个对话框和新接口 `GET .../items/{key}/explain` 说明客户端拿到的值从哪里来（本命名空间、公共命名空间、本应用的覆盖、文档合并、default 集群回退），以及进行中的灰度、版本标签、未发布草稿会让哪些实例看到不同的值
+- MCP 新增两个只读工具 `explain_value`、`get_key_history`，共 15 个工具
 
 ### 修复
 

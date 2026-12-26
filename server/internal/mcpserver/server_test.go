@@ -445,3 +445,47 @@ func TestRunChecksCredentials(t *testing.T) {
 		t.Errorf("bad --redact-keys: %d", code)
 	}
 }
+
+func TestExplainAndKeyHistoryTools(t *testing.T) {
+	f := setup(t)
+	cs := connect(t, tokenServer(t, f, f.readToken))
+	base := map[string]any{"app": "orders", "env": "DEV"}
+	with := func(kv ...any) map[string]any {
+		m := map[string]any{}
+		for k, v := range base {
+			m[k] = v
+		}
+		for i := 0; i < len(kv); i += 2 {
+			m[kv[i].(string)] = kv[i+1]
+		}
+		return m
+	}
+	out := ok(t, cs, "explain_value", with("key", "timeout"))
+	for _, want := range []string{`"source": "namespace"`, `"value": "30"`, "草稿里改了这个值", "本命名空间 orders 的 v1"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("explain_value missing %q:\n%s", want, out)
+		}
+	}
+	// secrets stay masked (the leak check in call covers the value)
+	out = ok(t, cs, "explain_value", with("key", "payment.api-key"))
+	if !strings.Contains(out, `"secret": true`) {
+		t.Fatalf("secret explain:\n%s", out)
+	}
+	// document namespaces explain their whole body without a key
+	out = ok(t, cs, "explain_value", with("namespace", "app.yaml"))
+	if !strings.Contains(out, `"key": "content"`) {
+		t.Fatalf("document explain:\n%s", out)
+	}
+	out = ok(t, cs, "get_key_history", with("key", "timeout"))
+	if !strings.Contains(out, `"type": "added"`) || !strings.Contains(out, `"new": "30"`) {
+		t.Fatalf("history:\n%s", out)
+	}
+	// the DEV-only token cannot explain PRO
+	dev := connect(t, tokenServer(t, f, f.devToken))
+	if _, isErr := call(t, dev, "explain_value", map[string]any{"app": "orders", "env": "PRO", "key": "timeout"}); !isErr {
+		t.Fatal("DEV token explained PRO")
+	}
+	if _, isErr := call(t, cs, "get_key_history", map[string]any{"env": "DEV", "key": "x"}); !isErr {
+		t.Fatal("missing app accepted")
+	}
+}

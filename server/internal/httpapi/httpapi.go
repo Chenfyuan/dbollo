@@ -438,6 +438,15 @@ func (h *Server) routes() {
 		x, err := h.S.Rollback(principal(r), scope(r), in)
 		respond(w, x, err)
 	}))
+	m.HandleFunc("GET "+base+"/items/{key}/history", a(func(w http.ResponseWriter, r *http.Request) {
+		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		x, err := h.S.KeyHistory(principal(r), scope(r), r.PathValue("key"), limit)
+		respond(w, x, err)
+	}))
+	m.HandleFunc("GET "+base+"/items/{key}/explain", a(func(w http.ResponseWriter, r *http.Request) {
+		x, err := h.S.ExplainValue(principal(r), scope(r), r.PathValue("key"))
+		respond(w, x, err)
+	}))
 	m.HandleFunc("PUT "+base+"/items/{key}/expiry", a(func(w http.ResponseWriter, r *http.Request) {
 		var in core.ExpiryInput
 		if !decode(w, r, &in) {

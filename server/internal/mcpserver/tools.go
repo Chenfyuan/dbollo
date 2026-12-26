@@ -85,6 +85,16 @@ type requestsArgs struct {
 	Status string `json:"status,omitempty" jsonschema:"open, approved, rejected, closed or stale; omit for all"`
 }
 
+type keyArgs struct {
+	Scope
+	Key string `json:"key,omitempty" jsonschema:"configuration key, e.g. spring.datasource.url; required for properties and prompt namespaces, ignored for json, yaml, text and model-route namespaces, which have one document"`
+}
+
+type keyHistoryArgs struct {
+	keyArgs
+	Limit int `json:"limit,omitempty" jsonschema:"how many changes, newest first (1-200, default 20)"`
+}
+
 type requestArgs struct {
 	ID int64 `json:"id" jsonschema:"change request id"`
 }
@@ -104,6 +114,7 @@ func annot(title string) *mcp.ToolAnnotations {
 var ToolNames = []string{
 	"whoami", "list_envs", "list_apps", "get_app", "get_config", "list_releases", "get_release",
 	"diff_releases", "compare_envs", "search_configs", "list_change_history", "list_change_requests", "get_change_request",
+	"explain_value", "get_key_history",
 }
 
 func (s *Server) addTools(srv *mcp.Server) {
@@ -239,6 +250,39 @@ func (s *Server) addTools(srv *mcp.Server) {
 				q.Set("before", strconv.FormatInt(in.Before, 10))
 			}
 			return s.get(ctx, req, "/api/audit", q)
+		})
+
+	mcp.AddTool(srv, &mcp.Tool{Name: "explain_value", Annotations: annot("Explain a value"),
+		Description: "Explain where the value a client gets for one key comes from: this namespace, the public namespace it is associated with, this app's override on top of it, or a merge of both (documents); whether the cluster falls back to default; and what can make some clients see something else (an active gray release, release tags, unpublished draft edits). Includes the latest releases that changed the key, who released them and who approved them. Secret values are masked."},
+		func(ctx context.Context, req *mcp.CallToolRequest, in keyArgs) (*mcp.CallToolResult, any, error) {
+			p, err := in.path()
+			if err != nil {
+				return nil, nil, err
+			}
+			if strings.TrimSpace(in.Key) == "" {
+				in.Key = "content"
+			}
+			return s.get(ctx, req, p+"/items/"+seg(in.Key)+"/explain", nil)
+		})
+
+	mcp.AddTool(srv, &mcp.Tool{Name: "get_key_history", Annotations: annot("Get key history"),
+		Description: "List the releases that changed one key of one namespace, newest first: release id and version, kind (publish, gray, rollback, promote), added/modified/deleted with the old and new value, who released it and when, and who approved it when it went through a change request. Use it to find when and by whom a value was changed. Secret values are masked."},
+		func(ctx context.Context, req *mcp.CallToolRequest, in keyHistoryArgs) (*mcp.CallToolResult, any, error) {
+			p, err := in.path()
+			if err != nil {
+				return nil, nil, err
+			}
+			if strings.TrimSpace(in.Key) == "" {
+				in.Key = "content"
+			}
+			limit := in.Limit
+			if limit <= 0 {
+				limit = 20
+			}
+			if limit > 200 {
+				limit = 200
+			}
+			return s.get(ctx, req, p+"/items/"+seg(in.Key)+"/history", url.Values{"limit": {strconv.Itoa(limit)}})
 		})
 
 	mcp.AddTool(srv, &mcp.Tool{Name: "list_change_requests", Annotations: annot("List change requests"),

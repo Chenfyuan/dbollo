@@ -908,8 +908,10 @@ Roadmap:
 - [ ] 2.0 Evaluation gate before release, with results on the change request
 - [x] 2.0 Model API key expiry reminders ([guide](docs/AI-CONFIG.en.md#model-api-key-expiry-reminders))
 - [ ] 2.0 Call quotas and cost caps per app and environment
-- [ ] 2.0 MCP tool that explains where a value comes from; `mcp:draft` tokens that can only edit drafts and submit requests
-- [ ] 2.0 Per-key change history, config version on OpenTelemetry / Langfuse traces
+- [x] 2.0 MCP tool that explains where a value comes from (`explain_value`)
+- [x] 2.0 Per-key change history (console, Open API, MCP `get_key_history`)
+- [ ] 2.0 `mcp:draft` tokens that can only edit drafts and submit requests
+- [ ] 2.0 Config version on OpenTelemetry / Langfuse traces
 
 ## Contributing
 

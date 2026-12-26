@@ -28,7 +28,7 @@
 
 ## 安全设计
 
-- **只读**：13 个工具全部标记为只读（`readOnlyHint`）。MCP 服务器内部的 HTTP 客户端只放行 GET，其他方法在发出前就被拒绝；唯一的例外是用户名密码模式下登录用的 `POST /api/login`。
+- **只读**：15 个工具全部标记为只读（`readOnlyHint`）。MCP 服务器内部的 HTTP 客户端只放行 GET，其他方法在发出前就被拒绝；唯一的例外是用户名密码模式下登录用的 `POST /api/login`。
 - **权限跟着调用者走**：MCP 服务器通过 Dbollo 的管理接口（`/api`）读取，每次都带着调用者自己的令牌或登录会话，所以服务端的权限检查原样生效：应用令牌只能看自己的应用，限定了环境的令牌看不到别的环境的配置，搜索、变更历史和审批申请里也只有自己环境的条目，普通用户只能看自己加入的应用。
 - **HTTP 模式不保存任何凭证**：每个请求都必须带 `Authorization: Bearer <Dbollo Open API 令牌>`，MCP 服务器先向 Dbollo 确认令牌有效，再用它处理这一个请求。不同的人用各自的令牌，各看各的。
 - **敏感配置不出明文**：标记为“敏感”的配置项在离开 Dbollo 之前就被服务端替换成 `••••••`；MCP 服务器从不调用“查看明文”（reveal）接口，也不调用会返回解密值的客户端拉取接口（`/v1`）。在此之上，它还会按键名再打一层码（见[打码规则](#打码规则)），覆盖没有标记为敏感、但看起来像密码或令牌的值。
@@ -197,6 +197,8 @@ claude mcp list   # 应显示 ✓ Connected
 | `list_change_history` | 变更历史（审计日志）：谁在什么时候改了什么 | `app` `limit` `before` |
 | `list_change_requests` | 发布审批申请 | `status` |
 | `get_change_request` | 某个审批申请及其改动 | `id` |
+| `explain_value` | 某个 key 的值从哪里来：本命名空间、公共命名空间、本应用的覆盖，还是两者合并（文档格式）；是否回退到 default 集群；哪些情况会让部分实例拿到别的值（灰度、版本标签、未发布的草稿）；最近几次改它的发布、发布人和审批人 | `app`、`env`、`cluster`、`namespace`、`key`（json / yaml / text / model-route 不用填） |
+| `get_key_history` | 改过某个 key 的发布，从新到旧：新增 / 修改 / 删除、旧值和新值、发布人、时间、审批人 | `app`、`env`、`cluster`、`namespace`、`key`、`limit` |
 
 `cluster` 默认 `default`，`namespace` 默认 `application`。结果以 JSON 文本返回。
 

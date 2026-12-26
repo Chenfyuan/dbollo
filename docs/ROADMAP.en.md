@@ -36,10 +36,10 @@ This page is a plan, not a commitment. Estimates assume one person full time. Ea
 | V1 | Evaluation gate before release | 2.0 | New; reuses pre-release validation, change requests, audited emergency release | A1 | 1.5 weeks |
 | K1 | Model API keys stored centrally, with rotation | 2.0 | **Done** ([guide](AI-CONFIG.en.md#model-api-key-expiry-reminders)) | — | — |
 | K2 | Call quotas and cost caps | 2.0 | New; Dbollo delivers the limits, SDKs enforce them | A1, E1 | 1.5 weeks |
-| M1 | Read-only MCP | 1.3 | **Done** (13 read-only tools) | — | — |
-| M2 | MCP "explain this value" tool | 2.0 | One new read-only tool; reuses merge, link, gray and audit data | — | 3–5 days |
+| M1 | Read-only MCP | 1.3 | **Done** (13 read-only tools, 15 in 2.0) | — | — |
+| M2 | MCP "explain this value" tool | 2.0 | **Done** (`explain_value`, [guide](MCP.en.md)) | — | — |
 | M3 | MCP writes drafts and submits change requests | 2.0 | New token scope; reuses approval, audit, masking | — | 1.5 weeks |
-| T1 | Per-key change history | 2.0 | New; reuses release history and audit | — | 1 week |
+| T1 | Per-key change history | 2.0 | **Done** (console, Open API and MCP `get_key_history`) | — | — |
 | T2 | Config version on traces, integration with Langfuse and others | 2.0 | New (four SDKs), built together with E1 | E1 | 1 week |
 
 Total: about 3–4 weeks for 1.4 and 12–14 weeks for 2.0.
